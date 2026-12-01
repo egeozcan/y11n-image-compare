@@ -29,6 +29,8 @@ async function solidImages(page: Page, specs: Array<{ color: string; w: number; 
 test.describe('<y11n-image-compare> Pi Review Round 7 regressions', () => {
   test('P0-1: single-step Gain reversals and Warp Target flips share the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const urls = await solidImages(page, [
       { color: '#000', w: 300, h: 200 },
       { color: '#666', w: 300, h: 200 },

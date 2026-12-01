@@ -36,6 +36,8 @@ const RULE = (x: number) =>
 test.describe('<y11n-image-compare> Pi Review Round 11 regressions', () => {
   test('P0-1: Side-by-Side base switching (1/2 shortcuts) shares the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const [dark, light] = await pngBytes(page, [
       { w: 150, h: 800, draw: "ctx.fillStyle = '#111'; ctx.fillRect(0, 0, w, h);" },
       { w: 800, h: 150, draw: "ctx.fillStyle = '#eee'; ctx.fillRect(0, 0, w, h);" },

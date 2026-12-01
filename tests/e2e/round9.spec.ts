@@ -34,6 +34,8 @@ async function pngDataUrls(page: Page, specs: Array<{ color: string; w: number; 
 test.describe('<y11n-image-compare> Pi Review Round 9 regressions', () => {
   test('P0-1: A/F (Actual/Fit) shortcut alternation shares the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const urls = await page.evaluate(() => {
       const make = (dark: boolean) => {
         const c = document.createElement('canvas');

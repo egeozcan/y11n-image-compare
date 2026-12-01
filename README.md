@@ -1,6 +1,6 @@
 # `<y11n-image-compare>`
 
-A zero-runtime-dependency, framework-agnostic, WCAG 2.2 AA+ accessible Web Component for comparing **2 to 6 images** with synchronized world-space zoom & pan, 9-point anchor alignment, fine pixel offsets, dimension stretching, and 4-corner projective homography warping.
+A zero-runtime-dependency, framework-agnostic, accessibility-first Web Component for comparing **2 to 6 images** with synchronized world-space zoom & pan, 9-point anchor alignment, fine pixel offsets, dimension stretching, and 4-corner projective homography warping. Built to WCAG 2.2 AA; flash limiting (2.3.1) is opt-in via `flash-guard`, see [Known Issues](#known-issues).
 
 ## Features
 
@@ -14,7 +14,7 @@ A zero-runtime-dependency, framework-agnostic, WCAG 2.2 AA+ accessible Web Compo
 - **Zoom & Pan**: World-space synchronized zoom (`Fit` + `10%`–`1600%`), `Ctrl/Cmd + wheel` cursor-anchored zoom (plus opt-in plain-wheel toggle), 2-finger touch pinch, pointer drag, keyboard arrow panning, and WCAG 2.5.7 single-pointer Pan Pad.
 - **Aligning & Anchoring**: 9-point anchor grid (`top-left` through `bottom-right`), selectable reference bounds (`base`, `largest`, `smallest`), and per-image fine pixel offsets (`ΔX`, `ΔY`).
 - **Stretching & Warping**: `none` (Actual), `contain`, `cover`, `stretch` (non-uniform edge-to-edge fit), and `warp` (interactive 4-corner projective homography via CSS `matrix3d` with convex quad validation, unscaled screen-space handles, and keyboard/stepper control).
-- **Accessibility First (WCAG 2.2 AA+)**: Open Shadow DOM, native semantic controls, strict stage-scoped keyboard shortcuts (WCAG 2.1.4) with disable toggle, single-pointer alternatives for every drag gesture (WCAG 2.5.7), `>= 32px` / `44px` coarse targets (WCAG 2.5.8), dual-contrast overlays, default paused still previews with Play/Pause controls for animated GIF/APNG/WebP/SVG inputs (WCAG 2.2.2), light/dark themes, Forced Colors Mode, Reduced Motion, and automated `@axe-core/playwright` audits across every mode.
+- **Accessibility First (built to WCAG 2.2 AA)**: Open Shadow DOM, native semantic controls, strict stage-scoped keyboard shortcuts (WCAG 2.1.4) with disable toggle, single-pointer alternatives for every drag gesture (WCAG 2.5.7), `>= 32px` / `44px` coarse targets (WCAG 2.5.8), dual-contrast overlays, default paused still previews with Play/Pause controls for animated GIF/APNG/WebP/SVG inputs (WCAG 2.2.2), an opt-in WCAG 2.3.1 flash limiter (`flash-guard`; off by default, see [Known Issues](#known-issues)), light/dark themes, Forced Colors Mode, Reduced Motion, and automated `@axe-core/playwright` audits across every mode.
 - **CSP & Trusted Types**: Uses pure DOM construction (zero `innerHTML` sinks) and constructable `CSSStyleSheet` (`adoptedStyleSheets`) so `require-trusted-types-for 'script'` and `style-src 'self'` work without `'unsafe-inline'`. For legacy runtimes without `adoptedStyleSheets`, pass `nonce="..."` or `style-href="/path/to/y11n.css"` on `<y11n-image-compare>`.
 
 ## Usage
@@ -91,6 +91,7 @@ In **Difference** mode animations are always frozen so the map and its text alte
 | `compare-index` | `compareIndex` | `0`–`5` | `1` |
 | `theme` | `theme` | `auto` \| `light` \| `dark` | `auto` |
 | `label` | `accessibleLabel` | Accessible region name | `Image comparison` |
+| `flash-guard` | `flashGuard` | Boolean; opt-in WCAG 2.3.1 flash limiter (see [Known Issues](#known-issues)) | off |
 
 ### Events
 
@@ -109,6 +110,24 @@ The element is `display: block` and fills its container's width in normal flow. 
 ### Theming
 
 Customize via inherited CSS custom properties (`--y11n-bg`, `--y11n-surface`, `--y11n-surface-elevated`, `--y11n-border`, `--y11n-text`, `--y11n-text-muted`, `--y11n-accent`, `--y11n-accent-text`, `--y11n-focus-ring`, `--y11n-radius`, `--y11n-stage-min-height`) or `::part()` hooks (`toolbar`, `controls`, `stage`, `inspector`, `status-bar`, `image-label`, `warp-overlay`) and `:state()` hooks (`zoomed`, `dragging`, `warping`, `empty`, `loading`).
+
+## Known Issues
+
+### WCAG 2.3.1 Three Flashes is not enforced by default
+
+Several interactions can swap large high-contrast areas of the stage in an instant: switching images in Toggle or the Side-by-Side base, entering or leaving Difference, Invert, Color Tint, scope switches, large Fit↔100% zoom jumps, fast Fade/Opacity/Gain slider moves, and reversing direction while panning or nudging. Done rapidly enough, with high-contrast images, these can flash more than three times per second.
+
+The component ships a flash limiter, but it is **off by default**. Rate-limiting the user's own input makes the component feel unresponsive or delayed during real comparison work: toggles get skipped and slider or pan movement lags behind the pointer and keys. We judged that cost too high to impose on everyone. Every flash is a direct result of the user's own repeated input; the component never flashes on its own.
+
+Enable it with the `flash-guard` attribute (or `el.flashGuard = true`) when your audience includes people with photosensitive conditions, or when your conformance target requires 2.3.1:
+
+```html
+<y11n-image-compare flash-guard>…</y11n-image-compare>
+```
+
+With `flash-guard`, abrupt high-contrast changes share a budget of 4 per rolling second (at most 2 full flashes, below the 3-per-second threshold). Discrete toggles over budget are skipped with a screen-reader notice. Slider moves and keyboard / Pan Pad pans are never dropped: the control keeps the user's value and the stage catches up as soon as the budget allows. Steady one-direction panning and small same-direction slider steps are never delayed. The budget is a conservative heuristic: it does not measure actual luminance or flash area.
+
+Independent of `flash-guard`, image-switching shortcut keys ignore auto-repeat, so holding a key down does not cycle images.
 
 ## Development
 

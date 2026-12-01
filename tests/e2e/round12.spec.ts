@@ -36,6 +36,8 @@ const solid = (color: string) => `ctx.fillStyle = '${color}'; ctx.fillRect(0, 0,
 test.describe('<y11n-image-compare> Pi Review Round 12 regressions', () => {
   test('P0-1: Side-by-Side [ / ] base switching shares the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const dark = await canvasPng(page, 200, 850, solid('#111'));
     const light = await canvasPng(page, 800, 200, solid('#eee'));
     await page.evaluate(

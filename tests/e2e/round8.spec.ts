@@ -30,6 +30,8 @@ async function solidImages(page: Page, specs: Array<{ color: string; w: number; 
 test.describe('<y11n-image-compare> Pi Review Round 8 regressions', () => {
   test('P0-1: Fit Actual/Stretch alternation in Difference shares the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const urls = await solidImages(page, [
       { color: '#fff', w: 600, h: 280 },
       { color: '#fff', w: 60, h: 28 },

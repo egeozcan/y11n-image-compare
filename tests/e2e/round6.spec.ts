@@ -45,6 +45,8 @@ async function solidImages(page: Page, colors: string[], w = 400, h = 300): Prom
 test.describe('<y11n-image-compare> Pi Review Round 6 regressions', () => {
   test('P0-1: Onion All Layers / layer checkboxes and Fade Sequence switches share the WCAG 2.3.1 flash limiter', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const urls = await solidImages(page, ['#000', '#fff', '#000']);
     await page.evaluate((urls) => {
       const el = document.querySelector('#demo-compare') as CompareEl;

@@ -40,6 +40,9 @@ const FIT_LABELS: Record<FitMode, string> = {
   warp: '4-Corner Warp',
 };
 
+/** Toolbar sliders whose stage update the WCAG 2.3.1 flash guard may defer */
+export type SliderKey = 'fade' | 'onion' | 'gain';
+
 export interface ToolbarCallbacks {
   getState: () => CompareState;
   getEffectiveScale: () => number;
@@ -99,6 +102,8 @@ export class ToolbarController {
   private readonly cb: ToolbarCallbacks;
 
   private readonly rootEl: HTMLDivElement;
+  /** Slider positions shown ahead of the stage while the flash guard defers them */
+  private readonly heldSliderValues = new Map<SliderKey, number>();
   private readonly modeButtons: HTMLButtonElement[];
   private readonly fitButtons: HTMLButtonElement[];
   private readonly anchorButtons: HTMLButtonElement[];
@@ -1018,6 +1023,17 @@ export class ToolbarController {
     this.imageChipsContainer.hidden = hideChips;
   }
 
+  /**
+   * Keep a slider at the user's value although the stage has not applied it yet (null releases it).
+   * Returns whether anything changed.
+   */
+  public setHeldSliderValue(key: SliderKey, value: number | null): boolean {
+    if (value === null) return this.heldSliderValues.delete(key);
+    if (this.heldSliderValues.get(key) === value) return false;
+    this.heldSliderValues.set(key, value);
+    return true;
+  }
+
   public sync(state: CompareState): void {
     const enabled = canCompare(state);
     this.rootEl.setAttribute('aria-label', state.accessibleLabel);
@@ -1097,39 +1113,38 @@ export class ToolbarController {
       ? `${state.activeIndex + 1}/${state.images.length}: ${activeImg.label}`
       : 'Click image to switch';
 
-    // Fade controls
-    this.fadeSlider.value = String(Math.round(state.fade));
+    // Fade controls (a held value is the user's position, still waiting on the flash budget)
+    const fade = this.heldSliderValues.get('fade') ?? Math.round(state.fade);
+    this.fadeSlider.value = String(fade);
     this.syncSliderCssVars(this.fadeSlider);
-    this.fadeValue.textContent = `${Math.round(state.fade)}%`;
+    this.fadeValue.textContent = `${fade}%`;
     const hideFadeScope = state.images.length <= 2;
     if (hideFadeScope) this.preserveFocusBeforeHide(this.fadeScopeBtn);
     this.fadeScopeBtn.hidden = hideFadeScope;
     this.fadeScopeBtn.setAttribute('aria-pressed', String(state.fadeScope === 'sequence'));
     if (state.fadeScope === 'sequence' && state.images.length > 2) {
-      const seq = computeFadeSequence(state.fade, state.images.length);
+      const seq = computeFadeSequence(fade, state.images.length);
       const low = state.images[seq.lowerIndex]?.label ?? '';
       const high = state.images[seq.upperIndex]?.label ?? '';
       this.fadeSlider.setAttribute(
         'aria-valuetext',
-        `${Math.round(state.fade)}% — ${low} to ${high}`,
+        `${fade}% — ${low} to ${high}`,
       );
     } else {
       const baseLbl = state.images[state.activeIndex]?.label ?? 'Base';
       const cmpLbl = state.images[state.compareIndex]?.label ?? 'Compare';
       this.fadeSlider.setAttribute(
         'aria-valuetext',
-        `${Math.round(state.fade)}% — ${baseLbl} to ${cmpLbl}`,
+        `${fade}% — ${baseLbl} to ${cmpLbl}`,
       );
     }
 
     // Onion skin controls
-    this.onionSlider.value = String(Math.round(state.onionOpacity));
+    const onion = this.heldSliderValues.get('onion') ?? Math.round(state.onionOpacity);
+    this.onionSlider.value = String(onion);
     this.syncSliderCssVars(this.onionSlider);
-    this.onionValue.textContent = `${Math.round(state.onionOpacity)}%`;
-    this.onionSlider.setAttribute(
-      'aria-valuetext',
-      `${Math.round(state.onionOpacity)}% overlay opacity`,
-    );
+    this.onionValue.textContent = `${onion}%`;
+    this.onionSlider.setAttribute('aria-valuetext', `${onion}% overlay opacity`);
     const hideOnionScope = state.images.length <= 2;
     if (hideOnionScope) this.preserveFocusBeforeHide(this.onionScopeBtn);
     this.onionScopeBtn.hidden = hideOnionScope;
@@ -1141,10 +1156,11 @@ export class ToolbarController {
     this.syncOnionLayerCheckboxes(state);
 
     // Difference controls & WCAG 1.1.1 Spatial Text Alternative
-    this.diffSlider.value = String(Math.round(state.diffGain));
+    const gain = this.heldSliderValues.get('gain') ?? Math.round(state.diffGain);
+    this.diffSlider.value = String(gain);
     this.syncSliderCssVars(this.diffSlider);
-    this.diffValue.textContent = `${Math.round(state.diffGain)}×`;
-    this.diffSlider.setAttribute('aria-valuetext', `${Math.round(state.diffGain)} times gain`);
+    this.diffValue.textContent = `${gain}×`;
+    this.diffSlider.setAttribute('aria-valuetext', `${gain} times gain`);
     this.diffInvertBtn.setAttribute('aria-pressed', String(state.diffInvert));
     this.syncDiffSummary(state);
 

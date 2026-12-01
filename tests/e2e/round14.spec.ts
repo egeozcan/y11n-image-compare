@@ -139,6 +139,8 @@ test.describe('<y11n-image-compare> Pi Review Round 14 regressions', () => {
 
   test('P0-4: Pan Pad Left/Right reversals share the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const bands = await page.evaluate(() => {
       const c = document.createElement('canvas');
       c.width = 1200;

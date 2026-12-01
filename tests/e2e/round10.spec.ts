@@ -54,6 +54,8 @@ async function stripeUrls(page: Page, w: number, h: number): Promise<[string, st
 test.describe('<y11n-image-compare> Pi Review Round 10 regressions', () => {
   test('P0-1 (revised): keyboard pan reversals share the flash budget, steady panning is never throttled', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const urls = await page.evaluate(() => {
       const c = document.createElement('canvas');
       c.width = 1200;

@@ -28,8 +28,11 @@ const CORNER_INDEX: Record<WarpCornerKey, 0 | 1 | 2 | 3> = {
 export interface PointerControllerCallbacks {
   getState: () => CompareState;
   onPan: (panX: number, panY: number) => void;
-  /** Keyboard arrow-key pan steps (discrete, so direction reversals share the flash budget). */
-  onKeyboardPan?: (panX: number, panY: number) => void;
+  /**
+   * Keyboard arrow-key pan step as a world-space delta (discrete, so direction reversals share the
+   * flash budget). The host resolves and clamps the target, since a deferred step changes the base.
+   */
+  onKeyboardPan?: (dx: number, dy: number) => void;
   onZoom: (zoom: number, panX: number, panY: number) => void;
   onZoomStep: (direction: 1 | -1) => void;
   onZoomFit: () => void;
@@ -628,10 +631,14 @@ export class PointerController {
       const deltaWorld = stepPx / scale;
       const dx = e.key === 'ArrowLeft' ? deltaWorld : e.key === 'ArrowRight' ? -deltaWorld : 0;
       const dy = e.key === 'ArrowUp' ? deltaWorld : e.key === 'ArrowDown' ? -deltaWorld : 0;
-      const { ref, bounds } = this.getContentBounds(state);
-      const vp = this.renderer.getViewportDimensions(state);
-      const clamped = clampPan(state.panX + dx, state.panY + dy, vp, ref, scale, bounds);
-      (this.cb.onKeyboardPan ?? this.cb.onPan)(clamped.panX, clamped.panY);
+      if (this.cb.onKeyboardPan) {
+        this.cb.onKeyboardPan(dx, dy);
+      } else {
+        const { ref, bounds } = this.getContentBounds(state);
+        const vp = this.renderer.getViewportDimensions(state);
+        const clamped = clampPan(state.panX + dx, state.panY + dy, vp, ref, scale, bounds);
+        this.cb.onPan(clamped.panX, clamped.panY);
+      }
       return;
     }
 

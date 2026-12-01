@@ -42,6 +42,8 @@ async function startServer(handler: http.RequestListener): Promise<{ port: numbe
 test.describe('<y11n-image-compare> Pi Review Round 15 regressions', () => {
   test('#1: Pan Right / Center alternation shares the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const bands = await page.evaluate(() => {
       const c = document.createElement('canvas');
       c.width = 1200;

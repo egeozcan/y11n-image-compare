@@ -25,6 +25,36 @@ afterEach(() => {
 });
 
 describe('<y11n-image-compare> accessibility invariants', () => {
+  it('leaves the WCAG 2.3.1 flash budget off by default and enables it via flash-guard / flashGuard', () => {
+    const el = setup(2);
+    el.mode = 'difference';
+    expect(el.flashGuard).toBe(false);
+    const invertBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-ref="diff-invert-btn"]')!;
+    const states: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      invertBtn.click();
+      states.push(invertBtn.getAttribute('aria-pressed')!);
+    }
+    // Every activation applies immediately: no input is skipped or delayed
+    expect(new Set(states.filter((_, i) => i % 2 === 0))).toEqual(new Set(['true']));
+    expect(new Set(states.filter((_, i) => i % 2 === 1))).toEqual(new Set(['false']));
+
+    el.flashGuard = true;
+    expect(el.hasAttribute('flash-guard')).toBe(true);
+    let changes = 0;
+    let prev = invertBtn.getAttribute('aria-pressed');
+    for (let i = 0; i < 10; i++) {
+      invertBtn.click();
+      const now = invertBtn.getAttribute('aria-pressed');
+      if (now !== prev) changes++;
+      prev = now;
+    }
+    expect(changes).toBeLessThanOrEqual(4);
+
+    el.setAttribute('flash-guard', 'false');
+    expect(el.flashGuard).toBe(false);
+  });
+
   it('uses clean ARIA landmarks/roles and keeps warp handles in a sibling container (no nested-interactive)', () => {
     const el = setup(2);
     el.fit = 'warp';
@@ -203,6 +233,7 @@ describe('<y11n-image-compare> accessibility invariants', () => {
 
   it('prevents rapid flashing in Toggle mode by ignoring key repeat and limiting switches per second (WCAG 2.3.1)', () => {
     const el = setup(3);
+    el.flashGuard = true; // the WCAG 2.3.1 flash budget is opt-in
     el.mode = 'toggle';
     const shadow = el.shadowRoot!;
     const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
@@ -344,6 +375,7 @@ describe('<y11n-image-compare> accessibility invariants', () => {
 
   it('throttles rapid Difference Invert activations below WCAG 2.3.1 3-flashes/sec threshold', () => {
     const el = setup(2);
+    el.flashGuard = true; // the WCAG 2.3.1 flash budget is opt-in
     el.mode = 'difference';
     const shadow = el.shadowRoot!;
     const invertBtn = shadow.querySelector<HTMLButtonElement>('[data-ref="diff-invert-btn"]')!;
@@ -500,6 +532,7 @@ describe('<y11n-image-compare> accessibility invariants', () => {
 
   it('throttles rapid mode alternation (Toggle <-> Diff) below WCAG 2.3.1 threshold and keeps Toggle Pair distinct when leaving Toggle', () => {
     const el = setup(3);
+    el.flashGuard = true; // the WCAG 2.3.1 flash budget is opt-in
     const shadow = el.shadowRoot!;
     const toggleBtn = shadow.querySelector<HTMLButtonElement>('[data-mode="toggle"]')!;
     const diffBtn = shadow.querySelector<HTMLButtonElement>('[data-mode="difference"]')!;
@@ -629,6 +662,7 @@ describe('<y11n-image-compare> accessibility invariants', () => {
 
   it('applies unified flash safety across Difference shortcuts and Fade slider jumps (WCAG 2.3.1)', () => {
     const el = setup(3);
+    el.flashGuard = true; // the WCAG 2.3.1 flash budget is opt-in
     el.mode = 'difference';
     el.compareIndex = 2;
     const shadow = el.shadowRoot!;
@@ -649,6 +683,7 @@ describe('<y11n-image-compare> accessibility invariants', () => {
 
     // Fade slider rapid 0 <-> 100 jumps (e.g. Home/End) are also rate-limited
     const elFade = setup(2);
+    elFade.flashGuard = true;
     elFade.mode = 'fade';
     const fadeSlider = elFade.shadowRoot!.querySelector<HTMLInputElement>('[data-ref="fade-slider"]')!;
     let fadeChanges = 0;
@@ -740,6 +775,7 @@ describe('<y11n-image-compare> accessibility invariants', () => {
   it('guards Difference Gain flashing, preserves warp drag on metadata edit, transfers focus on lone-image upgrade & Crosshair Cursor activation, guards stale load error status, and pauses animated GIFs by default (Round 5 P0s)', () => {
     // 1. P0-1: Difference Gain rapid 1 <-> 10 jumps are rate-limited
     const elDiff = setup(2);
+    elDiff.flashGuard = true; // the WCAG 2.3.1 flash budget is opt-in
     elDiff.mode = 'difference';
     const gainSlider = elDiff.shadowRoot!.querySelector<HTMLInputElement>('[data-ref="diff-slider"]')!;
     let gainChanges = 0;

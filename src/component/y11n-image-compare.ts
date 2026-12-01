@@ -64,7 +64,7 @@ import { PointerController, ZOOM_FACTOR } from './pointer-controller';
 import { StageRenderer } from './stage-renderer';
 import { attachComponentStyles } from './styles';
 import { getComponentTemplate } from './template';
-import { ToolbarController } from './toolbar-controller';
+import { ToolbarController, type SliderKey } from './toolbar-controller';
 
 const CORNER_INDEX: Record<WarpCornerKey, 0 | 1 | 2 | 3> = {
   tl: 0,
@@ -138,6 +138,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     'style-href',
     'nonce',
     'style-nonce',
+    'flash-guard',
   ] as const;
 
   readonly #shadow: ShadowRoot;
@@ -171,13 +172,28 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #slotSyncScheduled = false;
   #datasetVersion = 0;
   #lastDiffKey = '';
+  /** Diff key without Gain: Gain only rescales the rendered map, never which pixels changed */
+  #lastDiffPixelKey = '';
   readonly #diffReadbackCache = new Map<string, 'readable' | 'blocked'>();
   #lastImagesChangeSig = '';
   #lastContributingErrorSig = '';
   #pendingDatasetAnnouncement = false;
   #flashTransitionTimestamps: number[] = [];
   readonly #continuousDirections = new Map<string, { dir: number; t: number }>();
+  /** Slider values the flash guard deferred: the thumb already shows them, the stage applies them later */
+  readonly #deferredSliderTimers = new Map<SliderKey, ReturnType<typeof setTimeout>>();
+  /** Keyboard/Pan Pad target deferred by the flash guard; valid only while the view stays at `from` */
+  #deferredPan: {
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+    announcement: string | null;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   readonly #recentModeVisits = new Map<CompareMode, number>();
+  /** Opt-in WCAG 2.3.1 flash budget (`flash-guard` attribute); off by default, see README Known Issues */
+  #flashGuard = false;
 
   #warpDragSnapshot: {
     targetIndex: number;
@@ -269,16 +285,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         );
       },
       onFadeChange: (val) => {
-        const next = Math.round(clamp(val, 0, 100));
-        if (next === this.#state.fade) return;
-        // WCAG 2.3.1: large jumps AND direction reversals (back-and-forth flicker) share the flash budget
-        if (!this.#guardContinuousChange('fade', this.#state.fade, next, 40)) return;
-        this.#state.fade = next;
-        this.#syncSequenceSelectionToFade();
-        this.#ensureVisibleWarpTarget();
-        this.#reclampPan();
-        this.#reflectAttribute('fade', String(this.#state.fade));
-        this.#render();
+        this.#requestSliderChange('fade', Math.round(clamp(val, 0, 100)));
       },
       onFadeScopeChange: () => {
         if (!this.#guardFrameReplacement()) return;
@@ -298,14 +305,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         );
       },
       onOnionOpacityChange: (val) => {
-        const next = Math.round(clamp(val, 0, 100));
-        if (next === this.#state.onionOpacity) return;
-        if (!this.#guardContinuousChange('onion', this.#state.onionOpacity, next, 40)) return;
-        this.#state.onionOpacity = next;
-        this.#ensureVisibleWarpTarget();
-        this.#reclampPan();
-        this.#reflectAttribute('onion-opacity', String(this.#state.onionOpacity));
-        this.#render();
+        this.#requestSliderChange('onion', Math.round(clamp(val, 0, 100)));
       },
       onOnionScopeChange: () => {
         if (!this.#guardFrameReplacement()) return;
@@ -334,14 +334,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#render();
       },
       onDiffGainChange: (val) => {
-        const next = Math.round(clamp(val, 1, 10));
-        if (next === this.#state.diffGain) return;
-        // Guard large luminance jumps (Home/End 1x <-> 10x) AND single-step Right/Left alternation
-        if (!this.#guardContinuousChange('gain', this.#state.diffGain, next, 3)) return;
-        this.#state.diffGain = next;
-        this.#reflectAttribute('diff-gain', String(this.#state.diffGain));
-        this.#invalidateAndScheduleDiffMetrics();
-        this.#render();
+        this.#requestSliderChange('gain', Math.round(clamp(val, 1, 10)));
       },
       onDiffInvertChange: () => {
         if (!this.#guardFrameReplacement()) return;
@@ -466,20 +459,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#render();
         this.#emitViewChange();
       },
-      onKeyboardPan: (panX, panY) => {
-        // WCAG 2.3.1: only direction REVERSALS (Right/Left flicker) share the flash budget; steady
-        // panning in one direction is never throttled or counted (product decision)
-        if (
-          !this.#guardContinuousChange('kpan-x', this.#state.panX, panX, Number.POSITIVE_INFINITY, false) ||
-          !this.#guardContinuousChange('kpan-y', this.#state.panY, panY, Number.POSITIVE_INFINITY, false)
-        ) {
-          return;
-        }
-        this.#state.panX = panX;
-        this.#state.panY = panY;
-        this.#render();
-        this.#emitViewChange();
-      },
+      onKeyboardPan: (dx, dy) => this.#requestDiscretePan({ dx, dy }, null),
       onZoom: (zoom, panX, panY) => {
         const quantized = Number(clamp(zoom, MIN_ZOOM, MAX_ZOOM).toFixed(4));
         this.#state.zoom = quantized;
@@ -710,6 +690,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       clearTimeout(this.#diffTimer);
       this.#diffTimer = null;
     }
+    for (const key of [...this.#deferredSliderTimers.keys()]) this.#cancelDeferredSlider(key);
+    this.#cancelDeferredPan();
   }
 
   public attributeChangedCallback(
@@ -843,6 +825,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
   public set fade(value: number) {
     const parsed = Math.round(parseNumberClamped(value, 50, 0, 100));
+    this.#cancelDeferredSlider('fade');
     this.#state.fade = parsed;
     this.#syncSequenceSelectionToFade(false);
     this.#ensureVisibleWarpTarget();
@@ -856,6 +839,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
   public set onionOpacity(value: number) {
     const parsed = Math.round(parseNumberClamped(value, 50, 0, 100));
+    this.#cancelDeferredSlider('onion');
     this.#state.onionOpacity = parsed;
     this.#ensureVisibleWarpTarget();
     this.#reclampPan();
@@ -863,11 +847,23 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#render();
   }
 
+  /**
+   * Opt-in WCAG 2.3.1 flash limiter. When on, abrupt high-contrast changes are limited to 4 per
+   * second: toggles over budget are skipped, slider and pan input is delayed. Off by default.
+   */
+  public get flashGuard(): boolean {
+    return this.#flashGuard;
+  }
+  public set flashGuard(value: boolean) {
+    this.toggleAttribute('flash-guard', Boolean(value));
+  }
+
   public get diffGain(): number {
     return this.#state.diffGain;
   }
   public set diffGain(value: number) {
     const parsed = Math.round(parseNumberClamped(value, 1, 1, 10));
+    this.#cancelDeferredSlider('gain');
     this.#state.diffGain = parsed;
     this.#reflectAttribute('diff-gain', String(parsed));
     this.#invalidateAndScheduleDiffMetrics();
@@ -1163,17 +1159,20 @@ export class Y11nImageCompare extends BaseHTMLElement {
         break;
       }
       case 'fade':
+        this.#cancelDeferredSlider('fade');
         this.#state.fade = Math.round(parseNumberClamped(value, 50, 0, 100));
         this.#syncSequenceSelectionToFade(false);
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         break;
       case 'onion-opacity':
+        this.#cancelDeferredSlider('onion');
         this.#state.onionOpacity = Math.round(parseNumberClamped(value, 50, 0, 100));
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         break;
       case 'diff-gain':
+        this.#cancelDeferredSlider('gain');
         this.#state.diffGain = Math.round(parseNumberClamped(value, 1, 1, 10));
         this.#invalidateAndScheduleDiffMetrics();
         break;
@@ -1200,6 +1199,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
         break;
       case 'label':
         this.#state.accessibleLabel = value?.trim() || 'Image comparison';
+        break;
+      case 'flash-guard':
+        this.#flashGuard = value !== null && value !== 'false';
+        if (!this.#flashGuard) {
+          // Start from a clean budget if it is turned on again later
+          this.#flashTransitionTimestamps = [];
+          this.#continuousDirections.clear();
+        }
         break;
       case 'diff-description':
         this.#state.diffDescription = value?.trim() ?? '';
@@ -1989,6 +1996,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   // ---------- User Interaction Handlers ----------
 
   #canExecuteHighContrastTransition(): boolean {
+    if (!this.#flashGuard) return true;
     const now = Date.now();
     this.#flashTransitionTimestamps = this.#flashTransitionTimestamps.filter(
       (ts) => now - ts < FLASH_WINDOW_MS,
@@ -2012,6 +2020,20 @@ export class Y11nImageCompare extends BaseHTMLElement {
     largeJump: number,
     countMonotonic = true,
   ): boolean {
+    if (this.#checkContinuousChange(key, prev, next, largeJump, countMonotonic)) return true;
+    this.#toolbar.sync(this.#state);
+    return false;
+  }
+
+  /** {@link #guardContinuousChange} without restoring the toolbar on rejection */
+  #checkContinuousChange(
+    key: string,
+    prev: number,
+    next: number,
+    largeJump: number,
+    countMonotonic = true,
+  ): boolean {
+    if (!this.#flashGuard) return true;
     const now = Date.now();
     const dir = Math.sign(next - prev);
     if (dir === 0) return true;
@@ -2019,10 +2041,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const reversal =
       last !== undefined && last.dir !== 0 && dir !== 0 && dir !== last.dir && now - last.t < FLASH_WINDOW_MS;
     if (Math.abs(next - prev) >= largeJump || reversal) {
-      if (!this.#canExecuteHighContrastTransition()) {
-        this.#toolbar.sync(this.#state);
-        return false;
-      }
+      if (!this.#canExecuteHighContrastTransition()) return false;
     } else if (countMonotonic) {
       // Monotonic steps are never blocked but still count, so a scrub followed by a reversal
       // cannot exceed the per-second transition budget
@@ -2030,6 +2049,82 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     this.#continuousDirections.set(key, { dir, t: now });
     return true;
+  }
+
+  /**
+   * Slider input (Fade, Onion opacity, Gain). WCAG 2.3.1: large jumps AND direction reversals share
+   * the flash budget. When the budget is spent, the slider keeps the user's value and the stage
+   * catches up as soon as the budget allows, instead of snapping the thumb back mid-drag.
+   */
+  #requestSliderChange(key: SliderKey, next: number): void {
+    const pending = this.#deferredSliderTimers.get(key);
+    if (pending !== undefined) {
+      clearTimeout(pending);
+      this.#deferredSliderTimers.delete(key);
+    }
+    const current = this.#sliderStateValue(key);
+    if (next === current) {
+      if (this.#toolbar.setHeldSliderValue(key, null)) this.#toolbar.sync(this.#state);
+      return;
+    }
+    // Gain: guard 1x <-> 10x jumps and single-step alternation; Fade/Onion: jumps of 40% or more
+    const largeJump = key === 'gain' ? 3 : 40;
+    if (this.#checkContinuousChange(key, current, next, largeJump)) {
+      this.#toolbar.setHeldSliderValue(key, null);
+      this.#applySliderValue(key, next);
+      return;
+    }
+    this.#toolbar.setHeldSliderValue(key, next);
+    this.#toolbar.sync(this.#state);
+    this.#deferredSliderTimers.set(
+      key,
+      setTimeout(() => {
+        this.#deferredSliderTimers.delete(key);
+        this.#requestSliderChange(key, next);
+      }, this.#flashBudgetWaitMs()),
+    );
+  }
+
+  #sliderStateValue(key: SliderKey): number {
+    if (key === 'fade') return this.#state.fade;
+    if (key === 'onion') return this.#state.onionOpacity;
+    return this.#state.diffGain;
+  }
+
+  #applySliderValue(key: SliderKey, next: number): void {
+    if (key === 'fade') {
+      this.#state.fade = next;
+      this.#syncSequenceSelectionToFade();
+      this.#ensureVisibleWarpTarget();
+      this.#reclampPan();
+      this.#reflectAttribute('fade', String(next));
+    } else if (key === 'onion') {
+      this.#state.onionOpacity = next;
+      this.#ensureVisibleWarpTarget();
+      this.#reclampPan();
+      this.#reflectAttribute('onion-opacity', String(next));
+    } else {
+      this.#state.diffGain = next;
+      this.#reflectAttribute('diff-gain', String(next));
+      this.#invalidateAndScheduleDiffMetrics();
+    }
+    this.#render();
+  }
+
+  /** An API/attribute write supersedes a slider value still waiting on the flash budget */
+  #cancelDeferredSlider(key: SliderKey): void {
+    const pending = this.#deferredSliderTimers.get(key);
+    if (pending !== undefined) clearTimeout(pending);
+    this.#deferredSliderTimers.delete(key);
+    this.#toolbar.setHeldSliderValue(key, null);
+  }
+
+  /** Time until the shared flash budget has room for one more transition */
+  #flashBudgetWaitMs(): number {
+    const now = Date.now();
+    const live = this.#flashTransitionTimestamps.filter((ts) => now - ts < FLASH_WINDOW_MS).sort((a, b) => a - b);
+    const freeing = live[live.length - MAX_FLASH_TRANSITIONS_PER_SECOND];
+    return freeing === undefined ? 16 : Math.max(16, freeing + FLASH_WINDOW_MS - now + 1);
   }
 
   /**
@@ -2592,55 +2687,65 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #panNudgeFromUser(dir: 'up' | 'down' | 'left' | 'right' | 'center'): void {
+    // Pan Pad is the single-pointer alternative to dragging: same rule as keyboard pan
     if (dir === 'center') {
-      // Center can jump back across a high-contrast pattern: same reversal-only flash rule
-      if (
-        !this.#guardContinuousChange('kpan-x', this.#state.panX, 0, Number.POSITIVE_INFINITY, false) ||
-        !this.#guardContinuousChange('kpan-y', this.#state.panY, 0, Number.POSITIVE_INFINITY, false)
-      ) {
-        return;
-      }
-      this.#state.panX = 0;
-      this.#state.panY = 0;
-      this.#render();
-      this.#emitViewChange();
-      this.#announce('Pan centered');
+      this.#requestDiscretePan('center', 'Pan centered');
       return;
     }
-    const scale = this.#renderer.getEffectiveScale(this.#state);
-    const delta = PAN_PAD_STEP_PX / scale;
+    const delta = PAN_PAD_STEP_PX / this.#renderer.getEffectiveScale(this.#state);
     const dx = dir === 'left' ? delta : dir === 'right' ? -delta : 0;
     const dy = dir === 'up' ? delta : dir === 'down' ? -delta : 0;
-    const ref = computeReferenceDimensions(
-      this.#state.images,
-      this.#state.fitReference,
-      this.#state.referenceIndex,
-    );
-    const bounds = computeContentBounds(
-      this.#state.images,
-      ref,
-      this.#state.fit,
-      this.#state.anchor,
-      this.#state.offsets,
-      this.#state.warps,
-      getVisibleImageIndices(this.#state),
-      this.#state.mode === 'difference',
-    );
-    const vp = this.#renderer.getViewportDimensions(this.#state);
-    const clamped = clampPan(this.#state.panX + dx, this.#state.panY + dy, vp, ref, scale, bounds);
-    // Pan Pad is the single-pointer alternative to dragging: same reversal-only flash rule as
-    // keyboard pan (WCAG 2.3.1); steady panning in one direction is never throttled
+    this.#requestDiscretePan({ dx, dy }, `Panned ${dir}`);
+  }
+
+  /**
+   * Keyboard / Pan Pad / Center pan. WCAG 2.3.1: only direction REVERSALS share the flash budget;
+   * steady panning in one direction is never throttled or counted (product decision). A reversal
+   * over budget is never dropped: further steps build on the pending target, and the final target
+   * is re-clamped and shown as soon as the budget allows.
+   */
+  #requestDiscretePan(move: { dx: number; dy: number } | 'center', announcement: string | null): void {
+    let baseX = this.#state.panX;
+    let baseY = this.#state.panY;
+    const pending = this.#deferredPan;
+    if (pending && pending.fromX === baseX && pending.fromY === baseY) {
+      baseX = pending.toX;
+      baseY = pending.toY;
+    }
+    const target = move === 'center' ? { panX: 0, panY: 0 } : this.#clampPanTo(baseX + move.dx, baseY + move.dy);
+    this.#applyDiscretePan(target.panX, target.panY, announcement ?? pending?.announcement ?? null);
+  }
+
+  #applyDiscretePan(toX: number, toY: number, announcement: string | null): void {
+    this.#cancelDeferredPan();
+    const { panX, panY } = this.#state;
     if (
-      !this.#guardContinuousChange('kpan-x', this.#state.panX, clamped.panX, Number.POSITIVE_INFINITY, false) ||
-      !this.#guardContinuousChange('kpan-y', this.#state.panY, clamped.panY, Number.POSITIVE_INFINITY, false)
+      this.#checkContinuousChange('kpan-x', panX, toX, Number.POSITIVE_INFINITY, false) &&
+      this.#checkContinuousChange('kpan-y', panY, toY, Number.POSITIVE_INFINITY, false)
     ) {
+      this.#state.panX = toX;
+      this.#state.panY = toY;
+      this.#render();
+      this.#emitViewChange();
+      if (announcement) this.#announce(announcement);
       return;
     }
-    this.#state.panX = clamped.panX;
-    this.#state.panY = clamped.panY;
-    this.#render();
-    this.#emitViewChange();
-    this.#announce(`Panned ${dir}`);
+    const timer = setTimeout(() => {
+      if (this.#deferredPan !== deferred) return;
+      this.#deferredPan = null;
+      // Anything else that moved the view meanwhile (drag, zoom, reset, API) supersedes this target
+      if (this.#state.panX !== deferred.fromX || this.#state.panY !== deferred.fromY) return;
+      // Bounds may have changed while waiting (resize, mode): recompute the final position
+      const target = this.#clampPanTo(deferred.toX, deferred.toY);
+      this.#applyDiscretePan(target.panX, target.panY, deferred.announcement);
+    }, this.#flashBudgetWaitMs());
+    const deferred = { fromX: panX, fromY: panY, toX, toY, announcement, timer };
+    this.#deferredPan = deferred;
+  }
+
+  #cancelDeferredPan(): void {
+    if (this.#deferredPan) clearTimeout(this.#deferredPan.timer);
+    this.#deferredPan = null;
   }
 
   #toggleAnimation(): void {
@@ -2752,6 +2857,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.panY = 0;
       return;
     }
+    const clamped = this.#clampPanTo(this.#state.panX, this.#state.panY);
+    this.#state.panX = clamped.panX;
+    this.#state.panY = clamped.panY;
+  }
+
+  /** Clamp a pan position against the current view (scale, viewport and content bounds) */
+  #clampPanTo(panX: number, panY: number): { panX: number; panY: number } {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
@@ -2769,9 +2881,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     );
     const vp = this.#renderer.getViewportDimensions(this.#state);
     const scale = this.#renderer.getEffectiveScale(this.#state);
-    const clamped = clampPan(this.#state.panX, this.#state.panY, vp, ref, scale, bounds);
-    this.#state.panX = clamped.panX;
-    this.#state.panY = clamped.panY;
+    return clampPan(panX, panY, vp, ref, scale, bounds);
   }
 
   #guardFocusedWarpHandle(): void {
@@ -3196,7 +3306,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return true;
   }
 
-  #computeDiffStateKey(): string {
+  #computeDiffStateKey(includeGain = true): string {
     const a = this.#state.images[this.#state.activeIndex];
     const b = this.#state.images[this.#state.compareIndex];
     const offA = getImageOffset(this.#state, this.#state.activeIndex);
@@ -3208,7 +3318,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.activeIndex,
       this.#state.compareIndex,
       this.#state.referenceIndex,
-      this.#state.diffGain,
+      includeGain ? this.#state.diffGain : null,
       this.#state.crispPixels,
       // Vector (SVG) pairs are compared at the display resolution, so they re-measure on zoom
       this.#isVectorPair() ? Math.round(this.#diffDisplayScale() * 100) / 100 : 0,
@@ -3276,7 +3386,18 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #invalidateAndScheduleDiffMetrics(): void {
     const nextKey = this.#computeDiffStateKey();
-    if (nextKey !== this.#lastDiffKey) {
+    const nextPixelKey = this.#computeDiffStateKey(false);
+    // Gain-only change: the changed-pixel results stay valid (only the amplification note in the
+    // summary differs), so keep them on screen while re-measuring. Clearing them would hide and
+    // re-show the metrics badge and breakdown, reflowing the toolbar under the dragged Gain thumb.
+    const gainOnly =
+      nextKey !== this.#lastDiffKey &&
+      nextPixelKey === this.#lastDiffPixelKey &&
+      (this.#state.diffPercent !== null || this.#state.diffPercentLabel !== null);
+    this.#lastDiffPixelKey = nextPixelKey;
+    if (gainOnly) {
+      this.#lastDiffKey = nextKey;
+    } else if (nextKey !== this.#lastDiffKey) {
       this.#lastDiffKey = nextKey;
       this.#state.diffPercent = null;
       this.#state.diffPercentLabel = null;

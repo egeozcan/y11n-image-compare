@@ -31,6 +31,8 @@ const svgUrl = (svg: string) => `data:image/svg+xml;base64,${Buffer.from(svg).to
 test.describe('<y11n-image-compare> Pi Review Round 13 regressions', () => {
   test('P0-1: alternating Shift+Left/Right warp nudges share the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
+    // The WCAG 2.3.1 flash budget is opt-in
+    await page.evaluate(() => document.querySelector('#demo-compare')!.setAttribute('flash-guard', ''));
     const white = await canvasPng(page, 32, 32, '#fff');
     await page.evaluate((white) => {
       const el = document.querySelector('#demo-compare') as CompareEl;
