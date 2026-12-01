@@ -1812,7 +1812,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
     }
     // Persist a successful source replacement in the authoritative programmatic dataset so later
-    // re-application (reconnect, realm migration) never reverts to the failed URL
+    // re-application (e.g. reconnect) never reverts to the failed URL
     if (sourceUpdated && this.#programmaticImages !== null) {
       let validOrdinal = -1;
       for (let j = 0; j < this.#programmaticImages.length; j++) {
