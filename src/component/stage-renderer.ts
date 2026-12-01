@@ -803,6 +803,8 @@ export class StageRenderer {
     layer.style.height = `${placement.height}px`;
     if (placement.matrix3d) {
       layer.style.transform = placement.matrix3d;
+    } else if (placement.scaleX !== 1 || placement.scaleY !== 1) {
+      layer.style.transform = `translate3d(${placement.x}px, ${placement.y}px, 0) scale(${placement.scaleX}, ${placement.scaleY})`;
     } else {
       layer.style.transform = `translate3d(${placement.x}px, ${placement.y}px, 0)`;
     }

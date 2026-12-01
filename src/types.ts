@@ -86,6 +86,8 @@ export interface ImagePlacement {
   y: number;
   width: number;
   height: number;
+  scaleX: number;
+  scaleY: number;
   clipToRef: boolean;
   matrix3d: string | null;
 }

@@ -680,6 +680,7 @@ input[type="range"]:focus-visible {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: fill;
   max-width: none;
   max-height: none;
   pointer-events: none;
@@ -921,6 +922,33 @@ input[type="range"]:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+  min-width: 0;
+}
+
+.inspector .inline-field {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.inspector .select {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.inspector .num-input {
+  width: 3.75rem;
+  padding-inline: 0.3rem;
+}
+
+.inspector .stepper-row {
+  gap: 0.2rem;
+}
+
+.inspector .stepper-row .btn-compact {
+  padding: 0.2rem 0.35rem;
 }
 
 .inspector-fieldset legend {
@@ -1139,7 +1167,7 @@ dialog.shortcuts-dialog::backdrop {
   }
 
   .inspector {
-    width: 280px;
+    width: 304px;
     flex-shrink: 0;
     border-top: 0;
     border-left: 1px solid var(--_border-subtle);

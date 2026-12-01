@@ -250,11 +250,29 @@ export function computeImagePlacement(
         y: 0,
         width: safeW,
         height: safeH,
+        scaleX: 1,
+        scaleY: 1,
         clipToRef: false,
         matrix3d,
       };
     }
     // Fallback to stretch if warp matrix somehow fails
+  }
+
+  if (fit === 'stretch' || fit === 'warp') {
+    // Use non-uniform CSS scale(scaleX, scaleY) on natural dimensions so BOTH
+    // raster images AND SVGs (whose default preserveAspectRatio is "xMidYMid meet")
+    // genuinely stretch edge-to-edge to match the reference frame.
+    return {
+      x: offset.x,
+      y: offset.y,
+      width: safeW,
+      height: safeH,
+      scaleX: ref.width / safeW,
+      scaleY: ref.height / safeH,
+      clipToRef: false,
+      matrix3d: null,
+    };
   }
 
   let drawW = safeW;
@@ -270,9 +288,6 @@ export function computeImagePlacement(
     drawW = safeW * scale;
     drawH = safeH * scale;
     clipToRef = true;
-  } else if (fit === 'stretch' || fit === 'warp') {
-    drawW = ref.width;
-    drawH = ref.height;
   }
 
   const { ax, ay } = getAnchorFactors(anchor);
@@ -284,6 +299,8 @@ export function computeImagePlacement(
     y,
     width: drawW,
     height: drawH,
+    scaleX: 1,
+    scaleY: 1,
     clipToRef,
     matrix3d: null,
   };

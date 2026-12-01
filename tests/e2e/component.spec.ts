@@ -381,11 +381,22 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     const anchoredBox = await getLayer1Box();
     expect(anchoredBox.transform).toBe('translate3d(0px, 0px, 0px)');
 
-    // Stretch fills 800x500 reference frame
+    // Stretch fills 800x500 reference frame via non-uniform CSS scale() so even SVGs stretch edge-to-edge
     await compare.locator('[data-fit="stretch"]').click();
     const stretchBox = await getLayer1Box();
-    expect(stretchBox.w).toBe('800px');
-    expect(stretchBox.h).toBe('500px');
+    expect(stretchBox.transform).toContain('scale(');
+    const stretchRects = await compare
+      .locator('.overlay-canvas .stage-layer[data-image-index="1"]')
+      .evaluate((el) => {
+        const layerRect = el.getBoundingClientRect();
+        const refRect = el.parentElement!.getBoundingClientRect();
+        return {
+          dw: Math.abs(layerRect.width - refRect.width),
+          dh: Math.abs(layerRect.height - refRect.height),
+        };
+      });
+    expect(stretchRects.dw).toBeLessThan(2);
+    expect(stretchRects.dh).toBeLessThan(2);
 
     // Cover fills 800x800 clipped to 800x500
     await compare.locator('[data-fit="cover"]').click();

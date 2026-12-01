@@ -94,10 +94,12 @@ describe('math & geometry', () => {
     expect(cover.height).toBe(800);
     expect(cover.clipToRef).toBe(true);
 
-    // Stretch matches ref edge-to-edge
+    // Stretch scales non-uniformly via scaleX/scaleY so both raster and SVG images fill ref edge-to-edge
     const stretch = computeImagePlacement(400, 200, ref, 'stretch', 'center');
-    expect(stretch.width).toBe(800);
-    expect(stretch.height).toBe(600);
+    expect(stretch.width * stretch.scaleX).toBeCloseTo(800, 4);
+    expect(stretch.height * stretch.scaleY).toBeCloseTo(600, 4);
+    expect(stretch.scaleX).toBeCloseTo(2, 4);
+    expect(stretch.scaleY).toBeCloseTo(3, 4);
     expect(stretch.x).toBe(0);
     expect(stretch.y).toBe(0);
 

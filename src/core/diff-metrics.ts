@@ -67,25 +67,21 @@ export function computePixelDiffMetrics(
     ctxB.fillRect(0, 0, width, height);
 
     if (placementA && !placementA.matrix3d) {
-      ctxA.drawImage(
-        imgA,
-        placementA.x * scale,
-        placementA.y * scale,
-        placementA.width * scale,
-        placementA.height * scale,
-      );
+      ctxA.save();
+      ctxA.translate(placementA.x * scale, placementA.y * scale);
+      ctxA.scale(placementA.scaleX * scale, placementA.scaleY * scale);
+      ctxA.drawImage(imgA, 0, 0, placementA.width, placementA.height);
+      ctxA.restore();
     } else {
       ctxA.drawImage(imgA, 0, 0, width, height);
     }
 
     if (placementB && !placementB.matrix3d) {
-      ctxB.drawImage(
-        imgB,
-        placementB.x * scale,
-        placementB.y * scale,
-        placementB.width * scale,
-        placementB.height * scale,
-      );
+      ctxB.save();
+      ctxB.translate(placementB.x * scale, placementB.y * scale);
+      ctxB.scale(placementB.scaleX * scale, placementB.scaleY * scale);
+      ctxB.drawImage(imgB, 0, 0, placementB.width, placementB.height);
+      ctxB.restore();
     } else {
       ctxB.drawImage(imgB, 0, 0, width, height);
     }
