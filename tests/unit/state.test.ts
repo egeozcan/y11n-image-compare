@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import {
+  canCompare,
+  createInitialState,
+  hasActiveTransforms,
+  hasDimensionMismatch,
+  parseAnchor,
+  parseFit,
+  parseMode,
+  parseTheme,
+  parseZoom,
+  reconcileSelection,
+  resolveImages,
+} from '../../src/core/state';
+
+describe('state management & validation', () => {
+  it('clamps images to maximum 6 and flags clampedCount', () => {
+    const inputs = Array.from({ length: 8 }, (_, i) => ({
+      src: `img-${i}.png`,
+      alt: `Image ${i + 1}`,
+    }));
+    const res = resolveImages(inputs, []);
+    expect(res.images).toHaveLength(6);
+    expect(res.totalSuppliedCount).toBe(8);
+    expect(res.clampedCount).toBe(true);
+  });
+
+  it('requires at least 2 images to compare', () => {
+    const state = createInitialState();
+    expect(canCompare(state)).toBe(false);
+    state.images = resolveImages([{ src: 'a.png', alt: 'A' }], []).images;
+    expect(canCompare(state)).toBe(false);
+    state.images = resolveImages(
+      [
+        { src: 'a.png', alt: 'A' },
+        { src: 'b.png', alt: 'B' },
+      ],
+      [],
+    ).images;
+    expect(canCompare(state)).toBe(true);
+  });
+
+  it('auto-swaps A and B when selecting the same index in pairwise modes', () => {
+    const state = createInitialState();
+    state.images = resolveImages(
+      [
+        { src: 'a.png', alt: 'A' },
+        { src: 'b.png', alt: 'B' },
+        { src: 'c.png', alt: 'C' },
+      ],
+      [],
+    ).images;
+    state.activeIndex = 0;
+    state.compareIndex = 1;
+
+    // User sets activeIndex = 1 (same as compareIndex) -> compareIndex auto-swaps to 0
+    reconcileSelection(state, 1, undefined);
+    expect(state.activeIndex).toBe(1);
+    expect(state.compareIndex).toBe(0);
+
+    // User sets compareIndex = 1 (same as activeIndex) -> activeIndex auto-swaps to 0
+    reconcileSelection(state, undefined, 1);
+    expect(state.activeIndex).toBe(0);
+    expect(state.compareIndex).toBe(1);
+  });
+
+  it('falls back gracefully on invalid attribute values', () => {
+    expect(parseMode('invalid')).toBe('side-by-side');
+    expect(parseFit('bogus')).toBe('contain');
+    expect(parseAnchor('nowhere')).toBe('center');
+    expect(parseTheme('sepia')).toBe('auto');
+    expect(parseZoom('NaN')).toEqual({ zoom: 0, isFit: true });
+    expect(parseZoom('999')).toEqual({ zoom: 16, isFit: false });
+    expect(parseZoom('0.01')).toEqual({ zoom: 0.1, isFit: false });
+  });
+
+  it('detects dimension mismatch and active transforms', () => {
+    const state = createInitialState();
+    state.images = resolveImages(
+      [
+        { src: 'a.png', alt: 'A' },
+        { src: 'b.png', alt: 'B' },
+      ],
+      [],
+    ).images;
+    state.images[0]!.status = 'loaded';
+    state.images[0]!.naturalWidth = 800;
+    state.images[0]!.naturalHeight = 600;
+    state.images[1]!.status = 'loaded';
+    state.images[1]!.naturalWidth = 600;
+    state.images[1]!.naturalHeight = 600;
+
+    expect(hasDimensionMismatch(state.images)).toBe(true);
+    expect(hasActiveTransforms(state)).toBe(false);
+    state.fit = 'stretch';
+    expect(hasActiveTransforms(state)).toBe(true);
+  });
+});

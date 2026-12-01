@@ -1,0 +1,96 @@
+# `<y11n-image-compare>`
+
+A zero-runtime-dependency, framework-agnostic, WCAG 2.2 AA+ accessible Web Component for comparing **2 to 6 images** with synchronized world-space zoom & pan, 9-point anchor alignment, fine pixel offsets, dimension stretching, and 4-corner projective homography warping.
+
+## Features
+
+- **2 to 6 Images**: Supports declarative Light DOM `<img>` or `<figure>/<figcaption>` children as well as a reactive programmatic `.images` API. Safely clamps `> 6` images with a `y11n-warning` event and handles `0`/`1` image and partial load errors gracefully.
+- **5 Comparison Views**:
+  - **Side-by-Side** (`side-by-side`): Container-query-responsive grid (2–6 panes) with synchronized world-space zoom/pan and optional dual-contrast synced crosshair.
+  - **Click to Toggle** (`toggle`): Click/tap (or `Space`/`Enter`) to cycle through all images or toggle Pair A↔B, `Shift+Click` to step backward, with clean click-vs-drag disambiguation.
+  - **Fade** (`fade`): Bleed-free linear crossfade slider between Pair A↔B or continuous Sequence scrub across all 2–6 images.
+  - **Onion Skin** (`onion-skin`): Pair overlay or equal-weight normalized All-Layers stack with per-layer visibility checkboxes and pure-CSS warm/cool Color Tint inspection.
+  - **Difference** (`difference`): CORS-safe CSS `mix-blend-mode: difference` inside an isolated canvas with `1×–10×` Gain amplification, Invert toggle, and optional downscaled offscreen `% changed` metrics for same-origin/CORS images.
+- **Zoom & Pan**: World-space synchronized zoom (`Fit` + `10%`–`1600%`), `Ctrl/Cmd + wheel` cursor-anchored zoom (plus opt-in plain-wheel toggle), 2-finger touch pinch, pointer drag, keyboard arrow panning, and WCAG 2.5.7 single-pointer Pan Pad.
+- **Aligning & Anchoring**: 9-point anchor grid (`top-left` through `bottom-right`), selectable reference bounds (`base`, `largest`, `smallest`), and per-image fine pixel offsets (`ΔX`, `ΔY`).
+- **Stretching & Warping**: `none` (Actual), `contain`, `cover`, `stretch` (non-uniform edge-to-edge fit), and `warp` (interactive 4-corner projective homography via CSS `matrix3d` with convex quad validation, unscaled screen-space handles, and keyboard/stepper control).
+- **Accessibility First (WCAG 2.2 AA+)**: Open Shadow DOM, native semantic controls, strict stage-scoped keyboard shortcuts (WCAG 2.1.4) with disable toggle, single-pointer alternatives for every drag gesture (WCAG 2.5.7), `>= 32px` / `44px` coarse targets (WCAG 2.5.8), dual-contrast overlays, light/dark themes, Forced Colors Mode, Reduced Motion, and automated `@axe-core/playwright` audits across every mode.
+
+## Usage
+
+### Declarative HTML
+
+```html
+<script type="module" src="y11n-image-compare"></script>
+
+<y11n-image-compare mode="side-by-side" fit="contain" anchor="center">
+  <img src="before.png" alt="Homepage before redesign" data-label="Before" />
+  <img src="after.png" alt="Homepage after redesign" data-label="After" />
+  <figure>
+    <img src="v3.png" alt="Homepage v3 exploration" />
+    <figcaption>V3 Exploration</figcaption>
+  </figure>
+</y11n-image-compare>
+```
+
+### Programmatic API
+
+```ts
+import 'y11n-image-compare';
+import type { Y11nImageCompare } from 'y11n-image-compare';
+
+const el = document.querySelector<Y11nImageCompare>('y11n-image-compare')!;
+el.images = [
+  { src: '/img-1.png', alt: 'Render 1', label: 'v1' },
+  { src: '/img-2.png', alt: 'Render 2', label: 'v2' },
+  { src: '/img-3.png', alt: 'Render 3', label: 'v3' },
+];
+el.mode = 'fade';
+el.fit = 'stretch';
+el.anchor = 'top-left';
+```
+
+### Attributes & Properties
+
+| Attribute | Property | Values | Default |
+| :--- | :--- | :--- | :--- |
+| `mode` | `mode` | `side-by-side` \| `toggle` \| `fade` \| `onion-skin` \| `difference` | `side-by-side` |
+| `fit` | `fit` | `none` \| `contain` \| `cover` \| `stretch` \| `warp` | `contain` |
+| `fit-reference` | `fitReference` | `base` \| `largest` \| `smallest` | `base` |
+| `anchor` | `anchor` | `top-left` … `bottom-right` (9-point grid) | `center` |
+| `zoom` | `zoom` | `0` (Fit) or `0.1`–`16` | `0` |
+| `fade` | `fade` | `0`–`100` | `50` |
+| `onion-opacity` | `onionOpacity` | `0`–`100` | `50` |
+| `diff-gain` | `diffGain` | `1`–`10` | `1` |
+| `active-index` | `activeIndex` | `0`–`5` | `0` |
+| `compare-index` | `compareIndex` | `0`–`5` | `1` |
+| `theme` | `theme` | `auto` \| `light` \| `dark` | `auto` |
+| `label` | `accessibleLabel` | Accessible region name | `Image comparison` |
+
+### Events
+
+- `y11n-mode-change` (`{ mode }`)
+- `y11n-view-change` (`{ zoom, panX, panY, isFit }`)
+- `y11n-selection-change` (`{ activeIndex, compareIndex }`)
+- `y11n-transform-change` (`{ fit, fitReference, anchor, offsets, warps }`)
+- `y11n-images-change` (`{ count, clamped, images }`)
+- `y11n-warning` (`{ code, message, ... }`)
+
+### Theming
+
+Customize via inherited CSS custom properties (`--y11n-bg`, `--y11n-surface`, `--y11n-surface-elevated`, `--y11n-border`, `--y11n-text`, `--y11n-text-muted`, `--y11n-accent`, `--y11n-accent-text`, `--y11n-focus-ring`, `--y11n-radius`, `--y11n-stage-min-height`) or `::part()` hooks (`toolbar`, `controls`, `stage`, `inspector`, `status-bar`, `image-label`, `warp-overlay`) and `:state()` hooks (`zoomed`, `dragging`, `warping`, `empty`, `loading`).
+
+## Development
+
+```bash
+pnpm install
+pnpm dev          # Start interactive Vite playground
+pnpm typecheck    # Strict TypeScript check
+pnpm test         # Run Vitest unit & component suite (non-watch)
+pnpm test:e2e     # Run Playwright Chromium E2E + axe-core WCAG 2.2 AA audit
+pnpm build        # Build ESM library + TypeScript declarations
+```
+
+## License
+
+MIT

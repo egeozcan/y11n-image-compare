@@ -1,0 +1,194 @@
+export type CompareMode =
+  | 'side-by-side'
+  | 'toggle'
+  | 'fade'
+  | 'onion-skin'
+  | 'difference';
+
+export type FitMode = 'none' | 'contain' | 'cover' | 'stretch' | 'warp';
+
+export type FitReference = 'base' | 'largest' | 'smallest';
+
+export type AnchorPoint =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'center-left'
+  | 'center'
+  | 'center-right'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
+export type ThemeMode = 'auto' | 'light' | 'dark';
+
+export type ToggleScope = 'all' | 'pair';
+export type FadeScope = 'pair' | 'sequence';
+export type OnionScope = 'pair' | 'all';
+export type WarpCornerKey = 'tl' | 'tr' | 'br' | 'bl';
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+/** Destination quad in reference-frame world coordinates: [TL, TR, BR, BL]. */
+export type Quad = [Point2D, Point2D, Point2D, Point2D];
+
+export interface ImageOffset {
+  x: number;
+  y: number;
+}
+
+export interface CompareImageInput {
+  id?: string;
+  src: string;
+  alt: string;
+  label?: string;
+  srcset?: string;
+  sizes?: string;
+  crossorigin?: string;
+  referrerpolicy?: string;
+}
+
+export type ImageLoadStatus = 'loading' | 'loaded' | 'error';
+
+export interface ResolvedImage {
+  id: string;
+  index: number;
+  src: string;
+  alt: string;
+  label: string;
+  srcset?: string;
+  sizes?: string;
+  crossorigin?: string;
+  referrerpolicy?: string;
+  status: ImageLoadStatus;
+  naturalWidth: number;
+  naturalHeight: number;
+  retryToken: number;
+}
+
+export interface Dimensions {
+  width: number;
+  height: number;
+}
+
+export interface ViewportTransform {
+  zoom: number;
+  isFit: boolean;
+  panX: number;
+  panY: number;
+}
+
+export interface ImagePlacement {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  clipToRef: boolean;
+  matrix3d: string | null;
+}
+
+export interface CompareWarningDetail {
+  code: 'MAX_IMAGES_EXCEEDED' | 'INVALID_WARP_QUAD' | 'IMAGE_LOAD_ERROR';
+  message: string;
+  totalCount?: number;
+  activeCount?: number;
+  imageIndex?: number;
+}
+
+export interface CompareState {
+  images: ResolvedImage[];
+  totalSuppliedCount: number;
+  clampedCount: boolean;
+  mode: CompareMode;
+  fit: FitMode;
+  fitReference: FitReference;
+  anchor: AnchorPoint;
+  theme: ThemeMode;
+  accessibleLabel: string;
+
+  // Camera (world-space)
+  zoom: number;
+  isFit: boolean;
+  panX: number;
+  panY: number;
+
+  // Selection
+  activeIndex: number;
+  compareIndex: number;
+
+  // Mode-specific controls
+  toggleScope: ToggleScope;
+  fade: number;
+  fadeScope: FadeScope;
+  onionOpacity: number;
+  onionScope: OnionScope;
+  onionTint: boolean;
+  onionLayerVisibility: Record<number, boolean>;
+  diffGain: number;
+  diffInvert: boolean;
+  diffPercent: number | null;
+  diffUnavailableReason: string | null;
+
+  // Visual helpers & ergonomics
+  syncCrosshair: boolean;
+  crispPixels: boolean;
+  showLabels: boolean;
+  wheelToZoom: boolean;
+  shortcutsEnabled: boolean;
+  inspectorOpen: boolean;
+
+  // Per-image alignment & warp
+  offsetTargetIndex: number;
+  offsets: Record<number, ImageOffset>;
+  warpTargetIndex: number;
+  selectedWarpCorner: WarpCornerKey;
+  warps: Record<number, Quad>;
+  warpError: string | null;
+
+  // Live synced crosshair in world coordinates (null when pointer left)
+  crosshairWorld: Point2D | null;
+}
+
+export const MIN_IMAGES = 2;
+export const MAX_IMAGES = 6;
+export const MIN_ZOOM = 0.1;
+export const MAX_ZOOM = 16;
+
+export const VALID_MODES: readonly CompareMode[] = [
+  'side-by-side',
+  'toggle',
+  'fade',
+  'onion-skin',
+  'difference',
+];
+
+export const VALID_FITS: readonly FitMode[] = [
+  'none',
+  'contain',
+  'cover',
+  'stretch',
+  'warp',
+];
+
+export const VALID_FIT_REFERENCES: readonly FitReference[] = [
+  'base',
+  'largest',
+  'smallest',
+];
+
+export const VALID_ANCHORS: readonly AnchorPoint[] = [
+  'top-left',
+  'top-center',
+  'top-right',
+  'center-left',
+  'center',
+  'center-right',
+  'bottom-left',
+  'bottom-center',
+  'bottom-right',
+];
+
+export const VALID_THEMES: readonly ThemeMode[] = ['auto', 'light', 'dark'];

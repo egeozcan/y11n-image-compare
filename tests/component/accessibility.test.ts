@@ -1,0 +1,203 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import '../../src/index';
+import type { Y11nImageCompare } from '../../src/index';
+
+const IMG_1 =
+  'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="teal"/></svg>';
+const IMG_2 =
+  'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="purple"/></svg>';
+const IMG_3 =
+  'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="gold"/></svg>';
+
+function setup(count = 3): Y11nImageCompare {
+  const el = document.createElement('y11n-image-compare') as Y11nImageCompare;
+  el.images = [IMG_1, IMG_2, IMG_3].slice(0, count).map((src, i) => ({
+    src,
+    alt: `Sample ${i + 1}`,
+    label: `Sample ${i + 1}`,
+  }));
+  document.body.append(el);
+  return el;
+}
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+describe('<y11n-image-compare> accessibility invariants', () => {
+  it('uses clean ARIA landmarks/roles and keeps warp handles in a sibling container (no nested-interactive)', () => {
+    const el = setup(2);
+    el.fit = 'warp';
+    const shadow = el.shadowRoot!;
+
+    const region = shadow.querySelector('.root')!;
+    expect(region.getAttribute('role')).toBe('region');
+    expect(region.getAttribute('aria-label')).toBe('Image comparison');
+
+    const viewport = shadow.querySelector('[data-ref="stage-viewport"]')!;
+    expect(viewport.getAttribute('role')).toBe('group');
+    expect(viewport.getAttribute('aria-roledescription')).toBe('interactive image viewport');
+    expect(viewport.getAttribute('tabindex')).toBe('0');
+
+    const warpOverlay = shadow.querySelector('[data-ref="warp-overlay"]')!;
+    expect(warpOverlay.hasAttribute('hidden')).toBe(false);
+    // Sibling of viewport, NOT descendant
+    expect(viewport.contains(warpOverlay)).toBe(false);
+    expect(warpOverlay.querySelectorAll('button.warp-handle')).toHaveLength(4);
+  });
+
+  it('scopes single-character shortcuts strictly to focused stage viewport (WCAG 2.1.4)', () => {
+    const el = setup(3);
+    const shadow = el.shadowRoot!;
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    const selectBase = shadow.querySelector<HTMLSelectElement>('[data-ref="select-base"]')!;
+
+    // Switch to fade so selectBase is visible
+    el.mode = 'fade';
+    selectBase.focus();
+    selectBase.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true }));
+    // Should NOT hijack key '3' while focus is on <select>
+    expect(el.activeIndex).toBe(0);
+
+    // Focus stage viewport -> '3' selects Image 3 (index 2)
+    viewport.focus();
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true }));
+    expect(el.activeIndex).toBe(2);
+
+    // Disable single-character shortcuts via checkbox -> '1' should be ignored
+    const checkbox = shadow.querySelector<HTMLInputElement>('[data-ref="shortcuts-enabled-checkbox"]')!;
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new Event('change'));
+
+    viewport.focus();
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    expect(el.activeIndex).toBe(2);
+  });
+
+  it('provides WCAG 2.5.7 single-pointer controls for panning, offsets, and warp corners', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+
+    // Open Transform & Align inspector
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+    const inspector = shadow.querySelector<HTMLElement>('#y11n-inspector')!;
+    expect(inspector.hidden).toBe(false);
+
+    // Single-pointer Pan Pad buttons exist and emit view changes
+    let panEvents = 0;
+    el.addEventListener('y11n-view-change', () => {
+      panEvents++;
+    });
+    shadow.querySelector<HTMLButtonElement>('[data-pan="right"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-pan="up"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-pan="center"]')!.click();
+    expect(panEvents).toBe(3);
+
+    // Offset step buttons work without dragging
+    shadow.querySelector<HTMLButtonElement>('[data-offset-step="x:10"]')!.click();
+    const offsetXInput = shadow.querySelector<HTMLInputElement>('[data-ref="offset-x-input"]')!;
+    expect(offsetXInput.value).toBe('10');
+
+    // Warp corner step buttons work without dragging
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-warp-step="x:10"]')!.click();
+    const warpXInput = shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+    expect(warpXInput.value).toBe('10');
+  });
+
+  it('exposes dynamic aria-valuetext on native range sliders', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    el.mode = 'fade';
+    const fadeSlider = shadow.querySelector<HTMLInputElement>('[data-ref="fade-slider"]')!;
+    expect(fadeSlider.getAttribute('aria-valuetext')).toContain('50%');
+
+    el.mode = 'onion-skin';
+    const onionSlider = shadow.querySelector<HTMLInputElement>('[data-ref="onion-slider"]')!;
+    expect(onionSlider.getAttribute('aria-valuetext')).toContain('50% overlay opacity');
+
+    el.mode = 'difference';
+    const diffSlider = shadow.querySelector<HTMLInputElement>('[data-ref="diff-slider"]')!;
+    expect(diffSlider.getAttribute('aria-valuetext')).toContain('1 times gain');
+  });
+
+  it('includes visible button text verbatim in aria-label for WCAG 2.5.3 Label in Name', () => {
+    const el = setup(3);
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    const buttonsWithLabel = [...shadow.querySelectorAll<HTMLButtonElement>('button[aria-label]')];
+
+    for (const btn of buttonsWithLabel) {
+      const visibleText = (btn.textContent ?? '').replace(/\s+/g, ' ').trim();
+      const ariaLabel = (btn.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
+      // Ignore pure non-alphanumeric symbol icons (−, +, ⇄, ↑, ↓, ←, →, •)
+      if (!/[a-zA-Z0-9]/.test(visibleText)) continue;
+      expect(
+        ariaLabel.toLowerCase(),
+        `Button visible text "${visibleText}" must be contained in aria-label "${ariaLabel}"`,
+      ).toContain(visibleText.toLowerCase());
+    }
+  });
+
+  it('gives distinct accessible labels to Offset vs Warp form inputs and avoids nested <aside>', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    const inspector = shadow.querySelector('#y11n-inspector')!;
+    expect(inspector.tagName.toLowerCase()).not.toBe('aside');
+
+    const labelTexts = [...shadow.querySelectorAll<HTMLLabelElement>('#y11n-inspector label')].map(
+      (l) => (l.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase(),
+    );
+    expect(new Set(labelTexts).size).toBe(labelTexts.length);
+  });
+
+  it('hides opacity-0 layers from assistive tech and disables viewport/toolbar controls in empty state', () => {
+    const el = document.createElement('y11n-image-compare') as Y11nImageCompare;
+    document.body.append(el);
+    const shadow = el.shadowRoot!;
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    const zoomInBtn = shadow.querySelector<HTMLButtonElement>('[data-action="zoom-in"]')!;
+    const inspectorBtn = shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!;
+
+    expect(viewport.hasAttribute('tabindex')).toBe(false);
+    expect(viewport.hasAttribute('aria-roledescription')).toBe(false);
+    expect(zoomInBtn.disabled).toBe(true);
+    expect(inspectorBtn.disabled).toBe(true);
+
+    // Load 2 images and test Fade 0% -> top layer has opacity 0 -> aria-hidden="true"
+    el.images = [
+      { src: IMG_1, alt: 'One', label: 'One' },
+      { src: IMG_2, alt: 'Two', label: 'Two' },
+    ];
+    expect(viewport.getAttribute('tabindex')).toBe('0');
+    expect(zoomInBtn.disabled).toBe(false);
+
+    el.mode = 'fade';
+    el.fade = 0;
+    const compareLayer = shadow.querySelector<HTMLElement>('.overlay-canvas .stage-layer[data-image-index="1"]')!;
+    expect(compareLayer.getAttribute('aria-hidden')).toBe('true');
+
+    el.fade = 100;
+    const baseLayer = shadow.querySelector<HTMLElement>('.overlay-canvas .stage-layer[data-image-index="0"]')!;
+    expect(baseLayer.getAttribute('aria-hidden')).toBe('true');
+    expect(compareLayer.hasAttribute('aria-hidden')).toBe(false);
+  });
+
+  it('moves focus cleanly instead of dropping to body when quickStretchBtn hides, and avoids role=status on error cards', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    const quickBtn = shadow.querySelector<HTMLButtonElement>('[data-ref="quick-stretch-btn"]')!;
+    quickBtn.hidden = false;
+    quickBtn.focus();
+    quickBtn.click();
+    expect(quickBtn.hidden).toBe(true);
+    expect(shadow.activeElement).not.toBeNull();
+    expect(shadow.activeElement).not.toBe(quickBtn);
+
+    const errorCards = shadow.querySelectorAll('.error-card');
+    errorCards.forEach((card) => expect(card.hasAttribute('role')).toBe(false));
+    const warpErr = shadow.querySelector('[data-ref="warp-error"]')!;
+    expect(warpErr.hasAttribute('role')).toBe(false);
+  });
+});
