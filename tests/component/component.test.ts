@@ -266,4 +266,74 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
     const warpTarget = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-ref="warp-target-select"]')!;
     expect(warpTarget.value).toBe('2');
   });
+
+  it('syncs referenceIndex across programmatic activeIndex, compare auto-swap, and leaving toggle mode', () => {
+    const el = createComponent();
+    el.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+      { src: DATA_IMG_A, alt: 'C', label: 'C' },
+    ];
+    const shadow = el.shadowRoot!;
+    const baseOpt = shadow.querySelector<HTMLSelectElement>('[data-ref="fit-ref-select"]')!.options[0]!;
+
+    // Programmatic activeIndex in non-toggle updates Base reference
+    el.activeIndex = 1;
+    expect(baseOpt.textContent).toContain('#2: B');
+
+    // Selecting compareIndex equal to activeIndex auto-swaps activeIndex -> Base reference must follow
+    shadow.querySelector<HTMLButtonElement>('[data-mode="fade"]')!.click();
+    const cmpSelect = shadow.querySelector<HTMLSelectElement>('[data-ref="select-compare"]')!;
+    cmpSelect.value = '1';
+    cmpSelect.dispatchEvent(new Event('change'));
+    expect(el.activeIndex).not.toBe(1);
+    expect(baseOpt.textContent).toContain(`#${el.activeIndex + 1}:`);
+
+    // Toggle to image 3 (index 2), then switch to Side-by-Side -> Base reference syncs to activeIndex (2)
+    shadow.querySelector<HTMLButtonElement>('[data-mode="toggle"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-chip-index="2"]')!.click();
+    expect(el.activeIndex).toBe(2);
+    shadow.querySelector<HTMLButtonElement>('[data-mode="side-by-side"]')!.click();
+    expect(baseOpt.textContent).toContain('#3: C');
+  });
+
+  it('hides Compare (B) and Swap in Onion Skin All Layers and aligns warp target when switching back to Pair', () => {
+    const el = createComponent();
+    el.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+      { src: DATA_IMG_A, alt: 'C', label: 'C' },
+      { src: DATA_IMG_B, alt: 'D', label: 'D' },
+    ];
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-mode="onion-skin"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-onion-scope"]')!.click();
+
+    const swapBtn = shadow.querySelector<HTMLButtonElement>('[data-action="swap-pair"]')!;
+    const cmpField = shadow.querySelector<HTMLElement>('[data-ref="compare-picker-field"]')!;
+    expect(swapBtn.hidden).toBe(true);
+    expect(cmpField?.hidden).toBe(true);
+
+    // Target image 4 (index 3) in warp while in All Layers, then switch back to Pair -> warp target must become visible (0 or 1)
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    const warpTarget = shadow.querySelector<HTMLSelectElement>('[data-ref="warp-target-select"]')!;
+    warpTarget.value = '3';
+    warpTarget.dispatchEvent(new Event('change'));
+    expect(warpTarget.value).toBe('3');
+
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-onion-scope"]')!.click();
+    expect(['0', '1']).toContain(warpTarget.value);
+  });
+
+  it('hides empty mode-bar when fewer than 2 images are loaded', () => {
+    const el = createComponent();
+    const modeBar = el.shadowRoot!.querySelector<HTMLElement>('[data-ref="mode-bar"]')!;
+    expect(modeBar.hidden).toBe(true);
+    el.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+    ];
+    expect(modeBar.hidden).toBe(false);
+  });
 });

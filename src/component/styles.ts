@@ -583,6 +583,10 @@ input[type="range"]:focus-visible {
   cursor: grab;
 }
 
+.stage-viewport.is-zoomed {
+  touch-action: none;
+}
+
 .stage-viewport.is-dragging {
   cursor: grabbing;
   touch-action: none;
@@ -1020,7 +1024,7 @@ input[type="range"]:focus-visible {
 
 .warp-corner-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.25rem;
 }
 
@@ -1028,6 +1032,10 @@ input[type="range"]:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  min-inline-size: 0;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
   padding: 0.3rem 0.5rem;
   font-size: 0.75rem;
 }
@@ -1334,9 +1342,14 @@ dialog.shortcuts-dialog::backdrop {
     color: HighlightText;
   }
 
+  .stage-viewport:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
   .warp-handle:focus-visible,
-  .stage-viewport:focus-visible,
-  :where(button, input, select, [tabindex="0"]):focus-visible {
+  :where(button, input, select):focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
     box-shadow: none;

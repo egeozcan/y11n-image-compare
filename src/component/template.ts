@@ -86,8 +86,8 @@ export function getComponentTemplate(): HTMLTemplateElement {
               <label for="y11n-select-base">Base (A)</label>
               <select id="y11n-select-base" class="select" data-ref="select-base"></select>
             </span>
-            <button type="button" class="btn btn-compact" data-action="swap-pair" aria-label="Swap Base A and Compare B" title="Swap A and B">⇄</button>
-            <span class="inline-field">
+            <button type="button" class="btn btn-compact" data-action="swap-pair" data-ref="swap-pair-btn" aria-label="Swap Base A and Compare B" title="Swap A and B">⇄</button>
+            <span class="inline-field" data-ref="compare-picker-field">
               <label for="y11n-select-compare">Compare (B)</label>
               <select id="y11n-select-compare" class="select" data-ref="select-compare"></select>
             </span>

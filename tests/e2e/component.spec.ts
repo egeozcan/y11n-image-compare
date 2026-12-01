@@ -415,4 +415,56 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     const warpAfter = await getLayer1Box();
     expect(warpAfter.transform).not.toBe(warpBefore.transform);
   });
+
+  test('recovers cleanly from 2 -> 0 -> same 2 images reload without stuck Loading state', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+    await expect(compare.locator('.sbs-pane:not([hidden])')).toHaveCount(2);
+    await expect(compare.locator('.sbs-pane-meta')).not.toContainText(['Loading…']);
+
+    // Clear to 0 images, then reload the exact same 2 images
+    await page.locator('[data-preset="empty"]').click();
+    await expect(compare.locator('[data-ref="empty-state"]')).toBeVisible();
+
+    await page.locator('[data-preset="two"]').click();
+    await expect(compare.locator('.sbs-pane:not([hidden])')).toHaveCount(2);
+    await expect(compare.locator('.sbs-pane').nth(0)).toContainText('800×520');
+    await expect(compare.locator('.sbs-pane').nth(1)).toContainText('800×520');
+  });
+
+  test('bounds Side-by-Side warp overlay to target pane and avoids warp button overflow at 520px', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 560, height: 900 });
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+    await compare.locator('[data-action="toggle-inspector"]').click();
+    await compare.locator('[data-fit="warp"]').click();
+
+    // 1. Warp corner buttons must not overflow their fieldset at 520px-859px breakpoint
+    const fieldsetOverflow = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const fs = sr.querySelector<HTMLElement>('[data-ref="warp-fieldset"]')!;
+      const fsRect = fs.getBoundingClientRect();
+      const btns = [...fs.querySelectorAll<HTMLElement>('.warp-corner-btn')];
+      return btns.some((b) => b.getBoundingClientRect().right > fsRect.right + 1);
+    });
+    expect(fieldsetOverflow).toBe(false);
+
+    // 2. Side-by-Side warp overlay must stay bounded inside target pane viewport (not overlapping header)
+    const overlayBounded = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const overlayRect = sr.querySelector<HTMLElement>('[data-ref="warp-overlay"]')!.getBoundingClientRect();
+      const targetVpRect = sr.querySelector<HTMLElement>('.sbs-pane[data-pane-index="1"] .sbs-pane-viewport')!.getBoundingClientRect();
+      return (
+        Math.abs(overlayRect.left - targetVpRect.left) <= 2 &&
+        Math.abs(overlayRect.top - targetVpRect.top) <= 2 &&
+        Math.abs(overlayRect.width - targetVpRect.width) <= 2 &&
+        Math.abs(overlayRect.height - targetVpRect.height) <= 2
+      );
+    });
+    expect(overlayBounded).toBe(true);
+  });
 });

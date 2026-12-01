@@ -196,6 +196,7 @@ export class StageRenderer {
     this.stageViewport.classList.toggle('is-crisp', state.crispPixels);
     this.stageViewport.classList.toggle('is-toggle-cursor', active && state.mode === 'toggle');
     this.stageViewport.classList.toggle('is-pannable', active && state.mode !== 'toggle');
+    this.stageViewport.classList.toggle('is-zoomed', active && !state.isFit);
 
     if (active) {
       if (!this.stageViewport.hasAttribute('tabindex')) {
@@ -292,7 +293,6 @@ export class StageRenderer {
       detail.textContent = `1 image loaded (${single.label}). Supports 2 to 6 images.`;
       const preview = document.createElement('img');
       preview.className = 'single-preview';
-      this.applyImageAttributes(preview, single);
       preview.addEventListener('load', () => {
         if (preview.naturalWidth > 0 && preview.naturalHeight > 0) {
           this.callbacks.onImageLoad(0, preview.naturalWidth, preview.naturalHeight);
@@ -301,6 +301,7 @@ export class StageRenderer {
       preview.addEventListener('error', () => {
         this.callbacks.onImageError(0);
       });
+      this.applyImageAttributes(preview, single);
       this.emptyState.append(heading, detail, preview);
     }
   }
@@ -745,7 +746,9 @@ export class StageRenderer {
     const quad: Quad = getImageWarp(state, targetIdx) ?? createDefaultQuad(ref.width, ref.height);
     const offset = getImageOffset(state, targetIdx);
 
-    // Compute overlay projection offset relative to stage-shell
+    // Compute overlay bounds relative to stage-shell.
+    // In Side-by-Side mode, bound warpOverlay strictly to the target pane's viewport
+    // so handles and wireframe never spill over adjacent panes or occlude pane header buttons.
     const shellRect = this.stageShell.getBoundingClientRect();
     let vpEl: HTMLElement = this.stageViewport;
     let paneIdx: number | undefined;
@@ -759,23 +762,32 @@ export class StageRenderer {
     const vpDims = this.getViewportDimensions(state, paneIdx);
     const scale = state.isFit ? computeFitScale(vpDims, ref) : state.zoom;
 
-    const offsetLeft = shellRect.width > 0 ? vpRect.left - shellRect.left : 0;
-    const offsetTop = shellRect.height > 0 ? vpRect.top - shellRect.top : 0;
+    if (state.mode === 'side-by-side' && shellRect.width > 0 && vpRect.width > 0) {
+      this.warpOverlay.style.left = `${vpRect.left - shellRect.left}px`;
+      this.warpOverlay.style.top = `${vpRect.top - shellRect.top}px`;
+      this.warpOverlay.style.width = `${vpRect.width}px`;
+      this.warpOverlay.style.height = `${vpRect.height}px`;
+      this.warpOverlay.style.right = 'auto';
+      this.warpOverlay.style.bottom = 'auto';
+    } else {
+      this.warpOverlay.style.left = '';
+      this.warpOverlay.style.top = '';
+      this.warpOverlay.style.width = '';
+      this.warpOverlay.style.height = '';
+      this.warpOverlay.style.right = '';
+      this.warpOverlay.style.bottom = '';
+    }
 
-    const screenPts: Point2D[] = quad.map((pt) => {
-      const projected = worldToScreen(
+    const screenPts: Point2D[] = quad.map((pt) =>
+      worldToScreen(
         { x: pt.x + offset.x, y: pt.y + offset.y },
         vpDims,
         ref,
         state.panX,
         state.panY,
         scale,
-      );
-      return {
-        x: offsetLeft + projected.x,
-        y: offsetTop + projected.y,
-      };
-    });
+      ),
+    );
 
     const pointsAttr = screenPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
     this.warpPolyOuter.setAttribute('points', pointsAttr);
@@ -818,13 +830,36 @@ export class StageRenderer {
   ): void {
     const key = `${resolved.src}|${resolved.srcset ?? ''}|${resolved.sizes ?? ''}|${resolved.crossorigin ?? ''}|${resolved.referrerpolicy ?? ''}|${resolved.retryToken}`;
     img.alt = resolved.alt;
-    if (key === currentKey) return;
+
+    if (key === currentKey) {
+      // Recover if images were cleared/re-applied with identical URLs (no new load/error event fires)
+      if (resolved.status === 'loading' && img.complete) {
+        const expectedSrc = img.src;
+        const idx = resolved.index;
+        queueMicrotask(() => {
+          if (img.src !== expectedSrc) return;
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            this.callbacks.onImageLoad(idx, img.naturalWidth, img.naturalHeight);
+          } else if (resolved.src) {
+            this.callbacks.onImageError(idx);
+          }
+        });
+      }
+      return;
+    }
+
     setKey(key);
     this.applyImageAttributes(img, resolved);
 
-    // If image is already synchronously complete (e.g. data URL or cached), notify load immediately
+    // Defer synchronous complete notification to a microtask so render() is never re-entered mid-loop
     if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      this.callbacks.onImageLoad(resolved.index, img.naturalWidth, img.naturalHeight);
+      const expectedSrc = img.src;
+      const idx = resolved.index;
+      queueMicrotask(() => {
+        if (img.src === expectedSrc && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          this.callbacks.onImageLoad(idx, img.naturalWidth, img.naturalHeight);
+        }
+      });
     }
   }
 

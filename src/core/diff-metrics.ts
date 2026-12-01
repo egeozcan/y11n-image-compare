@@ -39,6 +39,13 @@ export function computePixelDiffMetrics(
     return { percentChanged: null, unavailableReason: null };
   }
 
+  if (placementA?.matrix3d || placementB?.matrix3d) {
+    return {
+      percentChanged: null,
+      unavailableReason: 'Visual diff only (4-corner warp)',
+    };
+  }
+
   try {
     const baseW = ref ? Math.max(1, ref.width) : Math.max(imgA.naturalWidth, imgB.naturalWidth);
     const baseH = ref ? Math.max(1, ref.height) : Math.max(imgA.naturalHeight, imgB.naturalHeight);

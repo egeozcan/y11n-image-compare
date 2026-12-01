@@ -101,8 +101,11 @@ export class ToolbarController {
   private readonly transformDot: HTMLSpanElement;
   private readonly inspectorEl: HTMLElement;
 
+  private readonly modeBarEl: HTMLDivElement;
   private readonly imageChipsContainer: HTMLDivElement;
   private readonly pairPickers: HTMLDivElement;
+  private readonly swapPairBtn: HTMLButtonElement;
+  private readonly comparePickerField: HTMLSpanElement;
   private readonly selectBase: HTMLSelectElement;
   private readonly selectCompare: HTMLSelectElement;
 
@@ -158,6 +161,7 @@ export class ToolbarController {
   private readonly chipButtons: HTMLButtonElement[] = [];
   private readonly onionCheckItems: Array<{ label: HTMLLabelElement; input: HTMLInputElement; text: HTMLSpanElement }> = [];
   private lastOptionsSignature = '';
+  private readonly abortController = new AbortController();
 
   constructor(shadow: ShadowRoot, cb: ToolbarCallbacks) {
     this.shadow = shadow;
@@ -177,8 +181,11 @@ export class ToolbarController {
     this.transformDot = shadow.querySelector('[data-ref="transform-dot"]')!;
     this.inspectorEl = shadow.querySelector('#y11n-inspector')!;
 
+    this.modeBarEl = shadow.querySelector('[data-ref="mode-bar"]')!;
     this.imageChipsContainer = shadow.querySelector('[data-ref="image-chips"]')!;
     this.pairPickers = shadow.querySelector('[data-ref="pair-pickers"]')!;
+    this.swapPairBtn = shadow.querySelector('[data-ref="swap-pair-btn"]')!;
+    this.comparePickerField = shadow.querySelector('[data-ref="compare-picker-field"]')!;
     this.selectBase = shadow.querySelector('[data-ref="select-base"]')!;
     this.selectCompare = shadow.querySelector('[data-ref="select-compare"]')!;
 
@@ -251,69 +258,145 @@ export class ToolbarController {
   }
 
   private bind(): void {
-    this.shadow.addEventListener('click', this.handleClick);
+    const { signal } = this.abortController;
+    this.shadow.addEventListener('click', this.handleClick, { signal });
 
-    this.selectBase.addEventListener('change', () => {
-      this.cb.onSelectActiveIndex(Number(this.selectBase.value));
-    });
-    this.selectCompare.addEventListener('change', () => {
-      this.cb.onSelectCompareIndex(Number(this.selectCompare.value));
-    });
+    this.selectBase.addEventListener(
+      'change',
+      () => {
+        this.cb.onSelectActiveIndex(Number(this.selectBase.value));
+      },
+      { signal },
+    );
+    this.selectCompare.addEventListener(
+      'change',
+      () => {
+        this.cb.onSelectCompareIndex(Number(this.selectCompare.value));
+      },
+      { signal },
+    );
 
-    this.fadeSlider.addEventListener('input', () => {
-      this.syncSliderCssVars(this.fadeSlider);
-      this.cb.onFadeChange(Number(this.fadeSlider.value));
-    });
-    this.onionSlider.addEventListener('input', () => {
-      this.syncSliderCssVars(this.onionSlider);
-      this.cb.onOnionOpacityChange(Number(this.onionSlider.value));
-    });
-    this.diffSlider.addEventListener('input', () => {
-      this.syncSliderCssVars(this.diffSlider);
-      this.cb.onDiffGainChange(Number(this.diffSlider.value));
-    });
+    this.fadeSlider.addEventListener(
+      'input',
+      () => {
+        this.syncSliderCssVars(this.fadeSlider);
+        this.cb.onFadeChange(Number(this.fadeSlider.value));
+      },
+      { signal },
+    );
+    this.onionSlider.addEventListener(
+      'input',
+      () => {
+        this.syncSliderCssVars(this.onionSlider);
+        this.cb.onOnionOpacityChange(Number(this.onionSlider.value));
+      },
+      { signal },
+    );
+    this.diffSlider.addEventListener(
+      'input',
+      () => {
+        this.syncSliderCssVars(this.diffSlider);
+        this.cb.onDiffGainChange(Number(this.diffSlider.value));
+      },
+      { signal },
+    );
 
-    this.fitRefSelect.addEventListener('change', () => {
-      this.cb.onFitReferenceChange(this.fitRefSelect.value as FitReference);
-    });
-    this.offsetTargetSelect.addEventListener('change', () => {
-      this.cb.onOffsetTargetChange(Number(this.offsetTargetSelect.value));
-    });
-    this.offsetXInput.addEventListener('change', () => {
-      const val = Number(this.offsetXInput.value);
-      if (Number.isFinite(val)) this.cb.onOffsetSet('x', Math.round(val));
-    });
-    this.offsetYInput.addEventListener('change', () => {
-      const val = Number(this.offsetYInput.value);
-      if (Number.isFinite(val)) this.cb.onOffsetSet('y', Math.round(val));
-    });
+    this.fitRefSelect.addEventListener(
+      'change',
+      () => {
+        this.cb.onFitReferenceChange(this.fitRefSelect.value as FitReference);
+      },
+      { signal },
+    );
+    this.offsetTargetSelect.addEventListener(
+      'change',
+      () => {
+        this.cb.onOffsetTargetChange(Number(this.offsetTargetSelect.value));
+      },
+      { signal },
+    );
+    this.offsetXInput.addEventListener(
+      'change',
+      () => {
+        const val = Number(this.offsetXInput.value);
+        if (Number.isFinite(val)) this.cb.onOffsetSet('x', Math.round(val));
+      },
+      { signal },
+    );
+    this.offsetYInput.addEventListener(
+      'change',
+      () => {
+        const val = Number(this.offsetYInput.value);
+        if (Number.isFinite(val)) this.cb.onOffsetSet('y', Math.round(val));
+      },
+      { signal },
+    );
 
-    this.warpTargetSelect.addEventListener('change', () => {
-      this.cb.onWarpTargetChange(Number(this.warpTargetSelect.value));
-    });
-    this.warpXInput.addEventListener('change', () => {
-      const val = Number(this.warpXInput.value);
-      if (Number.isFinite(val)) this.cb.onWarpCoordSet('x', Math.round(val));
-    });
-    this.warpYInput.addEventListener('change', () => {
-      const val = Number(this.warpYInput.value);
-      if (Number.isFinite(val)) this.cb.onWarpCoordSet('y', Math.round(val));
-    });
+    this.warpTargetSelect.addEventListener(
+      'change',
+      () => {
+        this.cb.onWarpTargetChange(Number(this.warpTargetSelect.value));
+      },
+      { signal },
+    );
+    this.warpXInput.addEventListener(
+      'change',
+      () => {
+        const val = Number(this.warpXInput.value);
+        if (Number.isFinite(val)) this.cb.onWarpCoordSet('x', Math.round(val));
+      },
+      { signal },
+    );
+    this.warpYInput.addEventListener(
+      'change',
+      () => {
+        const val = Number(this.warpYInput.value);
+        if (Number.isFinite(val)) this.cb.onWarpCoordSet('y', Math.round(val));
+      },
+      { signal },
+    );
 
-    this.shortcutsCheckbox.addEventListener('change', () => {
-      this.cb.onToggleShortcutsEnabled(this.shortcutsCheckbox.checked);
-    });
+    // Re-sync clamped/rejected numeric values when inputs lose focus
+    for (const numInput of [this.offsetXInput, this.offsetYInput, this.warpXInput, this.warpYInput]) {
+      numInput.addEventListener(
+        'blur',
+        () => {
+          this.sync(this.cb.getState());
+        },
+        { signal },
+      );
+    }
 
-    // Backdrop click closes dialog cleanly
-    this.shortcutsDialog.addEventListener('click', (e) => {
-      if (e.target === this.shortcutsDialog) {
-        this.cb.onCloseHelp();
-      }
-    });
+    this.shortcutsCheckbox.addEventListener(
+      'change',
+      () => {
+        this.cb.onToggleShortcutsEnabled(this.shortcutsCheckbox.checked);
+      },
+      { signal },
+    );
+
+    // Backdrop click closes dialog only when click lands outside dialog bounds (not inside padding)
+    this.shortcutsDialog.addEventListener(
+      'click',
+      (e) => {
+        if (e.target !== this.shortcutsDialog) return;
+        const rect = this.shortcutsDialog.getBoundingClientRect();
+        const outside =
+          rect.width > 0 &&
+          (e.clientX < rect.left ||
+            e.clientX > rect.right ||
+            e.clientY < rect.top ||
+            e.clientY > rect.bottom);
+        if (outside) {
+          this.cb.onCloseHelp();
+        }
+      },
+      { signal },
+    );
   }
 
   public dispose(): void {
-    this.shadow.removeEventListener('click', this.handleClick);
+    this.abortController.abort();
   }
 
   public openShortcutsDialog(): void {
@@ -485,6 +568,7 @@ export class ToolbarController {
    */
   public syncLayoutPanels(state: CompareState): void {
     const enabled = canCompare(state);
+    this.modeBarEl.hidden = !enabled;
     this.inspectorEl.hidden = !enabled || !state.inspectorOpen;
     this.warpFieldset.hidden = !enabled || state.fit !== 'warp';
 
@@ -500,10 +584,15 @@ export class ToolbarController {
         state.mode === 'difference' ||
         (state.mode === 'toggle' && state.toggleScope === 'pair' && state.images.length > 2));
 
+    const isOnionAllLayers =
+      state.mode === 'onion-skin' && state.onionScope === 'all' && state.images.length > 2;
+
     const hideChipsForSequence =
       state.mode === 'fade' && state.fadeScope === 'sequence' && state.images.length > 2;
 
     this.pairPickers.hidden = !showPairPickers;
+    this.swapPairBtn.hidden = !showPairPickers || isOnionAllLayers;
+    this.comparePickerField.hidden = !showPairPickers || isOnionAllLayers;
     this.imageChipsContainer.hidden = !enabled || showPairPickers || hideChipsForSequence;
   }
 
@@ -698,7 +787,7 @@ export class ToolbarController {
       badge.className = 'chip-index tabular';
       badge.textContent = String(idx + 1);
       const name = document.createElement('span');
-      btn.append(badge, name);
+      btn.append(badge, document.createTextNode(' '), name);
       this.chipButtons.push(btn);
       this.imageChipsContainer.append(btn);
     }

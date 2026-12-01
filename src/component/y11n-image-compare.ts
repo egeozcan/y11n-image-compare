@@ -149,6 +149,7 @@ export class Y11nImageCompare extends HTMLElement {
       },
       onFadeScopeChange: () => {
         this.#state.fadeScope = this.#state.fadeScope === 'pair' ? 'sequence' : 'pair';
+        this.#ensureVisibleWarpTarget();
         this.#render();
         this.#announce(
           this.#state.fadeScope === 'sequence'
@@ -163,6 +164,7 @@ export class Y11nImageCompare extends HTMLElement {
       },
       onOnionScopeChange: () => {
         this.#state.onionScope = this.#state.onionScope === 'pair' ? 'all' : 'pair';
+        this.#ensureVisibleWarpTarget();
         this.#render();
         this.#announce(
           this.#state.onionScope === 'all'
@@ -425,6 +427,9 @@ export class Y11nImageCompare extends HTMLElement {
     const parsed = parseMode(value);
     if (this.#state.mode === parsed) return;
     this.#state.mode = parsed;
+    if (parsed !== 'toggle') {
+      this.#state.referenceIndex = this.#state.activeIndex;
+    }
     this.#ensureVisibleWarpTarget();
     this.#reflectAttribute('mode', parsed);
     this.#scheduleDiffMetrics();
@@ -521,6 +526,9 @@ export class Y11nImageCompare extends HTMLElement {
       return;
     }
     reconcileSelection(this.#state, num, undefined);
+    if (this.#state.mode !== 'toggle') {
+      this.#state.referenceIndex = this.#state.activeIndex;
+    }
     this.#ensureVisibleWarpTarget();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
@@ -538,6 +546,9 @@ export class Y11nImageCompare extends HTMLElement {
       return;
     }
     reconcileSelection(this.#state, undefined, num);
+    if (this.#state.mode !== 'toggle') {
+      this.#state.referenceIndex = this.#state.activeIndex;
+    }
     this.#ensureVisibleWarpTarget();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
@@ -584,6 +595,7 @@ export class Y11nImageCompare extends HTMLElement {
     this.#state.offsets = {};
     this.#state.anchor = 'center';
     this.#reflectAttribute('anchor', 'center');
+    this.#scheduleDiffMetrics();
     this.#render();
   }
 
@@ -594,6 +606,7 @@ export class Y11nImageCompare extends HTMLElement {
     } else {
       this.#state.warps = {};
     }
+    this.#scheduleDiffMetrics();
     this.#render();
   }
 
@@ -691,6 +704,9 @@ export class Y11nImageCompare extends HTMLElement {
     switch (name) {
       case 'mode':
         this.#state.mode = parseMode(value);
+        if (this.#state.mode !== 'toggle') {
+          this.#state.referenceIndex = this.#state.activeIndex;
+        }
         this.#ensureVisibleWarpTarget();
         this.#scheduleDiffMetrics();
         break;
@@ -730,6 +746,9 @@ export class Y11nImageCompare extends HTMLElement {
           this.#requestedActiveIndex = Number.isFinite(num) ? num : undefined;
         } else {
           reconcileSelection(this.#state, num, undefined);
+          if (this.#state.mode !== 'toggle') {
+            this.#state.referenceIndex = this.#state.activeIndex;
+          }
           this.#ensureVisibleWarpTarget();
           this.#scheduleDiffMetrics();
         }
@@ -741,6 +760,9 @@ export class Y11nImageCompare extends HTMLElement {
           this.#requestedCompareIndex = Number.isFinite(num) ? num : undefined;
         } else {
           reconcileSelection(this.#state, undefined, num);
+          if (this.#state.mode !== 'toggle') {
+            this.#state.referenceIndex = this.#state.activeIndex;
+          }
           this.#ensureVisibleWarpTarget();
           this.#scheduleDiffMetrics();
         }
@@ -875,6 +897,19 @@ export class Y11nImageCompare extends HTMLElement {
       this.#requestedActiveIndex = undefined;
       this.#requestedCompareIndex = undefined;
       reconcileSelection(this.#state, reqActive, reqCompare);
+      if (prevImages.length < 2) {
+        this.#state.offsetTargetIndex = this.#state.compareIndex;
+        this.#state.warpTargetIndex = this.#state.compareIndex;
+      }
+      if (this.#state.mode !== 'toggle' || reqActive !== undefined) {
+        this.#state.referenceIndex = this.#state.activeIndex;
+      }
+      if (reqActive !== undefined) {
+        this.#reflectAttribute('active-index', String(this.#state.activeIndex));
+      }
+      if (reqCompare !== undefined) {
+        this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
+      }
     } else {
       reconcileSelection(this.#state);
     }
@@ -956,6 +991,9 @@ export class Y11nImageCompare extends HTMLElement {
     if (this.#state.mode === mode) return;
     this.#state.mode = mode;
     this.#state.crosshairWorld = null;
+    if (mode !== 'toggle') {
+      this.#state.referenceIndex = this.#state.activeIndex;
+    }
     this.#ensureVisibleWarpTarget();
     this.#reflectAttribute('mode', mode);
     this.#scheduleDiffMetrics();
@@ -979,7 +1017,10 @@ export class Y11nImageCompare extends HTMLElement {
 
   #selectActiveFromUser(index: number): void {
     if (index < 0 || index >= this.#state.images.length) return;
-    if (this.#state.mode === 'toggle' || this.#state.mode === 'side-by-side') {
+    if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
+      reconcileSelection(this.#state, index, undefined);
+      this.#state.referenceIndex = this.#state.activeIndex;
+    } else if (this.#state.mode === 'toggle' || this.#state.mode === 'side-by-side') {
       this.#state.activeIndex = index;
       if (this.#state.images.length >= 2 && this.#state.compareIndex === index) {
         this.#state.compareIndex = (index + 1) % this.#state.images.length;
@@ -1010,6 +1051,9 @@ export class Y11nImageCompare extends HTMLElement {
   #selectCompareFromUser(index: number): void {
     if (index < 0 || index >= this.#state.images.length) return;
     reconcileSelection(this.#state, undefined, index);
+    if (this.#state.mode !== 'toggle' || this.#state.toggleScope === 'pair') {
+      this.#state.referenceIndex = this.#state.activeIndex;
+    }
     this.#ensureVisibleWarpTarget();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
@@ -1041,6 +1085,9 @@ export class Y11nImageCompare extends HTMLElement {
       this.#state.activeIndex = (this.#state.activeIndex + direction + count) % count;
       if (this.#state.compareIndex === this.#state.activeIndex) {
         this.#state.compareIndex = (this.#state.activeIndex + 1) % count;
+      }
+      if (this.#state.mode !== 'toggle') {
+        this.#state.referenceIndex = this.#state.activeIndex;
       }
     }
     this.#ensureVisibleWarpTarget();
@@ -1257,6 +1304,7 @@ export class Y11nImageCompare extends HTMLElement {
 
     this.#state.warpError = null;
     this.#state.warps[idx] = nextQuad;
+    this.#scheduleDiffMetrics();
     this.#render();
     this.#emitTransformChange();
     if (announceMove) {

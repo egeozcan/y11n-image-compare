@@ -360,7 +360,9 @@ export class PointerController {
     const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
     const { point, viewport } = this.getLocalPoint(e.clientX, e.clientY, state, paneIndex);
     const currentScale = this.renderer.getEffectiveScale(state, paneIndex);
-    const zoomMultiplier = Math.exp(-e.deltaY * 0.0025);
+    const deltaPx =
+      e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    const zoomMultiplier = Math.exp(-deltaPx * 0.0025);
     const result = zoomAroundScreenPoint(
       point,
       viewport,
