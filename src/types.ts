@@ -118,6 +118,7 @@ export interface CompareState {
   // Selection
   activeIndex: number;
   compareIndex: number;
+  referenceIndex: number;
 
   // Mode-specific controls
   toggleScope: ToggleScope;

@@ -309,7 +309,7 @@ export class Y11nImageCompare extends HTMLElement {
         const ref = computeReferenceDimensions(
           this.#state.images,
           this.#state.fitReference,
-          this.#state.activeIndex,
+          this.#state.referenceIndex,
         );
         const current = cloneQuad(
           getImageWarp(this.#state, this.#state.warpTargetIndex) ??
@@ -329,7 +329,7 @@ export class Y11nImageCompare extends HTMLElement {
         const ref = computeReferenceDimensions(
           this.#state.images,
           this.#state.fitReference,
-          this.#state.activeIndex,
+          this.#state.referenceIndex,
         );
         const def = createDefaultQuad(ref.width, ref.height);
         this.#setWarpCornerPoint(corner, def[CORNER_INDEX[corner]], false);
@@ -642,6 +642,9 @@ export class Y11nImageCompare extends HTMLElement {
     const prevActive = this.#state.activeIndex;
     this.#state.activeIndex = this.#state.compareIndex;
     this.#state.compareIndex = prevActive;
+    if (this.#state.mode !== 'toggle') {
+      this.#state.referenceIndex = this.#state.activeIndex;
+    }
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
     this.#scheduleDiffMetrics();
@@ -963,6 +966,7 @@ export class Y11nImageCompare extends HTMLElement {
 
   #setBaseFromUser(index: number): void {
     reconcileSelection(this.#state, index, undefined);
+    this.#state.referenceIndex = this.#state.activeIndex;
     this.#ensureVisibleWarpTarget();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
@@ -980,8 +984,12 @@ export class Y11nImageCompare extends HTMLElement {
       if (this.#state.images.length >= 2 && this.#state.compareIndex === index) {
         this.#state.compareIndex = (index + 1) % this.#state.images.length;
       }
+      if (this.#state.mode === 'side-by-side') {
+        this.#state.referenceIndex = this.#state.activeIndex;
+      }
     } else {
       reconcileSelection(this.#state, index, undefined);
+      this.#state.referenceIndex = this.#state.activeIndex;
     }
     this.#ensureVisibleWarpTarget();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
@@ -1091,7 +1099,7 @@ export class Y11nImageCompare extends HTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.activeIndex,
+      this.#state.referenceIndex,
     );
     const vp = this.#renderer.getViewportDimensions(this.#state);
     const clamped = clampPan(this.#state.panX + dx, this.#state.panY + dy, vp, ref, scale);
@@ -1140,7 +1148,7 @@ export class Y11nImageCompare extends HTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.activeIndex,
+      this.#state.referenceIndex,
     );
     const targetIdx = this.#state.warpTargetIndex;
     const quad = getImageWarp(this.#state, targetIdx) ?? createDefaultQuad(ref.width, ref.height);
@@ -1203,7 +1211,7 @@ export class Y11nImageCompare extends HTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.activeIndex,
+      this.#state.referenceIndex,
     );
     const current = cloneQuad(
       getImageWarp(this.#state, this.#state.warpTargetIndex) ??
@@ -1226,7 +1234,7 @@ export class Y11nImageCompare extends HTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.activeIndex,
+      this.#state.referenceIndex,
     );
     const idx = this.#state.warpTargetIndex;
     const nextQuad: Quad = cloneQuad(
@@ -1274,7 +1282,7 @@ export class Y11nImageCompare extends HTMLElement {
       const ref = computeReferenceDimensions(
         this.#state.images,
         this.#state.fitReference,
-        this.#state.activeIndex,
+        this.#state.referenceIndex,
       );
       const placementA = resolvedA
         ? computeImagePlacement(

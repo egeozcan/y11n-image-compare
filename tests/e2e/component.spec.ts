@@ -339,4 +339,69 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     });
     expect(activeRefAfterRetry).toBe('stage-viewport');
   });
+
+  test('applies fit, anchor, stretch, and warp against stable reference frame in Toggle mode', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+    await page.locator('[data-preset="mismatched"]').click();
+
+    // Switch to Toggle mode and advance to Image 2 (600x600 vs Base 800x500)
+    await compare.locator('[data-mode="toggle"]').click();
+    await compare.locator('[data-action="next-image"]').click();
+    await expect(compare).toHaveAttribute('active-index', '1');
+
+    const getLayer1Box = () =>
+      compare
+        .locator('.overlay-canvas .stage-layer[data-image-index="1"]')
+        .evaluate((el) => {
+          const style = (el as HTMLElement).style;
+          const refEl = el.parentElement as HTMLElement;
+          return {
+            refW: refEl.style.width,
+            refH: refEl.style.height,
+            w: style.width,
+            h: style.height,
+            transform: style.transform,
+          };
+        });
+
+    // Contain inside 800x500 reference -> 500x500 centered at x=150, y=0
+    const containBox = await getLayer1Box();
+    expect(containBox.refW).toBe('800px');
+    expect(containBox.refH).toBe('500px');
+    expect(containBox.w).toBe('500px');
+    expect(containBox.h).toBe('500px');
+    expect(containBox.transform).toContain('150px');
+
+    // Open inspector: Anchor top-left moves x to 0px
+    await compare.locator('[data-action="toggle-inspector"]').click();
+    await compare.locator('[data-anchor="top-left"]').click();
+    const anchoredBox = await getLayer1Box();
+    expect(anchoredBox.transform).toBe('translate3d(0px, 0px, 0px)');
+
+    // Stretch fills 800x500 reference frame
+    await compare.locator('[data-fit="stretch"]').click();
+    const stretchBox = await getLayer1Box();
+    expect(stretchBox.w).toBe('800px');
+    expect(stretchBox.h).toBe('500px');
+
+    // Cover fills 800x800 clipped to 800x500
+    await compare.locator('[data-fit="cover"]').click();
+    const coverBox = await getLayer1Box();
+    expect(coverBox.w).toBe('800px');
+    expect(coverBox.h).toBe('800px');
+
+    // 4-Corner Warp applies matrix3d against the 800x500 reference frame and updates on corner nudge
+    await compare.locator('[data-fit="warp"]').click();
+    const warpBefore = await getLayer1Box();
+    expect(warpBefore.refW).toBe('800px');
+    expect(warpBefore.refH).toBe('500px');
+    expect(warpBefore.transform).toMatch(/^matrix3d\(/);
+
+    await compare.locator('[data-warp-step="x:10"]').click();
+    const warpAfter = await getLayer1Box();
+    expect(warpAfter.transform).not.toBe(warpBefore.transform);
+  });
 });

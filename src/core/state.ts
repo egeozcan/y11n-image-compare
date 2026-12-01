@@ -88,6 +88,7 @@ export function createInitialState(): CompareState {
 
     activeIndex: 0,
     compareIndex: 1,
+    referenceIndex: 0,
 
     toggleScope: 'all',
     fade: 50,
@@ -178,6 +179,7 @@ export function reconcileSelection(
   if (count === 0) {
     state.activeIndex = 0;
     state.compareIndex = 0;
+    state.referenceIndex = 0;
     state.offsetTargetIndex = 0;
     state.warpTargetIndex = 0;
     return;
@@ -186,6 +188,7 @@ export function reconcileSelection(
   if (count === 1) {
     state.activeIndex = 0;
     state.compareIndex = 0;
+    state.referenceIndex = 0;
     state.offsetTargetIndex = 0;
     state.warpTargetIndex = 0;
     return;
@@ -217,6 +220,7 @@ export function reconcileSelection(
 
   state.activeIndex = nextActive;
   state.compareIndex = nextCompare;
+  state.referenceIndex = clamp(state.referenceIndex, 0, count - 1);
   state.offsetTargetIndex = clamp(state.offsetTargetIndex, 0, count - 1);
   state.warpTargetIndex = clamp(state.warpTargetIndex, 0, count - 1);
 

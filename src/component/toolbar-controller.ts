@@ -627,6 +627,13 @@ export class ToolbarController {
       btn.setAttribute('aria-pressed', String(btn.dataset['fit'] === state.fit));
     }
     this.fitRefSelect.value = state.fitReference;
+    const baseOpt = this.fitRefSelect.options[0];
+    const refImg = state.images[state.referenceIndex];
+    if (baseOpt) {
+      baseOpt.textContent = refImg
+        ? `Base (#${state.referenceIndex + 1}: ${refImg.label})`
+        : 'Base Image (A)';
+    }
     for (const btn of this.anchorButtons) {
       btn.setAttribute('aria-pressed', String(btn.dataset['anchor'] === state.anchor));
     }
@@ -644,7 +651,7 @@ export class ToolbarController {
     this.warpFieldset.hidden = !enabled || state.fit !== 'warp';
     if (enabled && state.fit === 'warp') {
       this.warpTargetSelect.value = String(state.warpTargetIndex);
-      const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+      const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
       const quad = getImageWarp(state, state.warpTargetIndex) ?? createDefaultQuad(ref.width, ref.height);
       const corners: WarpCornerKey[] = ['tl', 'tr', 'br', 'bl'];
       for (const key of corners) {
@@ -785,7 +792,7 @@ export class ToolbarController {
 
     const mismatch = hasDimensionMismatch(state.images);
     if (mismatch) {
-      const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+      const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
       this.statusDimensions.textContent = `Dimensions differ (ref ${ref.width}×${ref.height})`;
       const shouldHideQuick = state.fit === 'stretch' || state.fit === 'warp';
       if (shouldHideQuick && this.shadow.activeElement === this.quickStretchBtn) {

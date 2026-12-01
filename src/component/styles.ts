@@ -663,6 +663,10 @@ input[type="range"]:focus-visible {
   box-shadow: 0 0 0 2px #09090b;
 }
 
+.ref-frame.show-ref-bounds {
+  outline: 1px dashed var(--_border);
+}
+
 .stage-layer {
   position: absolute;
   top: 0;

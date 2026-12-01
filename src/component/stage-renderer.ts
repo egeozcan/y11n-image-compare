@@ -8,7 +8,7 @@ import {
   computeReferenceDimensions,
   worldToScreen,
 } from '../core/math';
-import { canCompare, getImageOffset, getImageWarp } from '../core/state';
+import { canCompare, getImageOffset, getImageWarp, hasDimensionMismatch } from '../core/state';
 import type {
   CompareState,
   Dimensions,
@@ -186,7 +186,7 @@ export class StageRenderer {
    * Returns the effective scale for the current mode and viewport.
    */
   public getEffectiveScale(state: CompareState, paneIndex?: number): number {
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
     const vp = this.getViewportDimensions(state, paneIndex);
     return state.isFit ? computeFitScale(vp, ref) : state.zoom;
   }
@@ -223,7 +223,7 @@ export class StageRenderer {
 
     this.emptyState.hidden = true;
 
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
 
     if (state.mode === 'side-by-side') {
       this.sbsGrid.hidden = false;
@@ -242,7 +242,7 @@ export class StageRenderer {
   /** Fast path for synced crosshair updates during pointermove without full layout/homography re-render. */
   public renderCrosshair(state: CompareState): void {
     if (state.mode !== 'side-by-side' || !canCompare(state)) return;
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
     const count = state.images.length;
     for (let i = 0; i < count; i++) {
       const pane = this.sbsPanes[i];
@@ -548,6 +548,10 @@ export class StageRenderer {
     this.overlayRefFrame.classList.toggle(
       'show-ghost-outline',
       state.mode === 'toggle' && state.fit === 'warp',
+    );
+    this.overlayRefFrame.classList.toggle(
+      'show-ref-bounds',
+      state.mode === 'toggle' && state.fit !== 'warp' && hasDimensionMismatch(state.images),
     );
     if (isDiff) {
       this.overlayRefFrame.style.setProperty('--_diff-gain', String(state.diffGain));

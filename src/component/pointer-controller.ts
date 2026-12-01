@@ -224,7 +224,7 @@ export class PointerController {
     if (state.mode === 'side-by-side' && state.syncCrosshair && !this.dragStart && !this.pinchStart) {
       const paneIndex = this.findPaneIndex(e.target);
       if (paneIndex !== undefined && !this.isInteractiveTarget(e.target)) {
-        const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+        const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
         const { point, viewport } = this.getLocalPoint(e.clientX, e.clientY, state, paneIndex);
         const scale = this.renderer.getEffectiveScale(state, paneIndex);
         const worldPt = screenToWorld(point, viewport, ref, state.panX, state.panY, scale);
@@ -248,7 +248,7 @@ export class PointerController {
       const targetZoom = this.pinchStart.startZoom * ratio;
       const midClientX = (p1.x + p2.x) / 2;
       const midClientY = (p1.y + p2.y) / 2;
-      const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+      const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
       const startLocal = this.getLocalPoint(
         this.pinchStart.midX,
         this.pinchStart.midY,
@@ -288,7 +288,7 @@ export class PointerController {
       }
 
       if (this.dragStart.moved) {
-        const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+        const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
         const vp = this.renderer.getViewportDimensions(state, this.dragStart.paneIndex);
         const scale = this.renderer.getEffectiveScale(state, this.dragStart.paneIndex);
         const clamped = clampPan(
@@ -357,7 +357,7 @@ export class PointerController {
 
     e.preventDefault();
     const paneIndex = this.findPaneIndex(e.target);
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
     const { point, viewport } = this.getLocalPoint(e.clientX, e.clientY, state, paneIndex);
     const currentScale = this.renderer.getEffectiveScale(state, paneIndex);
     const zoomMultiplier = Math.exp(-e.deltaY * 0.0025);
@@ -391,7 +391,7 @@ export class PointerController {
       const deltaWorld = stepPx / scale;
       const dx = e.key === 'ArrowLeft' ? deltaWorld : e.key === 'ArrowRight' ? -deltaWorld : 0;
       const dy = e.key === 'ArrowUp' ? deltaWorld : e.key === 'ArrowDown' ? -deltaWorld : 0;
-      const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+      const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
       const vp = this.renderer.getViewportDimensions(state);
       const clamped = clampPan(state.panX + dx, state.panY + dy, vp, ref, scale);
       this.cb.onPan(clamped.panX, clamped.panY);
@@ -469,7 +469,7 @@ export class PointerController {
     if (!this.warpDrag || this.warpDrag.pointerId !== e.pointerId) return;
     e.stopPropagation();
     const state = this.cb.getState();
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.activeIndex);
+    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
     const { point, viewport } = this.getLocalPoint(
       e.clientX,
       e.clientY,
