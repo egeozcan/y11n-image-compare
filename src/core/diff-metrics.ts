@@ -4,6 +4,8 @@ import { invertHomography3x3, parseCssMatrix3d } from './homography';
 const TILE_SIZE = 512;
 const MAX_EXACT_PIXELS = 4_194_304; // 2048x2048 exact full-res pixel comparison before any downsampling
 const MAX_WARP_DIFF_EDGE = 1024;
+/** Upper bound on per-layer source samples for perspective warps (keeps the main thread responsive). */
+const WARP_SAMPLE_BUDGET = 8_388_608;
 
 const REGION_NAMES = [
   'top-left',
@@ -101,6 +103,7 @@ function renderMattedLayer(
   scale: number,
   placement?: ImagePlacement,
   crispPixels = false,
+  sampling: { undersampled: boolean } = { undersampled: false },
 ): Uint8ClampedArray | null {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -126,6 +129,8 @@ function renderMattedLayer(
     srcCanvas.height = srcH;
     const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
     if (!srcCtx) return null;
+    // A downscaled source can drop thin features: report as sampled, never as definitive
+    if (srcScale < 1) sampling.undersampled = true;
 
     srcCtx.imageSmoothingEnabled = !crispPixels;
     srcCtx.clearRect(0, 0, srcW, srcH);
@@ -136,36 +141,21 @@ function renderMattedLayer(
     const dst = dstImageData.data;
     const invScale = 1 / scale;
 
-    if (crispPixels) {
-      for (let y = 0; y < height; y++) {
-        const wy = (y + 0.5) * invScale - placement.y;
-        for (let x = 0; x < width; x++) {
-          const wx = (x + 0.5) * invScale - placement.x;
-          const w = invH[6] * wx + invH[7] * wy + invH[8];
-          if (Math.abs(w) < 1e-9) continue;
-          const sx = (invH[0] * wx + invH[1] * wy + invH[2]) / w;
-          const sy = (invH[3] * wx + invH[4] * wy + invH[5]) / w;
-          if (sx < 0 || sx >= placement.width || sy < 0 || sy >= placement.height) continue;
-
-          const ix = Math.min(srcW - 1, Math.max(0, Math.floor(sx * srcScale)));
-          const iy = Math.min(srcH - 1, Math.max(0, Math.floor(sy * srcScale)));
-          const si = (iy * srcW + ix) * 4;
-          const alpha = srcData[si + 3]! / 255;
-          const di = (y * width + x) * 4;
-          dst[di] = Math.round(srcData[si]! * alpha);
-          dst[di + 1] = Math.round(srcData[si + 1]! * alpha);
-          dst[di + 2] = Math.round(srcData[si + 2]! * alpha);
-          dst[di + 3] = 255;
-        }
+    // Premultiplied-on-black texel fetch
+    const texel = (ix: number, iy: number, out: [number, number, number], weight: number): void => {
+      const i = (iy * srcW + ix) * 4;
+      const a = (srcData[i + 3]! / 255) * weight;
+      out[0] += srcData[i]! * a;
+      out[1] += srcData[i + 1]! * a;
+      out[2] += srcData[i + 2]! * a;
+    };
+    const sample = (fx: number, fy: number, out: [number, number, number], weight: number): void => {
+      if (crispPixels) {
+        const ix = Math.min(srcW - 1, Math.max(0, Math.floor(fx)));
+        const iy = Math.min(srcH - 1, Math.max(0, Math.floor(fy)));
+        texel(ix, iy, out, weight);
+        return;
       }
-      return dst;
-    }
-
-    // 2x2 stratified bilinear supersampling per destination pixel so minified warps
-    // (e.g. 128x64 alternating 1px stripes warped to 64x64) match browser area/bilinear resampling
-    const sampleOffsets = [0.25, 0.75] as const;
-
-    const sampleBilinear = (fx: number, fy: number): [number, number, number] => {
       const cx = fx - 0.5;
       const cy = fy - 0.5;
       const x0 = Math.min(srcW - 1, Math.max(0, Math.floor(cx)));
@@ -174,41 +164,11 @@ function renderMattedLayer(
       const y1 = Math.min(srcH - 1, y0 + 1);
       const tx = Math.min(1, Math.max(0, cx - x0));
       const ty = Math.min(1, Math.max(0, cy - y0));
-
-      const i00 = (y0 * srcW + x0) * 4;
-      const i10 = (y0 * srcW + x1) * 4;
-      const i01 = (y1 * srcW + x0) * 4;
-      const i11 = (y1 * srcW + x1) * 4;
-
-      const w00 = (1 - tx) * (1 - ty);
-      const w10 = tx * (1 - ty);
-      const w01 = (1 - tx) * ty;
-      const w11 = tx * ty;
-
-      // Premultiply onto opaque black matte at each source texel before filtering
-      const a00 = srcData[i00 + 3]! / 255;
-      const a10 = srcData[i10 + 3]! / 255;
-      const a01 = srcData[i01 + 3]! / 255;
-      const a11 = srcData[i11 + 3]! / 255;
-
-      const r =
-        srcData[i00]! * a00 * w00 +
-        srcData[i10]! * a10 * w10 +
-        srcData[i01]! * a01 * w01 +
-        srcData[i11]! * a11 * w11;
-      const g =
-        srcData[i00 + 1]! * a00 * w00 +
-        srcData[i10 + 1]! * a10 * w10 +
-        srcData[i01 + 1]! * a01 * w01 +
-        srcData[i11 + 1]! * a11 * w11;
-      const b =
-        srcData[i00 + 2]! * a00 * w00 +
-        srcData[i10 + 2]! * a10 * w10 +
-        srcData[i01 + 2]! * a01 * w01 +
-        srcData[i11 + 2]! * a11 * w11;
-      return [r, g, b];
+      texel(x0, y0, out, weight * (1 - tx) * (1 - ty));
+      texel(x1, y0, out, weight * tx * (1 - ty));
+      texel(x0, y1, out, weight * (1 - tx) * ty);
+      texel(x1, y1, out, weight * tx * ty);
     };
-
     const mapToSource = (px: number, py: number): [number, number] | null => {
       const wx = px * invScale - placement.x;
       const wy = py * invScale - placement.y;
@@ -220,15 +180,13 @@ function renderMattedLayer(
       ];
     };
 
+    // Adaptive area sampling: N×N stratified samples where N covers the pixel's source footprint
+    // (1 exact centre sample at identity/magnification), bounded by a total sample budget.
+    const maxN = Math.max(1, Math.min(16, Math.floor(Math.sqrt(WARP_SAMPLE_BUDGET / Math.max(1, width * height)))));
+    const acc: [number, number, number] = [0, 0, 0];
+
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
-        let sumR = 0;
-        let sumG = 0;
-        let sumB = 0;
-
-        // Adaptive sampling: where one destination pixel covers <= ~1 source texel (identity or
-        // magnification) take ONE bilinear sample at the exact pixel centre, matching the browser's
-        // compositing and preserving single-texel differences; supersample only when minifying.
         const c0 = mapToSource(x + 0.5, y + 0.5);
         const cx1 = mapToSource(x + 1.5, y + 0.5);
         const cy1 = mapToSource(x + 0.5, y + 1.5);
@@ -236,41 +194,26 @@ function renderMattedLayer(
           c0 && cx1 && cy1
             ? Math.max(Math.hypot(cx1[0] - c0[0], cx1[1] - c0[1]), Math.hypot(cy1[0] - c0[0], cy1[1] - c0[1]))
             : 2;
-        if (footprint <= 1.01) {
-          const di = (y * width + x) * 4;
-          dst[di + 3] = 255;
-          if (!c0) continue;
-          const sxw = c0[0] / srcScale;
-          const syw = c0[1] / srcScale;
-          if (sxw < 0 || sxw >= placement.width || syw < 0 || syw >= placement.height) continue;
-          const [r, g, b] = sampleBilinear(c0[0], c0[1]);
-          dst[di] = Math.round(r);
-          dst[di + 1] = Math.round(g);
-          dst[di + 2] = Math.round(b);
-          continue;
-        }
+        const needed = Math.max(1, Math.ceil(footprint - 0.01));
+        const n = Math.min(needed, maxN);
+        if (needed > n) sampling.undersampled = true;
 
-        for (let syi = 0; syi < 2; syi++) {
-          const wy = (y + sampleOffsets[syi]!) * invScale - placement.y;
-          for (let sxi = 0; sxi < 2; sxi++) {
-            const wx = (x + sampleOffsets[sxi]!) * invScale - placement.x;
-            const w = invH[6] * wx + invH[7] * wy + invH[8];
-            if (Math.abs(w) < 1e-9) continue;
-            const sx = (invH[0] * wx + invH[1] * wy + invH[2]) / w;
-            const sy = (invH[3] * wx + invH[4] * wy + invH[5]) / w;
-            if (sx < 0 || sx >= placement.width || sy < 0 || sy >= placement.height) continue;
-
-            const [r, g, b] = sampleBilinear(sx * srcScale, sy * srcScale);
-            sumR += r;
-            sumG += g;
-            sumB += b;
+        acc[0] = 0;
+        acc[1] = 0;
+        acc[2] = 0;
+        const weight = 1 / (n * n);
+        for (let j = 0; j < n; j++) {
+          for (let i = 0; i < n; i++) {
+            const pt = mapToSource(x + (i + 0.5) / n, y + (j + 0.5) / n);
+            if (!pt) continue;
+            if (pt[0] < 0 || pt[0] >= srcW || pt[1] < 0 || pt[1] >= srcH) continue;
+            sample(pt[0], pt[1], acc, weight);
           }
         }
-
         const di = (y * width + x) * 4;
-        dst[di] = Math.round(sumR * 0.25);
-        dst[di + 1] = Math.round(sumG * 0.25);
-        dst[di + 2] = Math.round(sumB * 0.25);
+        dst[di] = Math.round(acc[0]);
+        dst[di + 1] = Math.round(acc[1]);
+        dst[di + 2] = Math.round(acc[2]);
         dst[di + 3] = 255;
       }
     }
@@ -394,7 +337,8 @@ export function computePixelDiffMetrics(
 
     const width = Math.max(1, Math.round(baseW * scale));
     const height = Math.max(1, Math.round(baseH * scale));
-    const wasDownsampled = width < Math.round(baseW) || height < Math.round(baseH);
+    const warpSampling = { undersampled: false };
+    let wasDownsampled = width < Math.round(baseW) || height < Math.round(baseH);
 
     let changed = 0;
     let maxChannelDelta = 0;
@@ -403,8 +347,10 @@ export function computePixelDiffMetrics(
     const regionTotal = new Uint32Array(9);
 
     if (hasWarp) {
-      const dataA = renderMattedLayer(imgA, width, height, scale, placementA, crispPixels);
-      const dataB = renderMattedLayer(imgB, width, height, scale, placementB, crispPixels);
+      const dataA = renderMattedLayer(imgA, width, height, scale, placementA, crispPixels, warpSampling);
+      const dataB = renderMattedLayer(imgB, width, height, scale, placementB, crispPixels, warpSampling);
+      // Sampled warps that could not cover every source texel are approximate, never definitive
+      if (warpSampling.undersampled) wasDownsampled = true;
       if (!dataA || !dataB) {
         return blocked('Canvas 2D readback unavailable (diff-description required)');
       }
@@ -477,7 +423,9 @@ export function computePixelDiffMetrics(
         totalPixelCount: totalPixels,
         corsBlocked: false,
         unavailableReason: null,
-        spatialSummary: `Sampled preview (${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)}) found no differences; full-resolution fine differences may remain.`,
+        spatialSummary: warpSampling.undersampled
+          ? `Sampled warp comparison (${width}×${height}) found no differences, but the warp compresses more source pixels than were sampled; fine differences may remain.`
+          : `Sampled preview (${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)}) found no differences; full-resolution fine differences may remain.`,
         regions: [],
       };
     }
@@ -500,9 +448,11 @@ export function computePixelDiffMetrics(
       .sort((a, b) => b.changedCount - a.changedCount)
       .slice(0, 3);
 
-    const sampleQualifier = wasDownsampled
-      ? ` (sampled at ${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)})`
-      : '';
+    const sampleQualifier = warpSampling.undersampled
+      ? ` (sampled warp at ${width}×${height})`
+      : wasDownsampled
+        ? ` (sampled at ${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)})`
+        : '';
     const countNote =
       changed > 0 && overall.label === '<0.01%'
         ? ` (${changed} of ${totalPixels} pixels)`

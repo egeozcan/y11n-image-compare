@@ -379,11 +379,15 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
 
     // Open inspector: Anchor top-left moves x to 0px
     await compare.locator('[data-action="toggle-inspector"]').click();
+    // Fit/anchor changes share the WCAG 2.3.1 flash budget; pace clicks like a real user
+    await page.waitForTimeout(400);
     await compare.locator('[data-anchor="top-left"]').click();
     const anchoredBox = await getLayer1Box();
     expect(anchoredBox.transform).toBe('translate3d(0px, 0px, 0px)');
 
     // Stretch fills 800x500 reference frame via non-uniform CSS scale() so even SVGs stretch edge-to-edge
+    // Fit/anchor changes share the WCAG 2.3.1 flash budget; pace clicks like a real user
+    await page.waitForTimeout(400);
     await compare.locator('[data-fit="stretch"]').click();
     const stretchBox = await getLayer1Box();
     expect(stretchBox.transform).toContain('scale(');
@@ -401,12 +405,16 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     expect(stretchRects.dh).toBeLessThan(2);
 
     // Cover fills 800x800 clipped to 800x500
+    // Fit/anchor changes share the WCAG 2.3.1 flash budget; pace clicks like a real user
+    await page.waitForTimeout(400);
     await compare.locator('[data-fit="cover"]').click();
     const coverBox = await getLayer1Box();
     expect(coverBox.w).toBe('800px');
     expect(coverBox.h).toBe('800px');
 
     // 4-Corner Warp applies matrix3d against the 800x500 reference frame and updates on corner nudge
+    // Fit/anchor changes share the WCAG 2.3.1 flash budget; pace clicks like a real user
+    await page.waitForTimeout(400);
     await compare.locator('[data-fit="warp"]').click();
     const warpBefore = await getLayer1Box();
     expect(warpBefore.refW).toBe('800px');

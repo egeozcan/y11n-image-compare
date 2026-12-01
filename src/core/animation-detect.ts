@@ -127,8 +127,11 @@ function decodeDataUrl(url: string): { mime: string; bytes?: Uint8Array; text?: 
   const isBase64 = /;base64$/i.test(meta);
   try {
     if (mime === 'image/svg+xml') {
-      const text = isBase64 ? atob(payload) : decodeURIComponent(payload);
-      return { mime, text };
+      const raw = isBase64
+        ? Uint8Array.from(atob(payload.replace(/%([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)))), (c) => c.charCodeAt(0))
+        : percentDecodeToBytes(payload);
+      const text = decodeSvgBytes(raw);
+      return text === null ? { mime } : { mime, text };
     }
     if (isBase64) {
       const bin = atob(payload.replace(/%([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))).replace(/\s+/g, ''));
@@ -143,6 +146,50 @@ function decodeDataUrl(url: string): { mime: string; bytes?: Uint8Array; text?: 
   } catch {
     return { mime };
   }
+}
+
+/**
+ * Decodes SVG/XML bytes per XML encoding rules: BOM first (UTF-8 / UTF-16LE / UTF-16BE), then
+ * BOM-less UTF-16 sniffing of '<', then the XML declaration's encoding="...", else UTF-8.
+ * Returns null when the encoding is unsupported, so callers treat the source as unverified.
+ */
+export function decodeSvgBytes(bytes: Uint8Array): string | null {
+  if (typeof TextDecoder === 'undefined') return null;
+  let label = 'utf-8';
+  let offset = 0;
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    offset = 3;
+  } else if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    label = 'utf-16le';
+    offset = 2;
+  } else if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    label = 'utf-16be';
+    offset = 2;
+  } else if (bytes[0] === 0x3c && bytes[1] === 0x00) {
+    label = 'utf-16le';
+  } else if (bytes[0] === 0x00 && bytes[1] === 0x3c) {
+    label = 'utf-16be';
+  } else {
+    const head = asciiAt(bytes, 0, Math.min(200, bytes.length));
+    const decl = /^\s*<\?xml[^>]*\bencoding\s*=\s*["']([A-Za-z0-9._-]+)["']/i.exec(head);
+    if (decl) label = decl[1]!.toLowerCase();
+  }
+  try {
+    return new TextDecoder(label).decode(bytes.subarray(offset));
+  } catch {
+    return null;
+  }
+}
+
+function looksLikeSvgOrXml(bytes: Uint8Array): boolean {
+  const utf16 =
+    (bytes[0] === 0xff && bytes[1] === 0xfe) ||
+    (bytes[0] === 0xfe && bytes[1] === 0xff) ||
+    (bytes[0] === 0x3c && bytes[1] === 0x00) ||
+    (bytes[0] === 0x00 && bytes[1] === 0x3c);
+  if (utf16) return true;
+  const head = asciiAt(bytes, 0, Math.min(256, bytes.length));
+  return /<svg[\s>]|<\?xml/i.test(head);
 }
 
 function percentDecodeToBytes(payload: string): Uint8Array {
@@ -177,14 +224,15 @@ export function detectImageAnimationSync(url: string): boolean | null {
   if (url.startsWith('data:')) {
     const decoded = decodeDataUrl(url);
     if (!decoded) return false;
-    if (decoded.mime === 'image/svg+xml' && decoded.text !== undefined) {
-      return isAnimatedSvgText(decoded.text);
+    if (decoded.mime === 'image/svg+xml') {
+      // Undecodable SVG is unverified: keep it paused with Play available (WCAG 2.2.2)
+      return decoded.text !== undefined ? isAnimatedSvgText(decoded.text) : true;
     }
     if (decoded.bytes) {
       if (isAnimatedImageBytes(decoded.bytes)) return true;
-      const head = asciiAt(decoded.bytes, 0, Math.min(256, decoded.bytes.length));
-      if (/<svg[\s>]|<\?xml/i.test(head)) {
-        return isAnimatedSvgText(new TextDecoder().decode(decoded.bytes));
+      if (looksLikeSvgOrXml(decoded.bytes)) {
+        const text = decodeSvgBytes(decoded.bytes);
+        return text === null ? true : isAnimatedSvgText(text);
       }
       return false;
     }
@@ -217,7 +265,13 @@ export interface AnimationFetchContext {
   /** The owning document's base URL / origin for same-origin decisions. */
   baseHref?: string;
   origin?: string;
+  /** Natural size of the representation the <img> actually displays (for representation cross-checks). */
+  expectedWidth?: number;
+  expectedHeight?: number;
 }
+
+/** Accept header Chromium sends for <img> requests, so negotiated URLs return the same representation. */
+const IMAGE_ACCEPT = 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8';
 
 export async function detectImageAnimationAsync(
   url: string,
@@ -251,7 +305,7 @@ export async function detectImageAnimationAsync(
     }
 
     // Mirror the <img> request's privacy settings: never disclose more referrer than the image did
-    const init: RequestInit = {};
+    const init: RequestInit = { headers: { Accept: IMAGE_ACCEPT } };
     const policy = (referrerpolicy ?? '').trim().toLowerCase();
     if (VALID_REFERRER_POLICIES.has(policy)) init.referrerPolicy = policy as ReferrerPolicy;
     if (!sameOrigin) {
@@ -260,19 +314,31 @@ export async function detectImageAnimationAsync(
     }
     const res = await fetchFn(url, init);
     if (!res.ok) return fallbackMaybeAnimated;
+    // Content negotiation means the bytes we read may not be the bytes the <img> displays: an
+    // inspected "static" answer cannot be trusted, so keep the source unverified (paused)
+    const vary = (res.headers.get('vary') ?? '').toLowerCase();
+    const negotiated = vary.includes('*') || /\baccept\b/.test(vary) || /\buser-agent\b/.test(vary);
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-    if (contentType.includes('svg') || /\.svg(\?|#|$)/i.test(url)) {
-      const text = await res.text();
-      return isAnimatedSvgText(text);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const isSvg = contentType.includes('svg') || /\.svg(\?|#|$)/i.test(url) || looksLikeSvgOrXml(bytes);
+    if (isSvg) {
+      const text = decodeSvgBytes(bytes);
+      if (text === null || isAnimatedSvgText(text)) return true;
+      return negotiated ? true : false;
     }
-    const buf = await res.arrayBuffer();
-    const bytes = new Uint8Array(buf);
     if (isAnimatedImageBytes(bytes)) return true;
-    // Also detect SVG delivered with a generic MIME type (e.g. text/plain or application/octet-stream)
-    const head = asciiAt(bytes, 0, Math.min(256, bytes.length));
-    if (/<svg[\s>]|<\?xml/i.test(head)) {
-      const text = new TextDecoder().decode(bytes);
-      return isAnimatedSvgText(text);
+    if (negotiated) return true;
+    // Cross-check that the inspected raster is the displayed representation
+    if (ctx.expectedWidth && ctx.expectedHeight && typeof createImageBitmap === 'function') {
+      try {
+        const bmp = await createImageBitmap(new Blob([bytes], contentType ? { type: contentType } : undefined));
+        const matches = bmp.width === ctx.expectedWidth && bmp.height === ctx.expectedHeight;
+        bmp.close?.();
+        if (!matches) return true;
+      } catch {
+        // Not decodable as the displayed raster: unverified
+        return true;
+      }
     }
     return false;
   } catch {

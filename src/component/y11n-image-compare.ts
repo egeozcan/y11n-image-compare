@@ -1,4 +1,4 @@
-import { isHtmlButton } from '../core/dom-utils';
+import { isElementNode, isHtmlButton } from '../core/dom-utils';
 import {
   detectImageAnimationAsync,
   detectImageAnimationSync,
@@ -27,6 +27,7 @@ import {
   createInitialState,
   getImageOffset,
   getImageWarp,
+  isValidImageInput,
   parseAnchor,
   parseFit,
   parseFitReference,
@@ -81,6 +82,15 @@ const PAN_PAD_STEP_PX = 48;
 const ANNOUNCE_DEBOUNCE_MS = 150;
 const FLASH_WINDOW_MS = 1000;
 const MAX_DIFF_READBACK_CACHE = 16;
+
+interface SlotRetryOverride {
+  originalSrc: string;
+  originalSrcset: string | undefined;
+  originalSizes: string | undefined;
+  overrideSrc: string;
+  overrideSrcset: string | undefined;
+  overrideSizes: string | undefined;
+}
 
 /** 53-bit non-cryptographic digest (cyrb53) used for compact in-memory cache keys. */
 function compactHash(str: string): string {
@@ -140,18 +150,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
   readonly #datasetStatusLive: HTMLDivElement;
 
   #programmaticImages: CompareImageInput[] | null = null;
+  #realmWarningDoc: Document | null = null;
   #slotImageElements: HTMLImageElement[] = [];
-  readonly #slotRetryOverrides = new WeakMap<
-    HTMLImageElement,
-    {
-      originalSrc: string;
-      originalSrcset: string | undefined;
-      originalSizes: string | undefined;
-      overrideSrc: string;
-      overrideSrcset: string | undefined;
-      overrideSizes: string | undefined;
-    }
-  >();
+  readonly #slotRetryOverrides = new WeakMap<HTMLImageElement, SlotRetryOverride>();
   #mutationObserver: MutationObserver | null = null;
   #resizeObserver: ResizeObserver | null = null;
   #announceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -197,6 +198,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#liveAnnouncer = this.#shadow.querySelector('[data-ref="live-announcer"]')!;
     this.#diffStatusLive = this.#shadow.querySelector('[data-ref="diff-status-live"]')!;
     this.#datasetStatusLive = this.#shadow.querySelector('[data-ref="dataset-status-live"]')!;
+    this.#shadow.addEventListener('focusin', this.#handleFocusInRevealFromStickyBar);
 
     this.#renderer = new StageRenderer(this.#shadow, {
       onImageLoad: (index, requestKey, width, height, currentSrc, imgEl) =>
@@ -369,6 +371,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       },
       onFitChange: (fit) => this.#setFitFromUser(fit),
       onFitReferenceChange: (ref) => {
+        if (ref === this.#state.fitReference) return;
+        if (!this.#guardFrameReplacement()) return;
         this.#state.fitReference = ref;
         this.#reflectAttribute('fit-reference', ref);
         this.#reclampPan();
@@ -378,6 +382,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#announce(`Reference size set to ${ref}`);
       },
       onAnchorChange: (anchor) => {
+        if (anchor === this.#state.anchor) return;
+        if (!this.#guardFrameReplacement()) return;
         this.#state.anchor = anchor;
         this.#reflectAttribute('anchor', anchor);
         this.#reclampPan();
@@ -396,6 +402,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onOffsetInvalidInput: (axis) => this.#reportInvalidOffsetInput(axis),
       onOffsetStep: (axis, delta) => this.#updateOffsetFromUser(axis, delta, true),
       onResetOffsets: () => {
+        if (Object.keys(this.#state.offsets).length > 0 && !this.#guardFrameReplacement()) return;
         this.#state.offsets = {};
         this.#state.offsetError = null;
         this.#reclampPan();
@@ -598,6 +605,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
   // ---------- Lifecycle ----------
 
   public connectedCallback(): void {
+    // Complete any deferred cross-realm handoff (e.g. document.adoptNode() then append) BEFORE
+    // binding listeners/observers in a realm that may soon stop running script
+    if (this.#migrateToOwnerRealm()) return;
     attachComponentStyles(this.#shadow, this);
     if (!this.#connected) {
       this.#connected = true;
@@ -634,7 +644,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ownGlobal = globalThis as unknown;
     if (!destWin || (destWin as unknown) === ownGlobal) return false;
     const DestCtor = destWin.customElements?.get(this.localName);
-    if (!DestCtor || DestCtor === this.constructor) {
+    // Same class registered in the destination: same realm (or nothing we could migrate to)
+    if (DestCtor === this.constructor) return false;
+    if (!DestCtor) {
+      if (this.#realmWarningDoc === doc) return false;
+      this.#realmWarningDoc = doc;
       this.#dispatch('y11n-warning', {
         code: 'CROSS_REALM_ADOPTION',
         message:
@@ -642,17 +656,25 @@ export class Y11nImageCompare extends BaseHTMLElement {
       } satisfies CompareWarningDetail);
       return false;
     }
+    // adoptNode() without insertion: defer until connectedCallback
     const parent = this.parentNode;
     if (!parent) return false;
 
     const fresh = doc.createElement(this.localName) as HTMLElement & {
       importMigrationState?: (snapshot: string) => void;
+      primeSlotRetryOverrides?: (entries: Array<[HTMLImageElement, SlotRetryOverride]>) => void;
     };
     for (const attr of Array.from(this.attributes)) {
       fresh.setAttribute(attr.name, attr.value);
     }
     const snapshot = this.exportMigrationState();
     const hadFocus = doc.activeElement === this;
+    const overrides: Array<[HTMLImageElement, SlotRetryOverride]> = [];
+    for (const el of this.#slotImageElements) {
+      const o = this.#slotRetryOverrides.get(el);
+      if (o) overrides.push([el, { ...o }]);
+    }
+    fresh.primeSlotRetryOverrides?.(overrides);
     while (this.firstChild) fresh.appendChild(this.firstChild);
 
     this.#dispatch('y11n-migrate', { replacement: fresh });
@@ -710,6 +732,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     });
   }
 
+  /** @internal Carries Retry source replacements for slotted images across a realm migration. */
+  public primeSlotRetryOverrides(entries: Array<[HTMLImageElement, SlotRetryOverride]>): void {
+    for (const [el, override] of entries) {
+      this.#slotRetryOverrides.set(el, { ...override });
+    }
+  }
+
   /** @internal Restores state produced by `exportMigrationState()` from another realm. */
   public importMigrationState(snapshot: string): void {
     let parsed: { v?: number; programmaticImages?: CompareImageInput[] | null; state?: Partial<CompareState> };
@@ -728,7 +757,25 @@ export class Y11nImageCompare extends BaseHTMLElement {
         target[key] = value;
       }
     }
-    reconcileSelection(this.#state);
+    // Restore through each mode's own invariants: Toggle Pair allows activeIndex === B
+    const st = this.#state;
+    const n = st.images.length;
+    const inRange = (i: number) => Number.isInteger(i) && i >= 0 && i < n;
+    const pairValid =
+      st.mode === 'toggle' &&
+      st.toggleScope === 'pair' &&
+      n >= 2 &&
+      inRange(st.activeIndex) &&
+      inRange(st.compareIndex) &&
+      inRange(st.referenceIndex) &&
+      st.referenceIndex !== st.compareIndex &&
+      (st.activeIndex === st.referenceIndex || st.activeIndex === st.compareIndex);
+    if (pairValid) {
+      st.offsetTargetIndex = clamp(st.offsetTargetIndex, 0, n - 1);
+      st.warpTargetIndex = clamp(st.warpTargetIndex, 0, n - 1);
+    } else {
+      reconcileSelection(st);
+    }
     this.#reclampPan();
     this.#invalidateAndScheduleDiffMetrics();
     this.#render();
@@ -1524,7 +1571,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
           this.#state.offsetTargetIndex = this.#state.compareIndex;
           this.#state.warpTargetIndex = this.#state.compareIndex;
         }
-        if (this.#state.mode !== 'toggle' || reqActive !== undefined) {
+        // Metadata-only edits (same sources in the same slots) never move the alignment reference;
+        // Fade Sequence navigation also keeps its reference independent of the displayed stop
+        const sameSources =
+          prevImages.length === this.#state.images.length &&
+          prevImages.every((p, i) => p.sourceIdentityKey === this.#state.images[i]?.sourceIdentityKey);
+        const isFadeSequence = this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence';
+        if (sameSources || isFadeSequence) {
+          this.#state.referenceIndex = clamp(this.#state.referenceIndex, 0, Math.max(0, this.#state.images.length - 1));
+        } else if (this.#state.mode !== 'toggle' || reqActive !== undefined) {
           this.#state.referenceIndex = this.#state.activeIndex;
         }
         // Keep Toggle Pair invariant: activeIndex must be either Pair A (referenceIndex) or Pair B (compareIndex)
@@ -1687,6 +1742,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       fetchImpl: win?.fetch ? win.fetch.bind(win) : undefined,
       baseHref: doc.baseURI,
       origin: win?.location?.origin,
+      expectedWidth: img.status === 'loaded' && img.currentSrc === url ? img.naturalWidth : undefined,
+      expectedHeight: img.status === 'loaded' && img.currentSrc === url ? img.naturalHeight : undefined,
     }).then((isAnim) => {
       const cur = this.#state.images[index];
       if (!cur || cur.sourceIdentityKey !== expectedIdentity || cur.animatedCheckedSrc !== url) return;
@@ -1834,6 +1891,20 @@ export class Y11nImageCompare extends BaseHTMLElement {
         });
       }
     }
+    // Persist a successful source replacement in the authoritative programmatic dataset so later
+    // re-application (reconnect, realm migration) never reverts to the failed URL
+    if (sourceUpdated && this.#programmaticImages !== null) {
+      let validOrdinal = -1;
+      for (let j = 0; j < this.#programmaticImages.length; j++) {
+        const input = this.#programmaticImages[j]!;
+        if (!isValidImageInput(input)) continue;
+        validOrdinal++;
+        if (validOrdinal === index) {
+          this.#programmaticImages[j] = { ...input, src: nextSrc, srcset: nextSrcset, sizes: nextSizes };
+          break;
+        }
+      }
+    }
     img.status = 'loading';
     img.currentSrc = '';
     img.retryToken += 1;
@@ -1858,14 +1929,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   /**
-   * Shared WCAG 2.3.1 gate for any discrete control that can abruptly replace a substantial
-   * part of the frame (scope switches, layer visibility, tint, invert). A rejected activation
-   * restores the control to the current state and tells assistive tech why nothing changed.
-   */
-  /**
    * WCAG 2.3.1 policy for continuous controls (sliders). A flash is a PAIR of opposing luminance
-   * changes, so a monotonic scrub is free, but any large jump or any direction reversal within the
-   * flash window consumes the shared transition budget, regardless of step size.
+   * changes: monotonic steps are never blocked but are counted, while any large jump or any
+   * direction reversal within the flash window must fit the shared transition budget.
    */
   #guardContinuousChange(key: string, prev: number, next: number, largeJump: number): boolean {
     const now = Date.now();
@@ -1887,6 +1953,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return true;
   }
 
+  /**
+   * Shared WCAG 2.3.1 gate for any discrete control that can abruptly replace a substantial
+   * part of the frame (scope switches, layer visibility, tint, invert, fit, anchor). A rejected
+   * activation restores the control to the current state and tells assistive tech why.
+   */
   #guardFrameReplacement(): boolean {
     if (this.#canExecuteHighContrastTransition()) return true;
     this.#toolbar.sync(this.#state);
@@ -2288,8 +2359,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
             : seq.lowerIndex;
       const targetFade = Math.round((nextIdx / (count - 1)) * 100);
       this.#state.fade = targetFade;
+      // Same sequence-navigation rule as slider/shortcut: never move the alignment reference
       this.#state.activeIndex = nextIdx;
-      this.#state.referenceIndex = nextIdx;
       if (this.#state.compareIndex === nextIdx) {
         this.#state.compareIndex = (nextIdx + 1) % count;
       }
@@ -2677,6 +2748,59 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   /**
+   * WCAG 2.4.11: the sticky "Fit (Unlock Scroll)" bar is stuck to the bottom of the scrollport while
+   * zoomed, so any focused control (Retry, pane headers, warp handles, ...) could sit entirely behind
+   * it. Whenever focus lands on a control the bar overlaps, scroll the nearest scroll container so
+   * the control clears the bar's actual bounds.
+   */
+  readonly #handleFocusInRevealFromStickyBar = (e: Event): void => {
+    const target = e.composedPath()[0];
+    if (!isElementNode(target)) return;
+    const bar = this.#shadow.querySelector<HTMLElement>('[data-ref="stage-floating-controls"]');
+    if (!bar || bar.hidden || bar.contains(target)) return;
+    this.#scrollClearOfStickyBar(target as HTMLElement, bar);
+  };
+
+  #scrollClearOfStickyBar(el: HTMLElement, bar: HTMLElement): boolean {
+    const r = el.getBoundingClientRect();
+    const b = bar.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return false;
+    const overlapX = Math.min(r.right, b.right) - Math.max(r.left, b.left);
+    const overlapY = Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top);
+    if (overlapX <= 0 || overlapY <= 0) return false;
+    const dy = r.bottom - b.top + 8;
+    const scroller = this.#findScrollContainer();
+    if (scroller) {
+      scroller.scrollTop += dy;
+    } else {
+      this.ownerDocument.defaultView?.scrollBy(0, dy);
+    }
+    return true;
+  }
+
+  /** Nearest ancestor (across shadow boundaries) that scrolls vertically, or null for the viewport. */
+  #findScrollContainer(): HTMLElement | null {
+    const doc = this.ownerDocument;
+    const win = doc.defaultView;
+    let node: Node | null = this.parentNode;
+    while (node) {
+      if (node.nodeType === 11) {
+        node = (node as ShadowRoot).host ?? null;
+        continue;
+      }
+      if (node.nodeType !== 1) break;
+      const el = node as HTMLElement;
+      if (el === doc.body || el === doc.documentElement) return null;
+      const oy = win?.getComputedStyle(el).overflowY ?? '';
+      if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight) {
+        return el;
+      }
+      node = el.parentNode;
+    }
+    return null;
+  }
+
+  /**
    * After any camera re-centering, verify the focused handle's FINAL rectangle against the
    * browser window and the sticky unlock bar (WCAG 2.4.7 / 2.4.11). Scroll it into view, and if
    * it is still hidden or covered, move focus to the equivalent inspector coordinate input.
@@ -2717,6 +2841,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #setFitFromUser(fit: FitMode): void {
+    // Fit changes can replace most of the painted frame (e.g. Actual <-> Stretch in Difference)
+    if (fit !== this.#state.fit && !this.#guardFrameReplacement()) return;
     if (fit !== 'warp') {
       this.#cancelActiveWarpDrag();
     }

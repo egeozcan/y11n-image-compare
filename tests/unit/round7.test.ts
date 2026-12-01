@@ -14,6 +14,8 @@ describe('Pi Review Round 7 unit regressions', () => {
     expect(normalizeCrossOrigin('anonymous')).toBe('anonymous');
     expect(normalizeCrossOrigin('bogus')).toBe('anonymous');
     expect(normalizeCrossOrigin('USE-CREDENTIALS')).toBe('use-credentials');
+    // Round 8 P1-10: whitespace-padded value is invalid in HTML and must stay anonymous
+    expect(normalizeCrossOrigin(' use-credentials ')).toBe('anonymous');
     const base = { src: 'https://x.test/a.png' };
     expect(buildImageSourceIdentity({ ...base, crossorigin: '' })).toBe(
       buildImageSourceIdentity({ ...base, crossorigin: 'anonymous' }),

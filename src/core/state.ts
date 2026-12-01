@@ -26,7 +26,15 @@ import { clamp } from './math';
  */
 export function normalizeCrossOrigin(value: unknown): 'anonymous' | 'use-credentials' | undefined {
   if (typeof value !== 'string') return undefined;
-  return value.trim().toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
+  // ASCII case-insensitive exact match (no trimming): " use-credentials " is an INVALID value => Anonymous
+  return value.toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
+}
+
+/** True when an `.images` entry has a usable `src` or `srcset` (shared by resolution and retry persistence). */
+export function isValidImageInput(item: unknown): item is CompareImageInput {
+  if (!item || typeof item !== 'object') return false;
+  const { src, srcset } = item as CompareImageInput;
+  return (typeof src === 'string' && src.trim() !== '') || (typeof srcset === 'string' && srcset.trim() !== '');
 }
 
 export function buildImageSourceIdentity(
@@ -196,10 +204,7 @@ export function resolveImages(
         continue;
       }
       const item = inputs[i];
-      const hasSrc = item && typeof item === 'object' && typeof item.src === 'string' && item.src.trim() !== '';
-      const hasSrcset =
-        item && typeof item === 'object' && typeof item.srcset === 'string' && item.srcset.trim() !== '';
-      if (!item || typeof item !== 'object' || (!hasSrc && !hasSrcset)) {
+      if (!isValidImageInput(item)) {
         droppedInvalidCount++;
         continue;
       }
