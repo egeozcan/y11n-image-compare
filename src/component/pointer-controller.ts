@@ -2,7 +2,6 @@ import { createDefaultQuad } from '../core/homography';
 import {
   clampPan,
   computeContentBounds,
-  computeFitScale,
   computeReferenceDimensions,
   getVisibleImageIndices,
   screenToWorld,
@@ -239,6 +238,7 @@ export class PointerController {
         state.offsets,
         state.warps,
         visible,
+        state.mode === 'difference',
       ),
     };
   }
@@ -361,7 +361,7 @@ export class PointerController {
         state,
         this.pinchStart.paneIndex,
       );
-      const fitScale = computeFitScale(currentLocal.viewport, ref);
+      const fitScale = this.renderer.getFitScale(state, ref);
       if (fitScale < MIN_ZOOM && targetZoom < MIN_ZOOM) {
         if (ratio <= 1) {
           this.cb.onZoomFit();
@@ -531,7 +531,7 @@ export class PointerController {
     const { ref, bounds } = this.getContentBounds(state);
     const { point, viewport } = this.getLocalPoint(e.clientX, e.clientY, state, paneIndex);
     const currentScale = this.renderer.getEffectiveScale(state, paneIndex);
-    const fitScale = computeFitScale(viewport, ref);
+    const fitScale = this.renderer.getFitScale(state, ref);
     const deltaPx =
       e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
     const zoomMultiplier = Math.exp(-deltaPx * 0.0025);

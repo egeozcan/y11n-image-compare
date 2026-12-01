@@ -62,6 +62,7 @@ export interface StageRendererCallbacks {
     width: number,
     height: number,
     currentSrc: string,
+    imgEl?: HTMLImageElement,
   ) => void;
   onImageError: (index: number, requestKey: string) => void;
   onRetryImage: (index: number) => void;
@@ -82,6 +83,8 @@ interface PaneRecord {
   refFrame: HTMLDivElement;
   layer: HTMLDivElement;
   img: HTMLImageElement;
+  stillCanvas: HTMLCanvasElement | null;
+  stillDrawnKey: string;
   errorCard: HTMLDivElement;
   errorText: HTMLSpanElement;
   retryBtn: HTMLButtonElement;
@@ -96,6 +99,8 @@ interface OverlayLayerRecord {
   surface: HTMLDivElement;
   layer: HTMLDivElement;
   img: HTMLImageElement;
+  stillCanvas: HTMLCanvasElement | null;
+  stillDrawnKey: string;
   currentSrcKey: string;
   currentIdentityKey: string;
   loadGeneration: number;
@@ -236,10 +241,114 @@ export class StageRenderer {
     };
   }
 
-  public getEffectiveScale(state: CompareState, paneIndex?: number): number {
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
-    const vp = this.getViewportDimensions(state, paneIndex);
-    return state.isFit ? computeFitScale(vp, ref) : state.zoom;
+  /**
+   * Computes a single shared Fit scale across all visible Side-by-Side panes
+   * (using the most constrained pane) so wrapped pane headers never give panes
+   * different magnifications.
+   */
+  public getFitScale(state: CompareState, ref?: Dimensions): number {
+    const r = ref ?? computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    if (state.mode === 'side-by-side' && state.images.length > 0) {
+      let minScale = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < state.images.length; i++) {
+        const vp = this.getViewportDimensions(state, i);
+        const s = computeFitScale(vp, r);
+        if (s < minScale) minScale = s;
+      }
+      if (Number.isFinite(minScale)) return minScale;
+    }
+    const vp = this.getViewportDimensions(state);
+    return computeFitScale(vp, r);
+  }
+
+  public getEffectiveScale(state: CompareState, _paneIndex?: number): number {
+    return state.isFit ? this.getFitScale(state) : state.zoom;
+  }
+
+  private getDifferenceVisibility(state: CompareState): {
+    hideCameraVisual: boolean;
+    showCorsNotice: boolean;
+  } {
+    if (state.mode !== 'difference') {
+      return { hideCameraVisual: false, showCorsNotice: false };
+    }
+    if (resolvePairDiffDescription(state) !== '') {
+      return { hideCameraVisual: false, showCorsNotice: false };
+    }
+    if (state.diffReadbackState === 'readable') {
+      return { hideCameraVisual: false, showCorsNotice: false };
+    }
+    if (state.diffReadbackState === 'blocked') {
+      return { hideCameraVisual: true, showCorsNotice: true };
+    }
+    // Pending verification: keep visual map hidden until readback succeeds or blocks
+    return { hideCameraVisual: true, showCorsNotice: false };
+  }
+
+  private syncAnimatedPresentation(
+    record: {
+      layer: HTMLDivElement;
+      img: HTMLImageElement;
+      stillCanvas: HTMLCanvasElement | null;
+      stillDrawnKey: string;
+    },
+    image: ResolvedImage,
+    state: CompareState,
+  ): void {
+    const shouldPause = Boolean(image.animated) && !state.animationsPlaying;
+    if (!shouldPause) {
+      record.img.hidden = false;
+      record.img.style.visibility = '';
+      if (record.stillCanvas) {
+        record.stillCanvas.hidden = true;
+      }
+      return;
+    }
+
+    const readyToDraw =
+      image.status === 'loaded' &&
+      record.img.complete &&
+      record.img.naturalWidth > 0 &&
+      record.img.naturalHeight > 0;
+
+    if (readyToDraw) {
+      if (!record.stillCanvas) {
+        const canvas = document.createElement('canvas');
+        canvas.className = 'still-canvas';
+        canvas.setAttribute('role', 'img');
+        record.stillCanvas = canvas;
+        record.layer.append(canvas);
+      }
+      const drawKey = `${image.requestKey}:${image.loadRevision}`;
+      if (record.stillDrawnKey !== drawKey) {
+        const maxEdge = 2048;
+        const scale = Math.min(1, maxEdge / Math.max(record.img.naturalWidth, record.img.naturalHeight));
+        const w = Math.max(1, Math.round(record.img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(record.img.naturalHeight * scale));
+        record.stillCanvas.width = w;
+        record.stillCanvas.height = h;
+        const ctx = record.stillCanvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(record.img, 0, 0, w, h);
+          record.stillDrawnKey = drawKey;
+        }
+      }
+      if (record.stillDrawnKey === drawKey) {
+        record.stillCanvas.setAttribute('aria-label', `${image.alt} (animation paused)`);
+        record.stillCanvas.hidden = false;
+        record.img.hidden = true;
+        record.img.style.visibility = '';
+        return;
+      }
+    }
+
+    // While loading or if canvas 2D is unavailable, keep animated img invisible so it never autoplays (WCAG 2.2.2)
+    if (record.stillCanvas) {
+      record.stillCanvas.hidden = true;
+    }
+    record.img.hidden = false;
+    record.img.style.visibility = 'hidden';
   }
 
   private hideSafely(el: HTMLElement): void {
@@ -265,9 +374,12 @@ export class StageRenderer {
       }
       this.stageViewport.setAttribute('aria-roledescription', 'interactive image viewport');
       this.stageViewport.setAttribute('aria-describedby', 'y11n-stage-instructions');
-      this.stageInstructions.textContent = state.shortcutsEnabled
-        ? 'Interactive comparison viewport. When focused, use arrow keys to pan, plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.'
-        : 'Interactive comparison viewport. When focused, use arrow keys to pan and Space or Enter in Toggle mode to switch images. Single-character shortcuts are currently disabled. Single-pointer pan and alignment buttons are available in Transform and Align.';
+      this.stageInstructions.textContent =
+        state.mode === 'side-by-side' && state.keyboardCrosshairActive
+          ? 'Crosshair cursor active in comparison viewport. Use arrow keys to move crosshair 10 pixels, Shift plus arrow keys for 1 pixel, Home to center, and Escape to exit crosshair mode.'
+          : state.shortcutsEnabled
+            ? 'Interactive comparison viewport. When focused, use arrow keys to pan (or press C in Side-by-Side mode for keyboard crosshair cursor), plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.'
+            : 'Interactive comparison viewport. When focused, use arrow keys to pan and Space or Enter in Toggle mode to switch images. Single-character shortcuts are currently disabled. Single-pointer pan and alignment buttons are available in Transform and Align.';
     } else {
       if (this.shadow.activeElement === this.stageViewport) {
         this.callbacks.onPreserveFocus(this.stageViewport);
@@ -289,7 +401,16 @@ export class StageRenderer {
       return;
     }
 
-    this.emptyState.hidden = true;
+    if (!this.emptyState.hidden) {
+      const hadEmptyFocus =
+        this.shadow.activeElement !== null &&
+        (this.shadow.activeElement === this.emptyState ||
+          this.emptyState.contains(this.shadow.activeElement));
+      this.emptyState.hidden = true;
+      if (hadEmptyFocus) {
+        this.stageViewport.focus();
+      }
+    }
     if (state.isFit) {
       this.hideSafely(this.stageFloatingControls);
     } else {
@@ -325,6 +446,8 @@ export class StageRenderer {
           pane.currentIdentityKey = '';
           pane.img.removeAttribute('srcset');
           pane.img.removeAttribute('src');
+          pane.stillDrawnKey = '';
+          if (pane.stillCanvas) pane.stillCanvas.hidden = true;
         }
       }
     }
@@ -337,6 +460,8 @@ export class StageRenderer {
           rec.currentIdentityKey = '';
           rec.img.removeAttribute('srcset');
           rec.img.removeAttribute('src');
+          rec.stillDrawnKey = '';
+          if (rec.stillCanvas) rec.stillCanvas.hidden = true;
         }
       }
     }
@@ -346,13 +471,13 @@ export class StageRenderer {
   public renderCrosshair(state: CompareState): void {
     if (state.mode !== 'side-by-side' || !canCompare(state)) return;
     const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const scale = state.isFit ? this.getFitScale(state, ref) : state.zoom;
     const count = state.images.length;
     for (let i = 0; i < count; i++) {
       const pane = this.sbsPanes[i];
       if (!pane) continue;
       if (state.syncCrosshair && state.crosshairWorld) {
         const vp = this.getViewportDimensions(state, i);
-        const scale = state.isFit ? computeFitScale(vp, ref) : state.zoom;
         const pt = worldToScreen(state.crosshairWorld, vp, ref, state.panX, state.panY, scale);
         const inside = pt.x >= 0 && pt.x <= vp.width && pt.y >= 0 && pt.y <= vp.height;
         pane.crosshairX.hidden = !inside;
@@ -373,7 +498,7 @@ export class StageRenderer {
     const count = state.images.length;
     const single = state.images[0];
 
-    const key = `${count}:${single?.requestKey ?? ''}:${single?.label ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}`;
+    const key = `${count}:${single?.requestKey ?? ''}:${single?.label ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}:${single?.animated ? (state.animationsPlaying ? 'play' : single.stillFrameUrl ? 'still' : 'paused') : 'static'}`;
     if (this.emptyState.dataset['renderKey'] === key) {
       return;
     }
@@ -417,6 +542,7 @@ export class StageRenderer {
         const preview = document.createElement('img');
         preview.className = 'single-preview';
         const reqKey = single.requestKey;
+        const pauseSingle = Boolean(single.animated) && !state.animationsPlaying;
         preview.addEventListener('load', () => {
           if (preview.naturalWidth > 0 && preview.naturalHeight > 0) {
             this.callbacks.onImageLoad(
@@ -425,6 +551,7 @@ export class StageRenderer {
               preview.naturalWidth,
               preview.naturalHeight,
               preview.currentSrc || preview.src,
+              preview,
             );
           }
         });
@@ -438,7 +565,21 @@ export class StageRenderer {
           0,
           single.requestKey,
         );
-        this.emptyState.append(heading, detail, preview);
+        if (pauseSingle) {
+          if (single.stillFrameUrl) {
+            const stillPreview = document.createElement('img');
+            stillPreview.className = 'single-preview';
+            stillPreview.src = single.stillFrameUrl;
+            stillPreview.alt = single.alt;
+            preview.hidden = true;
+            this.emptyState.append(heading, detail, stillPreview, preview);
+          } else {
+            preview.style.visibility = 'hidden';
+            this.emptyState.append(heading, detail, preview);
+          }
+        } else {
+          this.emptyState.append(heading, detail, preview);
+        }
       }
     }
   }
@@ -519,6 +660,8 @@ export class StageRenderer {
       refFrame,
       layer,
       img,
+      stillCanvas: null,
+      stillDrawnKey: '',
       errorCard: document.createElement('div'),
       errorText: document.createElement('span'),
       retryBtn: document.createElement('button'),
@@ -538,6 +681,7 @@ export class StageRenderer {
           img.naturalWidth,
           img.naturalHeight,
           img.currentSrc || img.src,
+          img,
         );
       }
     });
@@ -585,6 +729,7 @@ export class StageRenderer {
 
     const failedIndices: number[] = [];
 
+    // First pass: update headers/sources/error cards so pane viewport heights reflect wrapped headers before measuring shared Fit scale
     for (let i = 0; i < count; i++) {
       const image = state.images[i]!;
       const pane = this.sbsPanes[i]!;
@@ -612,6 +757,7 @@ export class StageRenderer {
       pane.retryBtn.setAttribute('aria-label', `Retry ${image.label}`);
 
       this.syncImageSource(pane, image);
+      this.syncAnimatedPresentation(pane, image, state);
 
       if (image.status === 'error') {
         failedIndices.push(i);
@@ -622,12 +768,17 @@ export class StageRenderer {
         this.hideSafely(pane.errorCard);
         pane.layer.hidden = false;
       }
+    }
 
+    const sharedScale = state.isFit ? this.getFitScale(state, ref) : state.zoom;
+
+    for (let i = 0; i < count; i++) {
+      const image = state.images[i]!;
+      const pane = this.sbsPanes[i]!;
       const vp = this.getViewportDimensions(state, i);
-      const scale = state.isFit ? computeFitScale(vp, ref) : state.zoom;
-      const origin = worldToScreen({ x: 0, y: 0 }, vp, ref, state.panX, state.panY, scale);
+      const origin = worldToScreen({ x: 0, y: 0 }, vp, ref, state.panX, state.panY, sharedScale);
 
-      pane.camera.style.transform = `translate3d(${origin.x}px, ${origin.y}px, 0) scale(${scale})`;
+      pane.camera.style.transform = `translate3d(${origin.x}px, ${origin.y}px, 0) scale(${sharedScale})`;
       pane.refFrame.style.width = `${ref.width}px`;
       pane.refFrame.style.height = `${ref.height}px`;
 
@@ -646,7 +797,7 @@ export class StageRenderer {
       this.applyLayerPlacement(pane.layer, placement);
 
       if (state.syncCrosshair && state.crosshairWorld) {
-        const pt = worldToScreen(state.crosshairWorld, vp, ref, state.panX, state.panY, scale);
+        const pt = worldToScreen(state.crosshairWorld, vp, ref, state.panX, state.panY, sharedScale);
         const inside = pt.x >= 0 && pt.x <= vp.width && pt.y >= 0 && pt.y <= vp.height;
         pane.crosshairX.hidden = !inside;
         pane.crosshairY.hidden = !inside;
@@ -680,6 +831,8 @@ export class StageRenderer {
         surface,
         layer,
         img,
+        stillCanvas: null,
+        stillDrawnKey: '',
         currentSrcKey: '',
         currentIdentityKey: '',
         loadGeneration: 0,
@@ -694,6 +847,7 @@ export class StageRenderer {
             img.naturalWidth,
             img.naturalHeight,
             img.currentSrc || img.src,
+            img,
           );
         }
       });
@@ -735,16 +889,25 @@ export class StageRenderer {
       count > 2 &&
       supportsPlusLighter();
 
-    const blockUndescribedCorsDiff =
-      isDiff && state.diffCorsBlocked && !resolvePairDiffDescription(state);
+    const diffVis = this.getDifferenceVisibility(state);
     if (this.overlayCorsNotice) {
-      if (blockUndescribedCorsDiff) {
+      if (diffVis.showCorsNotice) {
         this.overlayCorsNotice.hidden = false;
       } else {
         this.hideSafely(this.overlayCorsNotice);
       }
     }
-    this.overlayCamera.hidden = blockUndescribedCorsDiff;
+    if (diffVis.showCorsNotice) {
+      this.overlayCamera.hidden = true;
+      this.overlayCamera.style.visibility = '';
+    } else if (diffVis.hideCameraVisual) {
+      // Pending readback check: keep visual map invisible while allowing <img> elements to load & decode immediately
+      this.overlayCamera.hidden = false;
+      this.overlayCamera.style.visibility = 'hidden';
+    } else {
+      this.overlayCamera.hidden = false;
+      this.overlayCamera.style.visibility = '';
+    }
 
     this.overlayRefFrame.classList.toggle('is-diff-root', isDiff);
     this.overlayRefFrame.classList.toggle('is-fade-root', isFade);
@@ -879,6 +1042,7 @@ export class StageRenderer {
       const image = state.images[i]!;
       const rec = this.overlayLayers[i]!;
       this.syncImageSource(rec, image);
+      this.syncAnimatedPresentation(rec, image, state);
 
       const opacity = opacities.get(i);
       const isParticipating = opacity !== undefined;
@@ -1046,9 +1210,8 @@ export class StageRenderer {
   }
 
   private renderWarpOverlay(state: CompareState, ref: Dimensions): void {
-    const blockUndescribedCorsDiff =
-      state.mode === 'difference' && state.diffCorsBlocked && !resolvePairDiffDescription(state);
-    const showWarp = state.fit === 'warp' && canCompare(state) && !blockUndescribedCorsDiff;
+    const diffVis = this.getDifferenceVisibility(state);
+    const showWarp = state.fit === 'warp' && canCompare(state) && !diffVis.hideCameraVisual;
     if (!showWarp) {
       this.hideSafely(this.warpOverlay);
       return;
@@ -1075,7 +1238,7 @@ export class StageRenderer {
 
     const vpRect = vpEl.getBoundingClientRect();
     const vpDims = this.getViewportDimensions(state, paneIdx);
-    const scale = state.isFit ? computeFitScale(vpDims, ref) : state.zoom;
+    const scale = state.isFit ? this.getFitScale(state, ref) : state.zoom;
 
     // Position warpOverlay in local unscaled CSS coordinates matching the active viewport (including below sticky unlock bar)
     if (shellRect.width > 0 && vpRect.width > 0) {
@@ -1170,6 +1333,7 @@ export class StageRenderer {
               img.naturalWidth,
               img.naturalHeight,
               img.currentSrc || img.src,
+              img,
             );
           } else if (resolved.src || resolved.srcset) {
             this.callbacks.onImageError(idx, expectedKey);
@@ -1202,6 +1366,7 @@ export class StageRenderer {
             img.naturalWidth,
             img.naturalHeight,
             img.currentSrc || img.src,
+            img,
           );
         }
       });

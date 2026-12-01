@@ -155,7 +155,11 @@ export function computeContentBounds(
   offsets: Readonly<Record<number, ImageOffset>>,
   warps: Readonly<Record<number, Quad>>,
   visibleIndices?: readonly number[],
+  clipToRef = false,
 ): Bounds2D {
+  if (clipToRef) {
+    return { minX: 0, minY: 0, maxX: ref.width, maxY: ref.height };
+  }
   let minX = 0;
   let minY = 0;
   let maxX = ref.width;

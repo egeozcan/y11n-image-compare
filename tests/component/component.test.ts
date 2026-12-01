@@ -814,4 +814,85 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
     // Lifting surviving finger in Toggle mode must NOT trigger click-to-toggle
     expect(elPinch.activeIndex).toBe(0);
   });
+
+  it('steps Fade Sequence cleanly at pure stops, keeps Toggle selection consistent & emits events, persists sizes on declarative retry, and preserves consumer stylesheets (Round 5 P1/P2)', async () => {
+    // 1. P1-1: Fade Sequence 6 images at fade=40 prevImage() -> 20; at fade=100 nextImage() -> 0
+    const elSeq = createComponent();
+    elSeq.images = Array.from({ length: 6 }, (_, i) => ({
+      src: i % 2 === 0 ? DATA_IMG_A : DATA_IMG_B,
+      alt: `Img ${i + 1}`,
+      label: `Img ${i + 1}`,
+    }));
+    elSeq.mode = 'fade';
+    elSeq.shadowRoot!.querySelector<HTMLButtonElement>('[data-ref="fade-scope-btn"]')!.click();
+    elSeq.fade = 40;
+    elSeq.prevImage();
+    expect(elSeq.fade).toBe(20);
+    elSeq.fade = 100;
+    elSeq.nextImage();
+    expect(elSeq.fade).toBe(0);
+    elSeq.remove();
+
+    // 2. P1-4: Toggle All warp retarget keeps activeIndex !== compareIndex; enabling Pair Only emits y11n-selection-change
+    const elToggle = createComponent();
+    elToggle.images = [
+      { src: DATA_IMG_A, alt: '1', label: '1' },
+      { src: DATA_IMG_B, alt: '2', label: '2' },
+      { src: DATA_IMG_A, alt: '3', label: '3' },
+    ];
+    elToggle.mode = 'toggle';
+    elToggle.fit = 'warp';
+    const warpTargetSel = elToggle.shadowRoot!.querySelector<HTMLSelectElement>('[data-ref="warp-target-select"]')!;
+    warpTargetSel.value = '1';
+    warpTargetSel.dispatchEvent(new Event('change'));
+    expect(elToggle.activeIndex).toBe(1);
+    expect(elToggle.compareIndex).not.toBe(1);
+
+    elToggle.activeIndex = 2;
+    let selectionEvents = 0;
+    elToggle.addEventListener('y11n-selection-change', () => {
+      selectionEvents++;
+    });
+    elToggle.shadowRoot!.querySelector<HTMLButtonElement>('[data-ref="toggle-scope-btn"]')!.click();
+    expect(selectionEvents).toBe(1);
+    elToggle.remove();
+
+    // 3. P1-5: Declarative Retry with setSource({ src, srcset, sizes }) persists sizes across alt edits
+    const elRetry = createComponent();
+    const imgA = document.createElement('img');
+    imgA.src = 'https://broken.invalid/a.png';
+    imgA.setAttribute('sizes', '100vw');
+    imgA.alt = 'Retry A';
+    const imgB = document.createElement('img');
+    imgB.src = DATA_IMG_B;
+    imgB.alt = 'Good B';
+    elRetry.append(imgA, imgB);
+    await new Promise((r) => setTimeout(r, 0));
+    elRetry.shadowRoot!.querySelector<HTMLImageElement>('.sbs-pane[data-pane-index="0"] img')!.dispatchEvent(new Event('error'));
+    elRetry.addEventListener('y11n-retry', (e) => {
+      (e as CustomEvent).detail.setSource({
+        src: DATA_IMG_A,
+        srcset: `${DATA_IMG_A} 1x`,
+        sizes: '50px',
+      });
+    });
+    elRetry.shadowRoot!.querySelector<HTMLButtonElement>('.sbs-pane[data-pane-index="0"] .error-card button')!.click();
+    expect(elRetry.images[0]!.sizes).toBe('50px');
+    imgA.setAttribute('alt', 'Retry A Edited');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(elRetry.images[0]!.src).toBe(DATA_IMG_A);
+    expect(elRetry.images[0]!.sizes).toBe('50px');
+    elRetry.remove();
+
+    // 4. P2-1: Consumer-adopted stylesheets survive disconnect & reconnect
+    const elCss = createComponent();
+    if (typeof CSSStyleSheet !== 'undefined' && 'adoptedStyleSheets' in elCss.shadowRoot!) {
+      const customSheet = new CSSStyleSheet();
+      customSheet.replaceSync(':host { --custom-marker: 1; }');
+      elCss.shadowRoot!.adoptedStyleSheets = [...elCss.shadowRoot!.adoptedStyleSheets, customSheet];
+      elCss.remove();
+      document.body.append(elCss);
+      expect(elCss.shadowRoot!.adoptedStyleSheets).toContain(customSheet);
+    }
+  });
 });

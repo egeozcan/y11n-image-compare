@@ -1066,4 +1066,196 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     expect(sixAlts).toHaveLength(6);
     expect(sixAlts.every((a) => /target marker/i.test(a) && /progress bar/i.test(a))).toBe(true);
   });
+
+  test('computes full-res 1024x1024 striped Difference = 100%, keeps CORS notice locked across Gain changes, reflows Help dialog at 320px/200%, aligns Side-by-Side Fit scales, pauses animated GIFs, and supports nonce style CSP', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+
+    // 1. P0-2: 1024x1024 shifted 1px alternating black/white stripes must report 100% changed (never 0%)
+    await page.evaluate(() => {
+      const makeStripes = (shift: number) => {
+        const c = document.createElement('canvas');
+        c.width = 1024;
+        c.height = 1024;
+        const ctx = c.getContext('2d')!;
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, 1024, 1024);
+        ctx.fillStyle = '#ffffff';
+        for (let x = shift; x < 1024; x += 2) {
+          ctx.fillRect(x, 0, 1, 1024);
+        }
+        return c.toDataURL('image/png');
+      };
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        zoom: number;
+      };
+      el.images = [
+        { src: makeStripes(0), alt: 'Stripes Even', label: 'Even' },
+        { src: makeStripes(1), alt: 'Stripes Odd', label: 'Odd' },
+      ];
+      el.mode = 'difference';
+      el.zoom = 1;
+    });
+    await expect(compare.locator('[data-ref="diff-metrics"]')).toContainText('100% changed');
+
+    // 2. P0-3: Cross-origin image without CORS keeps notice locked visible when Gain changes (never flashes map)
+    await page.route('https://cross-origin-test.invalid/**', async (route) => {
+      // 1x1 valid PNG served without Access-Control-Allow-Origin
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      await route.fulfill({ status: 200, contentType: 'image/png', body: png });
+    });
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        diffDescription: string;
+      };
+      el.diffDescription = '';
+      el.images = [
+        { src: 'https://cross-origin-test.invalid/img.png', alt: 'Cross A', label: 'Cross A' },
+        { src: 'https://cross-origin-test.invalid/img.png?b=1', alt: 'Cross B', label: 'Cross B' },
+      ];
+      el.mode = 'difference';
+    });
+    await expect(compare.locator('.overlay-canvas .error-card:not([hidden])')).toBeVisible();
+    const mapStayedHiddenOnGain = await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & { diffGain: number };
+      const sr = el.shadowRoot!;
+      const camera = sr.querySelector<HTMLElement>('.overlay-canvas .camera-world')!;
+      el.diffGain = 10;
+      const hiddenImmediately = camera.hidden || camera.style.visibility === 'hidden';
+      const noticeVisibleImmediately = !sr.querySelector<HTMLElement>('.overlay-canvas .error-card')!.hidden;
+      return { hiddenImmediately, noticeVisibleImmediately };
+    });
+    expect(mapStayedHiddenOnGain.hiddenImmediately).toBe(true);
+    expect(mapStayedHiddenOnGain.noticeVisibleImmediately).toBe(true);
+
+    // 3. P1-2: Side-by-Side Fit uses identical scale across panes even when one pane has a long wrapping label
+    await page.evaluate(() => {
+      const sq =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#2563eb"/></svg>');
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        zoom: number;
+      };
+      el.images = [
+        { src: sq, alt: 'Short', label: 'Short' },
+        { src: sq, alt: 'Long', label: 'Very long wrapping label that forces multiple header lines across narrow columns to change pane viewport height' },
+      ];
+      el.mode = 'side-by-side';
+      el.zoom = 0;
+    });
+    const sbsScales = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const cams = [...sr.querySelectorAll<HTMLElement>('.sbs-pane:not([hidden]) .camera-world')];
+      return cams.map((c) => c.style.transform.match(/scale\(([^)]+)\)/)?.[1] ?? '');
+    });
+    expect(sbsScales).toHaveLength(2);
+    expect(sbsScales[0]).toBeTruthy();
+    expect(sbsScales[0]).toBe(sbsScales[1]);
+
+    // 4. P0-9: Animated 2-frame GIF defaults to paused <canvas class="still-canvas"> with Play/Pause Animation control
+    await page.evaluate(() => {
+      const gifBytes = new Uint8Array([
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0,
+        0xff, 0, 0, 0, 0, 0xff,
+        0x21, 0xff, 0x0b, 0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30, 0x03, 0x01, 0, 0, 0,
+        0x21, 0xf9, 0x04, 0x04, 0x14, 0, 0, 0,
+        0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0,
+        0x21, 0xf9, 0x04, 0x04, 0x14, 0, 0, 0,
+        0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 0x01, 0,
+        0x3b,
+      ]);
+      let bin = '';
+      for (const b of gifBytes) bin += String.fromCharCode(b);
+      const url = `data:image/gif;base64,${btoa(bin)}`;
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+      };
+      el.images = [
+        { src: url, alt: 'Loop 1', label: 'Loop 1' },
+        { src: url, alt: 'Loop 2', label: 'Loop 2' },
+      ];
+    });
+    const animBtn = compare.locator('[data-ref="animation-toggle-btn"]');
+    await expect(animBtn).toBeVisible();
+    await expect(animBtn).toHaveText('Play Animation');
+    await expect(compare.locator('.sbs-pane[data-pane-index="0"] canvas.still-canvas')).toBeVisible();
+    await animBtn.click();
+    await expect(animBtn).toHaveText('Pause Animation');
+    await expect(compare.locator('.sbs-pane[data-pane-index="0"] canvas.still-canvas')).toBeHidden();
+
+    // 5. P0-6: Help dialog at 320px + 200% font size has ZERO horizontal overflow & Close stays inside
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '32px';
+    });
+    await compare.locator('[data-action="open-help"]').click();
+    const dialogCheck = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const dlg = sr.querySelector<HTMLDialogElement>('[data-ref="shortcuts-dialog"]')!;
+      const closeBtn = dlg.querySelector<HTMLButtonElement>('[data-action="close-help"]')!;
+      const dlgRect = dlg.getBoundingClientRect();
+      const closeRect = closeBtn.getBoundingClientRect();
+      return {
+        open: dlg.open,
+        noOverflow: dlg.scrollWidth <= dlg.clientWidth + 2,
+        closeInside: closeRect.right <= dlgRect.right + 2 && closeRect.left >= dlgRect.left - 2,
+      };
+    });
+    expect(dialogCheck.open).toBe(true);
+    expect(dialogCheck.noOverflow).toBe(true);
+    expect(dialogCheck.closeInside).toBe(true);
+    await compare.locator('[data-action="close-help"]').click();
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+    });
+
+    // 6. P1-6: Strict style-src nonce CSP works when constructable stylesheets are disabled
+    await page.addInitScript(() => {
+      Object.defineProperty(ShadowRoot.prototype, 'adoptedStyleSheets', {
+        configurable: true,
+        get() {
+          throw new Error('adoptedStyleSheets disabled');
+        },
+        set() {
+          throw new Error('adoptedStyleSheets disabled');
+        },
+      });
+    });
+    await page.route('**/*', async (route) => {
+      if (route.request().url().includes('cross-origin-test.invalid')) {
+        await route.abort();
+        return;
+      }
+      const response = await route.fetch();
+      const headers = { ...response.headers() };
+      if (route.request().resourceType() === 'document') {
+        headers['content-security-policy'] = "style-src 'self' 'nonce-y11n-csp-test'";
+        const body = (await response.text()).replace(
+          'id="demo-compare"',
+          'id="demo-compare" nonce="y11n-csp-test"',
+        );
+        await route.fulfill({ response, headers, body });
+        return;
+      }
+      await route.fulfill({ response, headers });
+    });
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await page.goto('/');
+    const styledUnderNonceCsp = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const toolbar = sr.querySelector<HTMLElement>('.toolbar')!;
+      return getComputedStyle(toolbar).display === 'flex';
+    });
+    expect(styledUnderNonceCsp).toBe(true);
+  });
 });

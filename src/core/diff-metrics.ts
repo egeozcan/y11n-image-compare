@@ -1,7 +1,8 @@
 import type { DiffRegionSummary, Dimensions, ImagePlacement } from '../types';
 import { invertHomography3x3, parseCssMatrix3d } from './homography';
 
-const MAX_DIFF_EDGE = 512;
+const TILE_SIZE = 512;
+const MAX_EXACT_PIXELS = 4_194_304; // 2048x2048 exact full-res pixel comparison before any downsampling
 const MAX_WARP_DIFF_EDGE = 256;
 
 const REGION_NAMES = [
@@ -189,10 +190,41 @@ function renderMattedLayer(
   return ctx.getImageData(0, 0, width, height).data;
 }
 
+function renderMattedTile(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  tileX: number,
+  tileY: number,
+  tileW: number,
+  tileH: number,
+  scale: number,
+  placement?: ImagePlacement,
+): Uint8ClampedArray {
+  if (canvas.width !== tileW) canvas.width = tileW;
+  if (canvas.height !== tileH) canvas.height = tileH;
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, tileW, tileH);
+
+  ctx.save();
+  ctx.translate(-tileX, -tileY);
+  if (placement) {
+    ctx.translate(placement.x * scale, placement.y * scale);
+    ctx.scale(placement.scaleX * scale, placement.scaleY * scale);
+    ctx.drawImage(img, 0, 0, placement.width, placement.height);
+  } else {
+    ctx.drawImage(img, 0, 0, Math.round(img.naturalWidth * scale), Math.round(img.naturalHeight * scale));
+  }
+  ctx.restore();
+
+  return ctx.getImageData(0, 0, tileW, tileH).data;
+}
+
 /**
  * Computes an offscreen pixel-difference summary AND a 3x3 spatial region breakdown
  * (WCAG 1.1.1 text alternative for the visual difference map) between two loaded
- * HTMLImageElements — including 4-corner projective warps and single-pixel diffs.
+ * HTMLImageElements — including full-resolution tiled comparison up to 2048×2048,
+ * 4-corner projective warps, and single-pixel diffs.
  */
 export function computePixelDiffMetrics(
   imgA: HTMLImageElement | null,
@@ -213,6 +245,17 @@ export function computePixelDiffMetrics(
     regions: [],
   };
 
+  const blocked = (reason: string): DiffMetricsResult => ({
+    percentChanged: null,
+    percentLabel: null,
+    changedPixelCount: 0,
+    totalPixelCount: 0,
+    corsBlocked: true,
+    unavailableReason: reason,
+    spatialSummary: null,
+    regions: [],
+  });
+
   if (!imgA || !imgB) return empty;
   if (
     !imgA.complete ||
@@ -225,21 +268,26 @@ export function computePixelDiffMetrics(
     return empty;
   }
 
-  if (typeof document === 'undefined') return empty;
+  if (typeof document === 'undefined') {
+    return blocked('Canvas 2D readback unavailable (diff-description required)');
+  }
 
   try {
     const hasWarp = Boolean(placementA?.matrix3d || placementB?.matrix3d);
-    const maxEdge = hasWarp ? MAX_WARP_DIFF_EDGE : MAX_DIFF_EDGE;
     const baseW = ref ? Math.max(1, ref.width) : Math.max(imgA.naturalWidth, imgB.naturalWidth);
     const baseH = ref ? Math.max(1, ref.height) : Math.max(imgA.naturalHeight, imgB.naturalHeight);
-    const scale = Math.min(1, maxEdge / Math.max(baseW, baseH));
+
+    let scale: number;
+    if (hasWarp) {
+      scale = Math.min(1, MAX_WARP_DIFF_EDGE / Math.max(baseW, baseH));
+    } else {
+      const basePixels = baseW * baseH;
+      scale = basePixels > MAX_EXACT_PIXELS ? Math.sqrt(MAX_EXACT_PIXELS / basePixels) : 1;
+    }
+
     const width = Math.max(1, Math.round(baseW * scale));
     const height = Math.max(1, Math.round(baseH * scale));
     const wasDownsampled = width < Math.round(baseW) || height < Math.round(baseH);
-
-    const dataA = renderMattedLayer(imgA, width, height, scale, placementA);
-    const dataB = renderMattedLayer(imgB, width, height, scale, placementB);
-    if (!dataA || !dataB) return empty;
 
     let changed = 0;
     let maxChannelDelta = 0;
@@ -247,28 +295,84 @@ export function computePixelDiffMetrics(
     const regionChanged = new Uint32Array(9);
     const regionTotal = new Uint32Array(9);
 
-    for (let y = 0; y < height; y++) {
-      const row = Math.min(2, Math.floor((y * 3) / height));
-      for (let x = 0; x < width; x++) {
-        const col = Math.min(2, Math.floor((x * 3) / width));
-        const cell = row * 3 + col;
-        regionTotal[cell] = regionTotal[cell]! + 1;
+    if (hasWarp) {
+      const dataA = renderMattedLayer(imgA, width, height, scale, placementA);
+      const dataB = renderMattedLayer(imgB, width, height, scale, placementB);
+      if (!dataA || !dataB) {
+        return blocked('Canvas 2D readback unavailable (diff-description required)');
+      }
+      for (let y = 0; y < height; y++) {
+        const row = Math.min(2, Math.floor((y * 3) / height));
+        for (let x = 0; x < width; x++) {
+          const col = Math.min(2, Math.floor((x * 3) / width));
+          const cell = row * 3 + col;
+          regionTotal[cell] = regionTotal[cell]! + 1;
 
-        const i = (y * width + x) * 4;
-        const dr = Math.abs(dataA[i]! - dataB[i]!);
-        const dg = Math.abs(dataA[i + 1]! - dataB[i + 1]!);
-        const db = Math.abs(dataA[i + 2]! - dataB[i + 2]!);
-        const pixelMax = Math.max(dr, dg, db);
-
-        if (pixelMax > maxChannelDelta) {
-          maxChannelDelta = pixelMax;
-        }
-
-        if (pixelMax > 0) {
-          changed++;
-          regionChanged[cell] = regionChanged[cell]! + 1;
+          const i = (y * width + x) * 4;
+          const dr = Math.abs(dataA[i]! - dataB[i]!);
+          const dg = Math.abs(dataA[i + 1]! - dataB[i + 1]!);
+          const db = Math.abs(dataA[i + 2]! - dataB[i + 2]!);
+          const pixelMax = Math.max(dr, dg, db);
+          if (pixelMax > maxChannelDelta) maxChannelDelta = pixelMax;
+          if (pixelMax > 0) {
+            changed++;
+            regionChanged[cell] = regionChanged[cell]! + 1;
+          }
         }
       }
+    } else {
+      // Compare full-resolution pixels in 512×512 tiles BEFORE any aggregation so 1px shifted stripes never average out
+      const canvasA = document.createElement('canvas');
+      const canvasB = document.createElement('canvas');
+      const ctxA = canvasA.getContext('2d', { willReadFrequently: true });
+      const ctxB = canvasB.getContext('2d', { willReadFrequently: true });
+      if (!ctxA || !ctxB) {
+        return blocked('Canvas 2D readback unavailable (diff-description required)');
+      }
+      for (let ty = 0; ty < height; ty += TILE_SIZE) {
+        const tileH = Math.min(TILE_SIZE, height - ty);
+        for (let tx = 0; tx < width; tx += TILE_SIZE) {
+          const tileW = Math.min(TILE_SIZE, width - tx);
+          const dataA = renderMattedTile(canvasA, ctxA, imgA, tx, ty, tileW, tileH, scale, placementA);
+          const dataB = renderMattedTile(canvasB, ctxB, imgB, tx, ty, tileW, tileH, scale, placementB);
+
+          for (let ly = 0; ly < tileH; ly++) {
+            const gy = ty + ly;
+            const row = Math.min(2, Math.floor((gy * 3) / height));
+            for (let lx = 0; lx < tileW; lx++) {
+              const gx = tx + lx;
+              const col = Math.min(2, Math.floor((gx * 3) / width));
+              const cell = row * 3 + col;
+              regionTotal[cell] = regionTotal[cell]! + 1;
+
+              const i = (ly * tileW + lx) * 4;
+              const dr = Math.abs(dataA[i]! - dataB[i]!);
+              const dg = Math.abs(dataA[i + 1]! - dataB[i + 1]!);
+              const db = Math.abs(dataA[i + 2]! - dataB[i + 2]!);
+              const pixelMax = Math.max(dr, dg, db);
+              if (pixelMax > maxChannelDelta) maxChannelDelta = pixelMax;
+              if (pixelMax > 0) {
+                changed++;
+                regionChanged[cell] = regionChanged[cell]! + 1;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // If a downsampled preview reports 0 changed pixels, treat as inconclusive rather than falsely claiming 0% changed
+    if (changed === 0 && wasDownsampled) {
+      return {
+        percentChanged: null,
+        percentLabel: 'Sampled ~0% (inconclusive)',
+        changedPixelCount: 0,
+        totalPixelCount: totalPixels,
+        corsBlocked: false,
+        unavailableReason: null,
+        spatialSummary: `Sampled preview (${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)}) found no differences; full-resolution fine differences may remain.`,
+        regions: [],
+      };
     }
 
     const overall = formatOverallPercent(changed, totalPixels);
@@ -305,9 +409,7 @@ export function computePixelDiffMetrics(
 
     let spatialSummary: string;
     if (changed === 0) {
-      spatialSummary = wasDownsampled
-        ? `0% changed in the ${width}×${height} sampled preview of ${Math.round(baseW)}×${Math.round(baseH)} (fine sub-pixel differences may remain at full resolution).`
-        : '0% changed; no RGB channel differences detected across the compared frame.';
+      spatialSummary = '0% changed; no RGB channel differences detected across the compared frame.';
     } else if (hottest.length > 0) {
       spatialSummary = `${overall.label} changed${countNote}${sampleQualifier}; most differences in ${hottest
         .map((r) => `${r.region} (${r.label})`)
@@ -318,7 +420,7 @@ export function computePixelDiffMetrics(
 
     return {
       percentChanged: overall.value,
-      percentLabel: overall.label,
+      percentLabel: wasDownsampled ? `~${overall.label} (sampled)` : overall.label,
       changedPixelCount: changed,
       totalPixelCount: totalPixels,
       corsBlocked: false,
@@ -327,15 +429,6 @@ export function computePixelDiffMetrics(
       regions,
     };
   } catch {
-    return {
-      percentChanged: null,
-      percentLabel: null,
-      changedPixelCount: 0,
-      totalPixelCount: 0,
-      corsBlocked: true,
-      unavailableReason: 'Cross-origin (CORS or diff-description required)',
-      spatialSummary: null,
-      regions: [],
-    };
+    return blocked('Cross-origin (CORS or diff-description required)');
   }
 }

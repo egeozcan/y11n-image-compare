@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isAnimatedGifBytes,
+  isAnimatedSvgText,
+} from '../../src/core/animation-detect';
+import {
   clampPan,
   computeContentBounds,
   computeFadePairOpacities,
@@ -250,5 +254,37 @@ describe('math & geometry', () => {
       lowerOpacity: 1,
       upperOpacity: 0,
     });
+
+    // Clipped Difference bounds stay strictly within ref frame even with +4000 offset
+    const clipped = computeContentBounds(
+      [makeImg(0, 400, 300), makeImg(1, 400, 300)],
+      { width: 400, height: 300 },
+      'contain',
+      'center',
+      { 1: { x: 4000, y: 0 } },
+      {},
+      [0, 1],
+      true,
+    );
+    expect(clipped).toEqual({ minX: 0, minY: 0, maxX: 400, maxY: 300 });
+
+    // Animated GIF / SVG detection
+    const twoFrameGif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0,
+      0xff, 0, 0, 0, 0, 0xff,
+      0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0,
+      0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 0x01, 0,
+      0x3b,
+    ]);
+    const singleFrameGif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0,
+      0xff, 0, 0, 0, 0, 0xff,
+      0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0,
+      0x3b,
+    ]);
+    expect(isAnimatedGifBytes(twoFrameGif)).toBe(true);
+    expect(isAnimatedGifBytes(singleFrameGif)).toBe(false);
+    expect(isAnimatedSvgText('<svg><rect><animate attributeName="x" dur="2s"/></rect></svg>')).toBe(true);
+    expect(isAnimatedSvgText('<svg><rect width="10" height="10"/></svg>')).toBe(false);
   });
 });

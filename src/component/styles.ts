@@ -827,7 +827,8 @@ input[type="range"]:focus-visible {
   pointer-events: none;
 }
 
-.stage-layer img {
+.stage-layer img,
+.stage-layer canvas.still-canvas {
   display: block;
   width: 100%;
   height: 100%;
@@ -839,7 +840,8 @@ input[type="range"]:focus-visible {
   -webkit-user-drag: none;
 }
 
-.stage-viewport.is-crisp img {
+.stage-viewport.is-crisp img,
+.stage-viewport.is-crisp canvas.still-canvas {
   image-rendering: pixelated;
 }
 
@@ -847,11 +849,13 @@ input[type="range"]:focus-visible {
   mix-blend-mode: difference;
 }
 
-.stage-layer.is-tint-base img {
+.stage-layer.is-tint-base img,
+.stage-layer.is-tint-base canvas.still-canvas {
   filter: sepia(1) saturate(3) hue-rotate(-50deg);
 }
 
-.stage-layer.is-tint-compare img {
+.stage-layer.is-tint-compare img,
+.stage-layer.is-tint-compare canvas.still-canvas {
   filter: sepia(1) saturate(3) hue-rotate(150deg);
 }
 
@@ -1335,9 +1339,13 @@ input[type="range"]:focus-visible {
 /* ---------- Native Shortcuts Dialog ---------- */
 
 dialog.shortcuts-dialog {
-  max-width: min(92vw, 32rem);
-  width: 100%;
-  padding: 1.25rem;
+  box-sizing: border-box;
+  max-width: min(calc(100vw - 1rem), 32rem);
+  max-height: 90dvh;
+  width: calc(100vw - 1rem);
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 1rem;
   border: 1px solid var(--_border);
   border-radius: var(--_radius);
   background: var(--_surface);
@@ -1351,15 +1359,21 @@ dialog.shortcuts-dialog::backdrop {
 
 .dialog-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.5rem 0.75rem;
   margin-bottom: 0.75rem;
+  min-inline-size: 0;
 }
 
 .dialog-header h2 {
   margin: 0;
   font-size: 1.05rem;
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .shortcuts-table {
@@ -1367,6 +1381,7 @@ dialog.shortcuts-dialog::backdrop {
   border-collapse: collapse;
   margin: 0.75rem 0;
   font-size: 0.8125rem;
+  table-layout: fixed;
 }
 
 .shortcuts-table th,
@@ -1374,16 +1389,60 @@ dialog.shortcuts-dialog::backdrop {
   text-align: left;
   padding: 0.375rem 0.5rem;
   border-bottom: 1px solid var(--_border-subtle);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .shortcuts-table kbd {
   display: inline-block;
+  max-inline-size: 100%;
   padding: 0.1rem 0.375rem;
   border: 1px solid var(--_border);
   border-radius: 0.25rem;
   background: var(--_surface-elevated);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.75rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 560px) {
+  dialog.shortcuts-dialog {
+    padding: 0.75rem;
+  }
+
+  .shortcuts-table,
+  .shortcuts-table thead,
+  .shortcuts-table tbody,
+  .shortcuts-table tr,
+  .shortcuts-table th,
+  .shortcuts-table td {
+    display: block;
+    width: 100%;
+    min-inline-size: 0;
+  }
+
+  .shortcuts-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .shortcuts-table tr {
+    padding: 0.375rem 0;
+    border-bottom: 1px solid var(--_border-subtle);
+  }
+
+  .shortcuts-table td {
+    padding: 0.125rem 0;
+    border-bottom: 0;
+  }
+
+  .shortcuts-table td:first-child {
+    font-weight: 600;
+  }
 }
 
 /* ---------- Container Queries (Responsive Modular Layout) ---------- */
@@ -1618,13 +1677,15 @@ dialog.shortcuts-dialog::backdrop {
 `;
 
 const sheetCache = new WeakMap<Document, CSSStyleSheet>();
+const ownedSheets = new WeakSet<CSSStyleSheet>();
 
 /**
  * Attaches the shared constructed CSSStyleSheet (scoped to the shadow root's current
- * ownerDocument so cross-document / iframe adoption preserves styles), with an automatic
- * `<style>` fallback for runtimes without adoptedStyleSheets.
+ * ownerDocument so cross-document / iframe adoption preserves styles) without clobbering
+ * consumer-adopted stylesheets. When constructable stylesheets are unavailable, supports
+ * CSP-compliant `style-href` external stylesheets or a `nonce`-attributed `<style>` fallback.
  */
-export function attachComponentStyles(shadowRoot: ShadowRoot): void {
+export function attachComponentStyles(shadowRoot: ShadowRoot, host?: Element): void {
   const doc = shadowRoot.ownerDocument;
   const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : undefined);
   const SheetCtor = win?.CSSStyleSheet ?? (typeof CSSStyleSheet !== 'undefined' ? CSSStyleSheet : undefined);
@@ -1640,20 +1701,65 @@ export function attachComponentStyles(shadowRoot: ShadowRoot): void {
         sheet = new SheetCtor();
         sheet.replaceSync(COMPONENT_CSS);
         sheetCache.set(doc, sheet);
+        ownedSheets.add(sheet);
       }
-      if (shadowRoot.adoptedStyleSheets.length !== 1 || shadowRoot.adoptedStyleSheets[0] !== sheet) {
-        shadowRoot.adoptedStyleSheets = [sheet];
+      const existing = [...shadowRoot.adoptedStyleSheets];
+      if (existing.includes(sheet)) {
+        return;
+      }
+      const oldIdx = existing.findIndex((s) => ownedSheets.has(s));
+      if (oldIdx >= 0) {
+        existing[oldIdx] = sheet;
+        shadowRoot.adoptedStyleSheets = existing;
+      } else {
+        shadowRoot.adoptedStyleSheets = [sheet, ...existing];
       }
       return;
     } catch {
-      // Fall through to inline <style>
+      // Fall through to CSP-aware fallback
     }
   }
 
-  if (!shadowRoot.querySelector('style[data-y11n-styles]')) {
-    const style = doc.createElement('style');
-    style.setAttribute('data-y11n-styles', '');
-    style.textContent = COMPONENT_CSS;
-    shadowRoot.prepend(style);
+  const targetHost = host ?? shadowRoot.host;
+  const styleHref = targetHost?.getAttribute('style-href')?.trim() ?? '';
+  if (styleHref) {
+    shadowRoot.querySelector('style[data-y11n-styles]')?.remove();
+    let link = shadowRoot.querySelector<HTMLLinkElement>('link[data-y11n-styles]');
+    if (!link) {
+      link = doc.createElement('link');
+      link.rel = 'stylesheet';
+      link.setAttribute('data-y11n-styles', '');
+      shadowRoot.prepend(link);
+    }
+    if (link.getAttribute('href') !== styleHref) {
+      link.setAttribute('href', styleHref);
+    }
+    return;
   }
+
+  const nonce =
+    (targetHost as (Element & { nonce?: string }) | null)?.nonce ||
+    targetHost?.getAttribute('nonce') ||
+    targetHost?.getAttribute('style-nonce') ||
+    '';
+
+  const existingStyle = shadowRoot.querySelector<HTMLStyleElement>('style[data-y11n-styles]');
+  if (existingStyle) {
+    const existingNonce = existingStyle.dataset['y11nNonce'] ?? '';
+    if (existingNonce === nonce) {
+      return;
+    }
+    // Replace any previously CSP-blocked <style> with a fresh element carrying the nonce BEFORE insertion
+    existingStyle.remove();
+  }
+
+  const style = doc.createElement('style');
+  style.setAttribute('data-y11n-styles', '');
+  if (nonce) {
+    style.dataset['y11nNonce'] = nonce;
+    style.nonce = nonce;
+    style.setAttribute('nonce', nonce);
+  }
+  style.textContent = COMPONENT_CSS;
+  shadowRoot.prepend(style);
 }

@@ -137,6 +137,7 @@ export function createInitialState(): CompareState {
     diffPercentLabel: null,
     diffUnavailableReason: null,
     diffCorsBlocked: false,
+    diffReadbackState: 'pending',
     diffSpatialSummary: null,
     diffRegions: [],
 
@@ -146,6 +147,8 @@ export function createInitialState(): CompareState {
     wheelToZoom: false,
     shortcutsEnabled: true,
     inspectorOpen: false,
+    animationsPlaying: false,
+    hasAnimatedImages: false,
 
     offsetTargetIndex: 1,
     offsets: {},
@@ -231,6 +234,8 @@ export function resolveImages(
       loadRevision: existing ? existing.loadRevision : 0,
       sourceIdentityKey,
       requestKey: buildImageRequestKey({ ...item, src: normalizedSrc }, retryToken),
+      animated: existing ? existing.animated : undefined,
+      stillFrameUrl: existing ? existing.stillFrameUrl : undefined,
     };
   });
 

@@ -46,6 +46,7 @@ export interface ToolbarCallbacks {
   onZoomStep: (dir: 1 | -1) => void;
   onZoomToggleFitActual: () => void;
   onResetView: () => void;
+  onToggleAnimation: () => void;
   onToggleLabels: () => void;
   onToggleInspector: () => void;
   onOpenHelp: () => void;
@@ -101,6 +102,7 @@ export class ToolbarController {
   private readonly zoomOutBtn: HTMLButtonElement;
   private readonly zoomInBtn: HTMLButtonElement;
   private readonly resetViewBtn: HTMLButtonElement;
+  private readonly animationToggleBtn: HTMLButtonElement;
   private readonly zoomReadoutBtn: HTMLButtonElement;
   private readonly labelsBtn: HTMLButtonElement;
   private readonly inspectorBtn: HTMLButtonElement;
@@ -203,6 +205,7 @@ export class ToolbarController {
     this.zoomOutBtn = shadow.querySelector('[data-action="zoom-out"]')!;
     this.zoomInBtn = shadow.querySelector('[data-action="zoom-in"]')!;
     this.resetViewBtn = shadow.querySelector('[data-action="reset-view"]')!;
+    this.animationToggleBtn = shadow.querySelector('[data-ref="animation-toggle-btn"]')!;
     this.zoomReadoutBtn = shadow.querySelector('[data-action="zoom-toggle"]')!;
     this.labelsBtn = shadow.querySelector('[data-action="toggle-labels"]')!;
     this.inspectorBtn = shadow.querySelector('[data-action="toggle-inspector"]')!;
@@ -761,6 +764,9 @@ export class ToolbarController {
       case 'zoom-fit-unlock':
         this.cb.onResetView();
         break;
+      case 'toggle-animation':
+        this.cb.onToggleAnimation();
+        break;
       case 'toggle-labels':
         this.cb.onToggleLabels();
         break;
@@ -926,6 +932,14 @@ export class ToolbarController {
         ? `Zoom is Fit (${zoomPct}%). Activate for 100% actual size`
         : `Zoom is ${zoomPct}%. Activate to Fit`,
     );
+
+    const hideAnimBtn = !state.hasAnimatedImages;
+    if (hideAnimBtn) this.preserveFocusBeforeHide(this.animationToggleBtn);
+    this.animationToggleBtn.hidden = hideAnimBtn;
+    this.animationToggleBtn.textContent = state.animationsPlaying ? 'Pause Animation' : 'Play Animation';
+    this.animationToggleBtn.title = state.animationsPlaying
+      ? 'Pause animated images'
+      : 'Play animated images';
 
     this.labelsBtn.setAttribute('aria-pressed', String(state.showLabels));
     this.inspectorBtn.setAttribute('aria-expanded', String(enabled && state.inspectorOpen));
@@ -1159,7 +1173,9 @@ export class ToolbarController {
   private syncDiffSummary(state: CompareState): void {
     if (state.diffPercentLabel) {
       this.diffMetricsBadge.hidden = false;
-      this.diffMetricsBadge.textContent = `${state.diffPercentLabel} changed`;
+      this.diffMetricsBadge.textContent = state.diffPercentLabel.includes('inconclusive')
+        ? state.diffPercentLabel
+        : `${state.diffPercentLabel} changed`;
     } else if (state.diffPercent !== null) {
       this.diffMetricsBadge.hidden = false;
       this.diffMetricsBadge.textContent = `${state.diffPercent}% changed`;

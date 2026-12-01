@@ -78,6 +78,8 @@ export interface ResolvedImage {
   loadRevision: number;
   sourceIdentityKey: string;
   requestKey: string;
+  animated?: boolean;
+  stillFrameUrl?: string | null;
 }
 
 export interface Dimensions {
@@ -170,6 +172,7 @@ export interface CompareState {
   diffPercentLabel: string | null;
   diffUnavailableReason: string | null;
   diffCorsBlocked: boolean;
+  diffReadbackState: 'pending' | 'readable' | 'blocked';
   diffSpatialSummary: string | null;
   diffRegions: DiffRegionSummary[];
 
@@ -180,6 +183,8 @@ export interface CompareState {
   wheelToZoom: boolean;
   shortcutsEnabled: boolean;
   inspectorOpen: boolean;
+  animationsPlaying: boolean;
+  hasAnimatedImages: boolean;
 
   // Per-image alignment & warp
   offsetTargetIndex: number;

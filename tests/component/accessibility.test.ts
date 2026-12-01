@@ -736,4 +736,113 @@ describe('<y11n-image-compare> accessibility invariants', () => {
     const fadeLayers = fadeShadow.querySelectorAll<HTMLElement>('.overlay-canvas .stage-layer');
     expect(fadeLayers[2]!.style.opacity).toBe('1');
   });
+
+  it('guards Difference Gain flashing, preserves warp drag on metadata edit, transfers focus on lone-image upgrade & Crosshair Cursor activation, guards stale load error status, and pauses animated GIFs by default (Round 5 P0s)', () => {
+    // 1. P0-1: Difference Gain rapid 1 <-> 10 jumps are rate-limited
+    const elDiff = setup(2);
+    elDiff.mode = 'difference';
+    const gainSlider = elDiff.shadowRoot!.querySelector<HTMLInputElement>('[data-ref="diff-slider"]')!;
+    let gainChanges = 0;
+    let lastGain = elDiff.diffGain;
+    for (let i = 0; i < 10; i++) {
+      gainSlider.value = i % 2 === 0 ? '10' : '1';
+      gainSlider.dispatchEvent(new Event('input', { bubbles: true }));
+      if (elDiff.diffGain !== lastGain) {
+        gainChanges++;
+        lastGain = elDiff.diffGain;
+      }
+    }
+    expect(gainChanges).toBeLessThanOrEqual(4);
+    elDiff.remove();
+
+    // 2. P0-4: Metadata-only edit during active warp drag keeps snapshot so out-of-stage release rolls back (WCAG 2.5.2)
+    const elWarp = setup(2);
+    elWarp.mode = 'fade';
+    elWarp.fit = 'warp';
+    const warpShadow = elWarp.shadowRoot!;
+    const warpVp = warpShadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    warpVp.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 640, bottom: 420, width: 640, height: 420, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+    const tl = warpShadow.querySelector<HTMLButtonElement>('.warp-handle[data-corner="tl"]')!;
+    tl.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 50, clientY: 50, bubbles: true }));
+    tl.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 90, clientY: 90, bubbles: true }));
+    // Metadata-only label edit while pointer is held
+    elWarp.images = elWarp.images.map((img, i) => (i === 1 ? { ...img, label: 'Renamed B' } : img));
+    // Release outside viewport -> MUST cancel & roll back uncommitted preview!
+    tl.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 900, clientY: 900, bubbles: true }));
+    expect(warpShadow.querySelector<HTMLElement>('[data-ref="warp-readout-tl"]')!.textContent).toBe('0, 0');
+    elWarp.remove();
+
+    // 3. P0-5: Focused lone-image Retry transfers focus to viewport when 2nd image is added
+    const elSolo = document.createElement('y11n-image-compare') as Y11nImageCompare;
+    document.body.append(elSolo);
+    elSolo.images = [{ src: 'https://broken.invalid/a.png', alt: 'Broken', label: 'Broken' }];
+    const soloShadow = elSolo.shadowRoot!;
+    soloShadow.querySelector<HTMLImageElement>('.single-preview')!.dispatchEvent(new Event('error'));
+    const retryBtn = soloShadow.querySelector<HTMLButtonElement>('[data-ref="empty-state"] button')!;
+    retryBtn.focus();
+    expect(soloShadow.activeElement).toBe(retryBtn);
+    elSolo.images = [
+      { src: IMG_1, alt: 'A', label: 'A' },
+      { src: IMG_2, alt: 'B', label: 'B' },
+    ];
+    expect(soloShadow.activeElement).toBe(soloShadow.querySelector('[data-ref="stage-viewport"]'));
+    elSolo.remove();
+
+    // 4. P0-7: Activating Crosshair Cursor button moves focus to viewport and updates stage instructions
+    const elCross = setup(2);
+    const crossShadow = elCross.shadowRoot!;
+    const crossBtn = crossShadow.querySelector<HTMLButtonElement>('[data-ref="keyboard-crosshair-btn"]')!;
+    crossBtn.focus();
+    crossBtn.click();
+    const crossVp = crossShadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    expect(crossShadow.activeElement).toBe(crossVp);
+    expect(crossShadow.querySelector('#y11n-stage-instructions')!.textContent).toContain('Crosshair cursor active');
+    elCross.remove();
+
+    // 5. P0-8: Clearing images inside IMAGE_LOAD_ERROR listener keeps "No images to compare" in live status
+    const elErr = document.createElement('y11n-image-compare') as Y11nImageCompare;
+    document.body.append(elErr);
+    elErr.addEventListener('y11n-warning', (e) => {
+      if ((e as CustomEvent).detail.code === 'IMAGE_LOAD_ERROR') {
+        elErr.images = [];
+      }
+    });
+    elErr.images = [
+      { src: 'https://broken.invalid/bad.png', alt: 'Broken', label: 'Broken' },
+      { src: IMG_2, alt: 'Good', label: 'Good' },
+    ];
+    elErr.shadowRoot!.querySelector<HTMLImageElement>('.sbs-pane[data-pane-index="0"] img')!.dispatchEvent(new Event('error'));
+    expect(elErr.shadowRoot!.querySelector('[data-ref="dataset-status-live"]')!.textContent).toContain('No images to compare');
+    elErr.remove();
+
+    // 6. P0-9: Animated 2-frame GIF defaults to paused with Play/Pause Animation control (WCAG 2.2.2)
+    const gifBytes = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0,
+      0xff, 0, 0, 0, 0, 0xff,
+      0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0,
+      0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 0x01, 0,
+      0x3b,
+    ]);
+    let bin = '';
+    for (const b of gifBytes) bin += String.fromCharCode(b);
+    const animGifUrl = `data:image/gif;base64,${btoa(bin)}`;
+
+    const elAnim = document.createElement('y11n-image-compare') as Y11nImageCompare;
+    document.body.append(elAnim);
+    elAnim.images = [
+      { src: animGifUrl, alt: 'Anim A', label: 'Anim A' },
+      { src: IMG_2, alt: 'Static B', label: 'Static B' },
+    ];
+    const animShadow = elAnim.shadowRoot!;
+    const animBtn = animShadow.querySelector<HTMLButtonElement>('[data-ref="animation-toggle-btn"]')!;
+    expect(animBtn.hidden).toBe(false);
+    expect(animBtn.textContent).toBe('Play Animation');
+    const animImg = animShadow.querySelector<HTMLImageElement>('.sbs-pane[data-pane-index="0"] img')!;
+    expect(animImg.style.visibility === 'hidden' || animImg.hidden).toBe(true);
+    animBtn.click();
+    expect(animBtn.textContent).toBe('Pause Animation');
+    expect(animImg.hidden).toBe(false);
+    expect(animImg.style.visibility).toBe('');
+  });
 });

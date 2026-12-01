@@ -161,6 +161,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', { type: 'button', class: 'btn btn-compact zoom-readout tabular', 'data-action': 'zoom-toggle', 'aria-label': 'Toggle Fit and 100% zoom', title: 'Toggle Fit / 100%' }, ['Fit']),
     h(doc, 'button', { type: 'button', class: 'btn btn-icon', 'data-action': 'zoom-in', 'aria-label': 'Zoom in', title: 'Zoom in (+)' }, ['+']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'reset-view', title: 'Reset zoom and pan (0)' }, ['Reset']),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-animation', 'data-ref': 'animation-toggle-btn', hidden: true, title: 'Play or pause animated images' }, ['Play Animation']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-labels', 'aria-pressed': 'true', title: 'Toggle image labels' }, ['Labels']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-inspector', 'aria-expanded': 'false', 'aria-controls': 'y11n-inspector' }, [
       icons.sliders,

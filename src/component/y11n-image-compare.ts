@@ -1,3 +1,8 @@
+import {
+  captureStillFrameDataUrl,
+  detectImageAnimationAsync,
+  detectImageAnimationSync,
+} from '../core/animation-detect';
 import { computePixelDiffMetrics } from '../core/diff-metrics';
 import {
   cloneQuad,
@@ -10,7 +15,6 @@ import {
   clampPan,
   computeContentBounds,
   computeFadeSequence,
-  computeFitScale,
   computeImagePlacement,
   computeReferenceDimensions,
   getVisibleImageIndices,
@@ -103,6 +107,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     'theme',
     'label',
     'diff-description',
+    'style-href',
+    'nonce',
+    'style-nonce',
   ] as const;
 
   readonly #shadow: ShadowRoot;
@@ -123,8 +130,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     {
       originalSrc: string;
       originalSrcset: string | undefined;
+      originalSizes: string | undefined;
       overrideSrc: string;
       overrideSrcset: string | undefined;
+      overrideSizes: string | undefined;
     }
   >();
   #mutationObserver: MutationObserver | null = null;
@@ -141,6 +150,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #slotSyncScheduled = false;
   #datasetVersion = 0;
   #lastDiffKey = '';
+  readonly #diffReadbackCache = new Map<string, 'readable' | 'blocked'>();
   #lastImagesChangeSig = '';
   #lastContributingErrorSig = '';
   #pendingDatasetAnnouncement = false;
@@ -162,7 +172,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#internals =
       typeof this.attachInternals === 'function' ? this.attachInternals() : null;
 
-    attachComponentStyles(this.#shadow);
+    attachComponentStyles(this.#shadow, this);
     this.#shadow.append(getComponentTemplate(this.ownerDocument).content.cloneNode(true));
 
     this.#state = createInitialState();
@@ -172,8 +182,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#datasetStatusLive = this.#shadow.querySelector('[data-ref="dataset-status-live"]')!;
 
     this.#renderer = new StageRenderer(this.#shadow, {
-      onImageLoad: (index, requestKey, width, height, currentSrc) =>
-        this.#handleImageLoad(index, requestKey, width, height, currentSrc),
+      onImageLoad: (index, requestKey, width, height, currentSrc, imgEl) =>
+        this.#handleImageLoad(index, requestKey, width, height, currentSrc, imgEl),
       onImageError: (index, requestKey) => this.#handleImageError(index, requestKey),
       onRetryImage: (index) => this.#retryImage(index),
       onSetBaseImage: (index) => this.#setBaseFromUser(index),
@@ -188,6 +198,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onZoomStep: (dir) => this.#zoomStepFromUser(dir),
       onZoomToggleFitActual: () => this.#toggleFitActualFromUser(),
       onResetView: () => this.#resetViewFromUser(),
+      onToggleAnimation: () => this.#toggleAnimation(),
       onToggleLabels: () => this.#toggleLabels(),
       onToggleInspector: () => this.#toggleInspector(),
       onOpenHelp: () => this.#toolbar.openShortcutsDialog(),
@@ -206,10 +217,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onPrevImage: () => this.#toggleStepFromUser(-1),
       onNextImage: () => this.#toggleStepFromUser(1),
       onToggleScopeChange: () => {
+        const prevActive = this.#state.activeIndex;
+        const prevCompare = this.#state.compareIndex;
         this.#state.toggleScope = this.#state.toggleScope === 'all' ? 'pair' : 'all';
         if (this.#state.toggleScope === 'pair') {
           if (this.#state.referenceIndex === this.#state.compareIndex && this.#state.images.length >= 2) {
             this.#state.compareIndex = (this.#state.referenceIndex + 1) % this.#state.images.length;
+            this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
           }
           if (
             this.#state.activeIndex !== this.#state.referenceIndex &&
@@ -222,6 +236,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         this.#render();
+        if (this.#state.activeIndex !== prevActive || this.#state.compareIndex !== prevCompare) {
+          this.#emitSelectionChange();
+        }
         this.#announce(
           this.#state.toggleScope === 'pair'
             ? 'Toggle mode set to Pair A and B only'
@@ -289,7 +306,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#render();
       },
       onDiffGainChange: (val) => {
-        this.#state.diffGain = Math.round(clamp(val, 1, 10));
+        const next = Math.round(clamp(val, 1, 10));
+        if (next === this.#state.diffGain) return;
+        // Guard large instant luminance jumps (e.g. Home/End 1x <-> 10x) under shared WCAG 2.3.1 flash budget
+        if (Math.abs(next - this.#state.diffGain) >= 3 && !this.#canExecuteHighContrastTransition()) {
+          this.#toolbar.sync(this.#state);
+          return;
+        }
+        this.#state.diffGain = next;
         this.#reflectAttribute('diff-gain', String(this.#state.diffGain));
         this.#invalidateAndScheduleDiffMetrics();
         this.#render();
@@ -559,7 +583,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   // ---------- Lifecycle ----------
 
   public connectedCallback(): void {
-    attachComponentStyles(this.#shadow);
+    attachComponentStyles(this.#shadow, this);
     if (!this.#connected) {
       this.#connected = true;
       this.#upgradeProperties();
@@ -577,7 +601,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   public adoptedCallback(): void {
-    attachComponentStyles(this.#shadow);
+    attachComponentStyles(this.#shadow, this);
     this.#render();
   }
 
@@ -887,8 +911,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.fitReference,
       this.#state.referenceIndex,
     );
-    const vp = this.#renderer.getViewportDimensions(this.#state);
-    const fitScale = computeFitScale(vp, ref);
+    const fitScale = this.#renderer.getFitScale(this.#state, ref);
     const current = this.#renderer.getEffectiveScale(this.#state);
     const next = current / ZOOM_FACTOR;
     // When Fit is smaller than MIN_ZOOM (e.g. 8000x6000 in 320px), stay in/enter Fit so emitted zoom is always restorable
@@ -1083,6 +1106,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
       case 'diff-description':
         this.#state.diffDescription = value?.trim() ?? '';
         break;
+      case 'style-href':
+      case 'nonce':
+      case 'style-nonce':
+        attachComponentStyles(this.#shadow, this);
+        break;
     }
   }
 
@@ -1122,6 +1150,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
     if (typeof ResizeObserver !== 'undefined' && !this.#resizeObserver) {
       this.#resizeObserver = new ResizeObserver(() => {
+        this.#reclampPan();
         this.#render();
       });
       this.#resizeObserver.observe(this.#renderer.getStageShell());
@@ -1184,13 +1213,20 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #extractImageInput(img: HTMLImageElement, caption?: string): CompareImageInput {
     const attrSrc = img.getAttribute('src') ?? '';
     const attrSrcset = img.getAttribute('srcset') ?? undefined;
+    const attrSizes = img.getAttribute('sizes') ?? undefined;
     let src = attrSrc;
     let srcset = attrSrcset;
+    let sizes = attrSizes;
     const override = this.#slotRetryOverrides.get(img);
     if (override) {
-      if (attrSrc === override.originalSrc && attrSrcset === override.originalSrcset) {
+      if (
+        attrSrc === override.originalSrc &&
+        attrSrcset === override.originalSrcset &&
+        attrSizes === override.originalSizes
+      ) {
         src = override.overrideSrc;
         srcset = override.overrideSrcset;
+        sizes = override.overrideSizes;
       } else {
         this.#slotRetryOverrides.delete(img);
       }
@@ -1203,7 +1239,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       alt,
       label,
       srcset,
-      sizes: img.getAttribute('sizes') ?? undefined,
+      sizes,
       crossorigin: img.getAttribute('crossorigin') ?? undefined,
       referrerpolicy: img.getAttribute('referrerpolicy') ?? undefined,
     };
@@ -1268,18 +1304,29 @@ export class Y11nImageCompare extends BaseHTMLElement {
     extraDroppedInvalid = 0,
   ): void {
     const version = ++this.#datasetVersion;
-    // Cancel any in-flight warp drag silently so stale snapshots cannot corrupt replacement images
-    this.#pointer.abortWarpDragSilently();
-    this.#warpDragSnapshot = null;
-
     const prevImages = this.#state.images;
     const prevClamped = this.#state.clampedCount;
     const prevCount = this.#state.totalSuppliedCount;
 
     const resolved = resolveImages(inputs, prevImages);
+
+    // Keep an active warp drag intact on metadata-only edits to the same source target;
+    // otherwise roll back uncommitted preview geometry cleanly before mutating state (WCAG 2.5.2)
+    if (this.#warpDragSnapshot || this.#pointer.isDraggingWarp()) {
+      const snap = this.#warpDragSnapshot;
+      const sameTargetPreserved =
+        snap !== null &&
+        resolved.images.length >= 2 &&
+        resolved.images[snap.targetIndex]?.sourceIdentityKey === snap.sourceIdentityKey;
+      if (!sameTargetPreserved) {
+        this.#cancelActiveWarpDrag();
+      }
+    }
+
     this.#state.images = resolved.images;
     this.#state.totalSuppliedCount = resolved.totalSuppliedCount;
     this.#state.clampedCount = resolved.clampedCount;
+    this.#inspectAnimationsForDataset(version);
 
     // Prune stale per-image offsets, warps, undo snapshots, and onion visibility when source identity changes
     for (let i = 0; i < resolved.images.length; i++) {
@@ -1451,12 +1498,51 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#render();
   }
 
+  #syncHasAnimatedImages(): void {
+    const hadAny = this.#state.hasAnimatedImages;
+    const hasAny = this.#state.images.some((img) => img.animated === true);
+    this.#state.hasAnimatedImages = hasAny;
+    if (!hasAny && hadAny) {
+      this.#state.animationsPlaying = false;
+    }
+  }
+
+  #inspectAnimationsForDataset(version: number): void {
+    for (let i = 0; i < this.#state.images.length; i++) {
+      const img = this.#state.images[i]!;
+      if (img.animated !== undefined) continue;
+      const candidateUrl = img.currentSrc || img.src;
+      const syncResult = detectImageAnimationSync(candidateUrl);
+      if (syncResult !== null) {
+        img.animated = syncResult;
+      } else if (candidateUrl) {
+        const expectedKey = img.requestKey;
+        void detectImageAnimationAsync(candidateUrl).then((isAnim) => {
+          if (this.#datasetVersion !== version) return;
+          const cur = this.#state.images[i];
+          if (!cur || cur.requestKey !== expectedKey) return;
+          cur.animated = isAnim;
+          if (isAnim && cur.stillFrameUrl === undefined) {
+            const rendered = this.#renderer.getRenderedImageElement(i, this.#state.mode);
+            if (rendered && rendered.complete && rendered.naturalWidth > 0) {
+              cur.stillFrameUrl = captureStillFrameDataUrl(rendered);
+            }
+          }
+          this.#syncHasAnimatedImages();
+          this.#render();
+        });
+      }
+    }
+    this.#syncHasAnimatedImages();
+  }
+
   #handleImageLoad(
     index: number,
     requestKey: string,
     width: number,
     height: number,
     currentSrc: string,
+    imgEl?: HTMLImageElement,
   ): void {
     const img = this.#state.images[index];
     // Ignore stale completions from retired pools or superseded requests
@@ -1467,6 +1553,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
       img.naturalHeight === height &&
       img.currentSrc === currentSrc
     ) {
+      if (img.animated === true && img.stillFrameUrl === undefined && imgEl) {
+        img.stillFrameUrl = captureStillFrameDataUrl(imgEl);
+        this.#render();
+      }
       if (
         this.#state.mode === 'difference' &&
         this.#state.diffPercent === null &&
@@ -1481,6 +1571,36 @@ export class Y11nImageCompare extends BaseHTMLElement {
     img.naturalHeight = height;
     img.currentSrc = currentSrc;
     img.loadRevision += 1;
+
+    if (img.animated === true && img.stillFrameUrl === undefined && imgEl) {
+      img.stillFrameUrl = captureStillFrameDataUrl(imgEl);
+    } else if (img.animated === undefined && currentSrc) {
+      const syncResult = detectImageAnimationSync(currentSrc);
+      if (syncResult !== null) {
+        img.animated = syncResult;
+        if (syncResult && imgEl) {
+          img.stillFrameUrl = captureStillFrameDataUrl(imgEl);
+        }
+        this.#syncHasAnimatedImages();
+      } else {
+        const version = this.#datasetVersion;
+        void detectImageAnimationAsync(currentSrc).then((isAnim) => {
+          if (this.#datasetVersion !== version) return;
+          const cur = this.#state.images[index];
+          if (!cur || cur.requestKey !== requestKey) return;
+          cur.animated = isAnim;
+          if (isAnim && cur.stillFrameUrl === undefined) {
+            const el = imgEl ?? this.#renderer.getRenderedImageElement(index, this.#state.mode);
+            if (el && el.complete && el.naturalWidth > 0) {
+              cur.stillFrameUrl = captureStillFrameDataUrl(el);
+            }
+          }
+          this.#syncHasAnimatedImages();
+          this.#render();
+        });
+      }
+    }
+
     this.#reclampPan();
     this.#invalidateAndScheduleDiffMetrics();
 
@@ -1506,6 +1626,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const img = this.#state.images[index];
     // Ignore stale errors from retired pools or superseded requests
     if (!img || img.requestKey !== requestKey || img.status === 'error') return;
+    const version = this.#datasetVersion;
     img.status = 'error';
     img.naturalWidth = 0;
     img.naturalHeight = 0;
@@ -1517,6 +1638,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
       message: `Failed to load image ${index + 1} (${img.label}).`,
       imageIndex: index,
     } satisfies CompareWarningDetail);
+    // Abort if a synchronous listener cleared or replaced the dataset (WCAG 4.1.3)
+    if (this.#datasetVersion !== version || this.#state.images[index]?.requestKey !== requestKey) {
+      return;
+    }
     this.#updateDatasetStatus(`Failed to load ${img.label}`);
     this.#render();
   }
@@ -1524,6 +1649,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #retryImage(index: number): void {
     const img = this.#state.images[index];
     if (!img) return;
+    const slotEl = this.#programmaticImages === null ? this.#slotImageElements[index] : undefined;
 
     // Allow callers with signed/responsive URLs to supply a fresh src (clearing stale srcset) or full source tuple
     let sourceUpdated = false;
@@ -1559,24 +1685,26 @@ export class Y11nImageCompare extends BaseHTMLElement {
       img.src = nextSrc;
       img.srcset = nextSrcset;
       img.sizes = nextSizes;
+      img.animated = undefined;
+      img.stillFrameUrl = undefined;
       img.sourceIdentityKey = buildImageSourceIdentity(img);
-      // Persist declarative retry overrides against the underlying slotted <img> so unrelated mutations don't revert it
-      if (this.#programmaticImages === null) {
-        const slotEl = this.#slotImageElements[index];
-        if (slotEl) {
-          this.#slotRetryOverrides.set(slotEl, {
-            originalSrc: slotEl.getAttribute('src') ?? '',
-            originalSrcset: slotEl.getAttribute('srcset') ?? undefined,
-            overrideSrc: nextSrc,
-            overrideSrcset: nextSrcset,
-          });
-        }
+      // Persist complete responsive tuple against the original slotted <img> so unrelated mutations don't revert it
+      if (this.#programmaticImages === null && slotEl) {
+        this.#slotRetryOverrides.set(slotEl, {
+          originalSrc: slotEl.getAttribute('src') ?? '',
+          originalSrcset: slotEl.getAttribute('srcset') ?? undefined,
+          originalSizes: slotEl.getAttribute('sizes') ?? undefined,
+          overrideSrc: nextSrc,
+          overrideSrcset: nextSrcset,
+          overrideSizes: nextSizes,
+        });
       }
     }
     img.status = 'loading';
     img.currentSrc = '';
     img.retryToken += 1;
     img.requestKey = buildImageRequestKey(img, img.retryToken);
+    this.#inspectAnimationsForDataset(this.#datasetVersion);
     this.#announce(`Retrying ${img.label}`);
     this.#render();
   }
@@ -1852,6 +1980,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.offsets,
       this.#state.warps,
       getVisibleImageIndices(this.#state),
+      false,
     );
     const clamped = clampPan(
       this.#state.panX + deltaScreenX / scale,
@@ -1888,6 +2017,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     const panned = this.#ensureCrosshairVisible();
     this.#render();
+    // Move keyboard focus directly to the interactive viewport so arrow keys control the cursor immediately
+    this.#renderer.getStageViewport().focus();
     if (panned) {
       this.#emitViewChange();
     }
@@ -1911,6 +2042,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.offsets,
       this.#state.warps,
       getVisibleImageIndices(this.#state),
+      false,
     );
     const cur = this.#state.crosshairWorld ?? {
       x: Math.round(ref.width / 2),
@@ -1968,12 +2100,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
     if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && count > 2) {
       const seq = computeFadeSequence(this.#state.fade, count);
-      const nextIdx =
-        seq.lowerIndex !== seq.upperIndex
-          ? direction > 0
+      const isPureLower = seq.upperOpacity === 0;
+      const isPureUpper = seq.lowerOpacity === 0;
+      const nextIdx = isPureLower
+        ? (seq.lowerIndex + direction + count) % count
+        : isPureUpper
+          ? (seq.upperIndex + direction + count) % count
+          : direction > 0
             ? seq.upperIndex
-            : seq.lowerIndex
-          : (seq.lowerIndex + direction + count) % count;
+            : seq.lowerIndex;
       const targetFade = Math.round((nextIdx / (count - 1)) * 100);
       this.#state.fade = targetFade;
       this.#state.activeIndex = nextIdx;
@@ -2086,6 +2221,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.offsets,
       this.#state.warps,
       getVisibleImageIndices(this.#state),
+      this.#state.mode === 'difference',
     );
     const vp = this.#renderer.getViewportDimensions(this.#state);
     const clamped = clampPan(this.#state.panX + dx, this.#state.panY + dy, vp, ref, scale, bounds);
@@ -2094,6 +2230,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#render();
     this.#emitViewChange();
     this.#announce(`Panned ${dir}`);
+  }
+
+  #toggleAnimation(): void {
+    if (!this.#state.hasAnimatedImages) return;
+    this.#state.animationsPlaying = !this.#state.animationsPlaying;
+    this.#render();
+    this.#announce(this.#state.animationsPlaying ? 'Animation playing' : 'Animation paused');
   }
 
   #toggleLabels(): void {
@@ -2120,12 +2263,21 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const visible = getVisibleImageIndices(this.#state);
     if (!visible.includes(target)) {
       if (this.#state.mode === 'toggle') {
-        if (this.#state.toggleScope === 'pair' && target !== this.#state.referenceIndex && target !== this.#state.compareIndex) {
-          this.#state.compareIndex = target;
-          this.#reflectAttribute('compare-index', String(target));
+        if (this.#state.toggleScope === 'pair') {
+          if (target !== this.#state.referenceIndex && target !== this.#state.compareIndex) {
+            this.#state.compareIndex = target;
+            this.#reflectAttribute('compare-index', String(target));
+          }
+          this.#state.activeIndex = target;
+          this.#reflectAttribute('active-index', String(target));
+        } else {
+          this.#state.activeIndex = target;
+          if (this.#state.images.length >= 2 && this.#state.compareIndex === target) {
+            this.#state.compareIndex = (target + 1) % this.#state.images.length;
+            this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
+          }
+          this.#reflectAttribute('active-index', String(target));
         }
-        this.#state.activeIndex = target;
-        this.#reflectAttribute('active-index', String(target));
       } else if (this.#state.mode === 'onion-skin' && this.#state.onionScope === 'all' && this.#state.images.length > 2) {
         this.#state.onionLayerVisibility[target] = true;
         if (target !== this.#state.activeIndex && this.#state.onionOpacity <= 0) {
@@ -2191,6 +2343,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.offsets,
       this.#state.warps,
       getVisibleImageIndices(this.#state),
+      this.#state.mode === 'difference',
     );
     const vp = this.#renderer.getViewportDimensions(this.#state);
     const scale = this.#renderer.getEffectiveScale(this.#state);
@@ -2559,6 +2712,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     ]);
   }
 
+  #getDiffPairReadbackKey(): string {
+    const a = this.#state.images[this.#state.activeIndex];
+    const b = this.#state.images[this.#state.compareIndex];
+    if (!a || !b) return '';
+    return `${a.requestKey}|${a.currentSrc}|${b.requestKey}|${b.currentSrc}`;
+  }
+
   #invalidateAndScheduleDiffMetrics(): void {
     const nextKey = this.#computeDiffStateKey();
     if (nextKey !== this.#lastDiffKey) {
@@ -2566,9 +2726,17 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.diffPercent = null;
       this.#state.diffPercentLabel = null;
       this.#state.diffUnavailableReason = null;
-      this.#state.diffCorsBlocked = false;
       this.#state.diffSpatialSummary = null;
       this.#state.diffRegions = [];
+      // Preserve cached readback eligibility across Gain/transform changes so CORS notice never blinks out
+      const pairKey = this.#getDiffPairReadbackKey();
+      const cachedReadback = pairKey ? this.#diffReadbackCache.get(pairKey) : undefined;
+      this.#state.diffReadbackState = cachedReadback ?? 'pending';
+      this.#state.diffCorsBlocked = this.#state.diffReadbackState === 'blocked';
+      if (this.#state.diffCorsBlocked) {
+        this.#state.diffUnavailableReason = 'Cross-origin (CORS or diff-description required)';
+      }
+
       // Explicitly clear or replace obsolete Difference status whenever pair/state changes (WCAG 4.1.3)
       if (this.#state.mode !== 'difference' || !canCompare(this.#state)) {
         this.#diffStatusLive.textContent = '';
@@ -2578,7 +2746,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         const pairLabel = `${a?.label ?? 'Base'} vs ${b?.label ?? 'Compare'}`;
         if (a?.status === 'error' || b?.status === 'error') {
           this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.`;
-        } else {
+        } else if (!this.#state.diffCorsBlocked) {
           this.#diffStatusLive.textContent = '';
         }
       }
@@ -2596,6 +2764,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       return;
     }
     const scheduledKey = this.#computeDiffStateKey();
+    const pairKey = this.#getDiffPairReadbackKey();
     this.#diffTimer = setTimeout(() => {
       this.#diffTimer = null;
       if (this.#state.mode !== 'difference' || !canCompare(this.#state)) {
@@ -2652,14 +2821,21 @@ export class Y11nImageCompare extends BaseHTMLElement {
       );
       if (this.#computeDiffStateKey() !== scheduledKey) return;
 
-      const prevCorsBlocked = this.#state.diffCorsBlocked;
+      const prevReadbackState = this.#state.diffReadbackState;
       this.#state.diffPercent = result.percentChanged;
       this.#state.diffPercentLabel = result.percentLabel;
       this.#state.diffUnavailableReason = result.unavailableReason;
       this.#state.diffCorsBlocked = result.corsBlocked;
+      if (result.corsBlocked) {
+        this.#state.diffReadbackState = 'blocked';
+        if (pairKey) this.#diffReadbackCache.set(pairKey, 'blocked');
+      } else if (result.totalPixelCount > 0) {
+        this.#state.diffReadbackState = 'readable';
+        if (pairKey) this.#diffReadbackCache.set(pairKey, 'readable');
+      }
       this.#state.diffSpatialSummary = result.spatialSummary;
       this.#state.diffRegions = result.regions;
-      if (prevCorsBlocked !== result.corsBlocked) {
+      if (prevReadbackState !== this.#state.diffReadbackState) {
         this.#renderer.render(this.#state);
       }
       this.#toolbar.sync(this.#state);

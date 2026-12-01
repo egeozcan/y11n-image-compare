@@ -1,5 +1,6 @@
 import { Y11nImageCompare } from './component/y11n-image-compare';
 
+export { COMPONENT_CSS } from './component/styles';
 export { Y11nImageCompare } from './component/y11n-image-compare';
 export {
   computeCssMatrix3d,
