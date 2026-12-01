@@ -357,7 +357,7 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
         .locator('.overlay-canvas .stage-layer[data-image-index="1"]')
         .evaluate((el) => {
           const style = (el as HTMLElement).style;
-          const refEl = el.parentElement as HTMLElement;
+          const refEl = el.closest('.ref-frame') as HTMLElement;
           return {
             refW: refEl.style.width,
             refH: refEl.style.height,
@@ -389,7 +389,7 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
       .locator('.overlay-canvas .stage-layer[data-image-index="1"]')
       .evaluate((el) => {
         const layerRect = el.getBoundingClientRect();
-        const refRect = el.parentElement!.getBoundingClientRect();
+        const refRect = el.closest('.ref-frame')!.getBoundingClientRect();
         return {
           dw: Math.abs(layerRect.width - refRect.width),
           dh: Math.abs(layerRect.height - refRect.height),
@@ -466,5 +466,211 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
       );
     });
     expect(overlayBounded).toBe(true);
+  });
+
+  test('renders visible two-tone stage focus indicator above full-bleed blue image and keeps warp-overlay scrollLeft=0 at 400% zoom', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+    // Load solid #1d4ed8 blue images matching focus ring color to verify two-tone ::after ring contrast
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+      };
+      const blueSvg =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#1d4ed8"/></svg>');
+      el.images = [
+        { src: blueSvg, alt: 'Blue A', label: 'Blue A' },
+        { src: blueSvg, alt: 'Blue B', label: 'Blue B' },
+      ];
+      el.mode = 'toggle';
+    });
+
+    const viewport = compare.locator('[data-ref="stage-viewport"]');
+    await viewport.focus();
+    // Keyboard focus triggers :focus-visible
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    const afterStyle = await viewport.evaluate((el) => {
+      const cs = getComputedStyle(el, '::after');
+      return { content: cs.content, zIndex: cs.zIndex, boxShadow: cs.boxShadow };
+    });
+    expect(afterStyle.zIndex).toBe('20');
+    expect(afterStyle.boxShadow).not.toBe('none');
+
+    // Warp at 400% zoom: focusing and nudging handle must keep warp-overlay scrollLeft === 0 (overflow: clip)
+    await compare.locator('[data-action="toggle-inspector"]').click();
+    await compare.locator('[data-fit="warp"]').click();
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & { zoom: number };
+      el.zoom = 4;
+    });
+    const brHandle = compare.locator('.warp-handle[data-corner="br"]');
+    await brHandle.focus();
+    await page.keyboard.press('ArrowRight');
+    const overlayScroll = await compare.locator('[data-ref="warp-overlay"]').evaluate((el) => ({
+      scrollLeft: el.scrollLeft,
+      scrollTop: el.scrollTop,
+      overflowX: getComputedStyle(el).overflowX,
+    }));
+    expect(overlayScroll.scrollLeft).toBe(0);
+    expect(overlayScroll.scrollTop).toBe(0);
+    expect(overlayScroll.overflowX).toBe('clip');
+  });
+
+  test('reflows cleanly at 320px viewport with long filenames and 200% font size without clipping', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto('/');
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+      };
+      const svg =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#2563eb"/></svg>');
+      el.images = [
+        { src: svg, alt: 'Long A', label: 'very-long-production-screenshot-filename-release-2026-v1-final.png' },
+        { src: svg, alt: 'Long B', label: 'very-long-production-screenshot-filename-release-2026-v2-final.png' },
+      ];
+      el.mode = 'fade';
+    });
+
+    const compare = page.locator('#demo-compare');
+    await compare.locator('[data-action="toggle-inspector"]').click();
+
+    const clippedAt320 = await page.evaluate(() => {
+      const host = document.querySelector('#demo-compare') as HTMLElement;
+      const hostRect = host.getBoundingClientRect();
+      const sr = host.shadowRoot!;
+      const controls = [...sr.querySelectorAll<HTMLElement>('.toolbar button, .mode-bar button, .mode-bar select, .mode-bar input, .inspector button, .inspector select, .inspector input')];
+      return controls
+        .filter((el) => el.offsetParent !== null)
+        .filter((el) => el.getBoundingClientRect().right > hostRect.right + 2)
+        .map((el) => el.dataset['ref'] || el.dataset['action'] || el.tagName);
+    });
+    expect(clippedAt320).toEqual([]);
+    await assertNoA11yViolations(page, '320px reflow with long filenames');
+
+    // Also test 200% root font-size at 1280px
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '32px';
+    });
+    const clippedAt200 = await page.evaluate(() => {
+      const host = document.querySelector('#demo-compare') as HTMLElement;
+      const hostRect = host.getBoundingClientRect();
+      const sr = host.shadowRoot!;
+      const controls = [...sr.querySelectorAll<HTMLElement>('.toolbar button, .mode-bar button, .mode-bar select, .mode-bar input')];
+      return controls
+        .filter((el) => el.offsetParent !== null)
+        .filter((el) => el.getBoundingClientRect().right > hostRect.right + 2)
+        .map((el) => el.dataset['ref'] || el.dataset['action'] || el.tagName);
+    });
+    expect(clippedAt200).toEqual([]);
+  });
+
+  test('renders identical semi-transparent images as 0% changed in Difference mode and handles non-blocking overlay errors', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+      };
+      const halfRed =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="rgba(255,0,0,0.5)"/></svg>');
+      el.images = [
+        { src: halfRed, alt: 'Half Red A', label: 'Half Red A' },
+        { src: halfRed, alt: 'Half Red B', label: 'Half Red B' },
+      ];
+      el.mode = 'difference';
+    });
+
+    await expect(compare.locator('[data-ref="diff-metrics"]')).toContainText('0% changed');
+    // Both overlay layers are wrapped in independent opaque-black .diff-surface containers
+    await expect(compare.locator('.overlay-canvas .diff-surface')).toHaveCount(2);
+
+    // Non-blocking error handling: broken compare image at Fade 0% must NOT block valid base image
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        fade: number;
+      };
+      const validSvg =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="#10b981"/></svg>');
+      el.images = [
+        { src: validSvg, alt: 'Valid Base', label: 'Valid Base' },
+        { src: 'https://127.0.0.1:1/does-not-exist.png', alt: 'Broken Overlay', label: 'Broken Overlay' },
+      ];
+      el.mode = 'fade';
+      el.fade = 0;
+    });
+
+    // Wait briefly for the broken image to error
+    await page.waitForTimeout(300);
+    await expect(compare.locator('.overlay-canvas .error-card')).toHaveCount(0);
+    await expect(compare.locator('.overlay-canvas .error-banner')).toBeHidden();
+
+    // Now move fade to 50% -> broken overlay is contributing, so non-blocking banner appears while valid layer stays visible
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & { fade: number };
+      el.fade = 50;
+    });
+    await expect(compare.locator('.overlay-canvas .error-banner')).toBeVisible();
+    await expect(compare.locator('.overlay-canvas .error-card')).toHaveCount(0);
+    await expect(compare.locator('.overlay-canvas .stage-layer[data-image-index="0"]')).toBeVisible();
+  });
+
+  test('preserves warp handle grab offset on drag and supports CSS-scaled host ancestors', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+    await compare.locator('[data-mode="toggle"]').click();
+    await compare.locator('[data-action="toggle-inspector"]').click();
+    await compare.locator('[data-fit="warp"]').click();
+
+    // Grab TL handle 10px left of its center and move +2px right -> coordinate should NOT jump negative
+    const tlHandle = compare.locator('.warp-handle[data-corner="tl"]');
+    const box = (await tlHandle.boundingBox())!;
+    const startX = box.x + box.width / 2 - 10;
+    const startY = box.y + box.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 4, startY);
+    await page.mouse.up();
+
+    const warpXVal = Number(await compare.locator('[data-ref="warp-x-input"]').inputValue());
+    expect(warpXVal).toBeGreaterThanOrEqual(0);
+    expect(warpXVal).toBeLessThan(20);
+
+    // CSS-scaled host ancestor (transform: scale(0.5)) should keep ref-frame centered cleanly
+    await page.evaluate(() => {
+      const host = document.querySelector('#demo-compare') as HTMLElement;
+      host.style.transform = 'scale(0.5)';
+      host.style.transformOrigin = 'top left';
+    });
+    await compare.locator('[data-action="reset-view"]').click();
+    const centeredOk = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const vpRect = sr.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!.getBoundingClientRect();
+      const refRect = sr.querySelector<HTMLElement>('.overlay-canvas .ref-frame')!.getBoundingClientRect();
+      const vpCx = vpRect.left + vpRect.width / 2;
+      const refCx = refRect.left + refRect.width / 2;
+      return Math.abs(vpCx - refCx) < 4 && refRect.width <= vpRect.width + 2;
+    });
+    expect(centeredOk).toBe(true);
   });
 });

@@ -1,7 +1,8 @@
 import type { Point2D, Quad } from '../types';
 
-const EPSILON = 1e-9;
+const EPSILON = 1e-12;
 const MIN_QUAD_AREA = 16; // minimum 4x4 px area to avoid degenerate matrices
+const MAX_CORNER_ERROR_PX = 0.5;
 
 /** Returns the default unwarped destination quad matching the full reference frame. */
 export function createDefaultQuad(refWidth: number, refHeight: number): Quad {
@@ -37,7 +38,6 @@ export function isValidConvexQuad(quad: Quad): boolean {
     }
   }
 
-  // Signed shoelace area
   let area2 = 0;
   for (let i = 0; i < 4; i++) {
     const p1 = quad[i]!;
@@ -48,7 +48,6 @@ export function isValidConvexQuad(quad: Quad): boolean {
     return false;
   }
 
-  // All 4 corner turns must share the same strict sign (convexity check)
   let sign = 0;
   for (let i = 0; i < 4; i++) {
     const a = quad[i]!;
@@ -120,7 +119,8 @@ function solveLinear8x8(matrix: number[][], rhs: number[]): number[] | null {
 /**
  * Computes the 3x3 projective homography mapping source rectangle
  * [(0,0), (srcW,0), (srcW,srcH), (0,srcH)] to destination quad [TL, TR, BR, BL].
- * Returns [h11, h12, h13, h21, h22, h23, h31, h32, 1] or null if invalid.
+ * Solves in normalized unit-square coordinates for numerical conditioning, then
+ * un-normalizes back into pixel space.
  */
 export function computeHomography(
   srcWidth: number,
@@ -137,21 +137,42 @@ export function computeHomography(
     return null;
   }
 
-  const src: Quad = [
+  // Normalize destination coordinates around their centroid & max span for conditioning
+  let meanX = 0;
+  let meanY = 0;
+  for (const pt of dstQuad) {
+    meanX += pt.x;
+    meanY += pt.y;
+  }
+  meanX /= 4;
+  meanY /= 4;
+
+  let maxSpan = 1;
+  for (const pt of dstQuad) {
+    maxSpan = Math.max(maxSpan, Math.abs(pt.x - meanX), Math.abs(pt.y - meanY));
+  }
+
+  const srcUnit: Quad = [
     { x: 0, y: 0 },
-    { x: srcWidth, y: 0 },
-    { x: srcWidth, y: srcHeight },
-    { x: 0, y: srcHeight },
+    { x: 1, y: 0 },
+    { x: 1, y: 1 },
+    { x: 0, y: 1 },
+  ];
+  const dstNorm: Quad = [
+    { x: (dstQuad[0].x - meanX) / maxSpan, y: (dstQuad[0].y - meanY) / maxSpan },
+    { x: (dstQuad[1].x - meanX) / maxSpan, y: (dstQuad[1].y - meanY) / maxSpan },
+    { x: (dstQuad[2].x - meanX) / maxSpan, y: (dstQuad[2].y - meanY) / maxSpan },
+    { x: (dstQuad[3].x - meanX) / maxSpan, y: (dstQuad[3].y - meanY) / maxSpan },
   ];
 
   const a: number[][] = [];
   const b: number[] = [];
 
   for (let i = 0; i < 4; i++) {
-    const sx = src[i]!.x;
-    const sy = src[i]!.y;
-    const dx = dstQuad[i]!.x;
-    const dy = dstQuad[i]!.y;
+    const sx = srcUnit[i]!.x;
+    const sy = srcUnit[i]!.y;
+    const dx = dstNorm[i]!.x;
+    const dy = dstNorm[i]!.y;
 
     a.push([sx, sy, 1, 0, 0, 0, -dx * sx, -dx * sy]);
     b.push(dx);
@@ -160,25 +181,103 @@ export function computeHomography(
     b.push(dy);
   }
 
-  const h = solveLinear8x8(a, b);
-  if (!h || h.some((v) => !Number.isFinite(v))) {
+  const hn = solveLinear8x8(a, b);
+  if (!hn || hn.some((v) => !Number.isFinite(v))) {
     return null;
   }
 
-  return [h[0]!, h[1]!, h[2]!, h[3]!, h[4]!, h[5]!, h[6]!, h[7]!, 1];
+  // Un-normalize: H = T_dst^-1 * H_norm * T_src
+  // T_src = diag(1/srcW, 1/srcH, 1)
+  // T_dst^-1 = [[maxSpan, 0, meanX], [0, maxSpan, meanY], [0, 0, 1]]
+  const n11 = hn[0]!;
+  const n12 = hn[1]!;
+  const n13 = hn[2]!;
+  const n21 = hn[3]!;
+  const n22 = hn[4]!;
+  const n23 = hn[5]!;
+  const n31 = hn[6]!;
+  const n32 = hn[7]!;
+
+  const invW = 1 / srcWidth;
+  const invH = 1 / srcHeight;
+
+  const h11 = (maxSpan * n11 + meanX * n31) * invW;
+  const h12 = (maxSpan * n12 + meanX * n32) * invH;
+  const h13 = maxSpan * n13 + meanX;
+
+  const h21 = (maxSpan * n21 + meanY * n31) * invW;
+  const h22 = (maxSpan * n22 + meanY * n32) * invH;
+  const h23 = maxSpan * n23 + meanY;
+
+  const h31 = n31 * invW;
+  const h32 = n32 * invH;
+  const h33 = 1;
+
+  const result = [h11, h12, h13, h21, h22, h23, h31, h32, h33] as const;
+  if (result.some((v) => !Number.isFinite(v))) {
+    return null;
+  }
+
+  // Verify every source corner stays on the positive side of the w-plane and projects accurately
+  const srcCorners: Quad = [
+    { x: 0, y: 0 },
+    { x: srcWidth, y: 0 },
+    { x: srcWidth, y: srcHeight },
+    { x: 0, y: srcHeight },
+  ];
+  for (let i = 0; i < 4; i++) {
+    const pt = srcCorners[i]!;
+    const w = result[6] * pt.x + result[7] * pt.y + result[8];
+    if (!Number.isFinite(w) || w <= 1e-6) {
+      return null;
+    }
+    const projected = projectPoint(result, pt);
+    const target = dstQuad[i]!;
+    if (
+      Math.hypot(projected.x - target.x, projected.y - target.y) > MAX_CORNER_ERROR_PX
+    ) {
+      return null;
+    }
+  }
+
+  return result;
 }
 
 function fmt(n: number): string {
-  if (Math.abs(n) < 1e-10) return '0';
-  return Number(n.toFixed(8)).toString();
+  if (Math.abs(n) < 1e-15) return '0';
+  // Preserve full IEEE-754 precision so tiny perspective denominators (h31, h32 ~ 1e-5) never drift
+  return String(n);
+}
+
+/**
+ * Parses a column-major CSS `matrix3d(...)` back into a 3x3 2D homography tuple
+ * for round-trip verification and testing.
+ */
+export function parseCssMatrix3d(
+  css: string,
+): readonly [number, number, number, number, number, number, number, number, number] | null {
+  const match = css.trim().match(/^matrix3d\((.+)\)$/);
+  if (!match) return null;
+  const nums = match[1]!.split(',').map((part) => Number(part.trim()));
+  if (nums.length !== 16 || nums.some((n) => !Number.isFinite(n))) return null;
+  // Column-major: [h11, h21, 0, h31, h12, h22, 0, h32, 0, 0, 1, 0, h13, h23, 0, 1]
+  return [
+    nums[0]!,
+    nums[4]!,
+    nums[12]!,
+    nums[1]!,
+    nums[5]!,
+    nums[13]!,
+    nums[3]!,
+    nums[7]!,
+    nums[15]!,
+  ];
 }
 
 /**
  * Formats a 2D projective homography as a column-major CSS `matrix3d(...)` string
  * for an element rendered at `srcWidth x srcHeight` with `transform-origin: 0 0`.
- *
- * Column-major layout:
- * matrix3d(h11, h21, 0, h31, h12, h22, 0, h32, 0, 0, 1, 0, h13, h23, 0, 1)
+ * Round-trip checks the serialized CSS matrix to ensure all 4 corners land accurately.
  */
 export function computeCssMatrix3d(
   srcWidth: number,
@@ -189,10 +288,33 @@ export function computeCssMatrix3d(
   if (!h) return null;
 
   const [h11, h12, h13, h21, h22, h23, h31, h32] = h;
-  return `matrix3d(${fmt(h11)}, ${fmt(h21)}, 0, ${fmt(h31)}, ${fmt(h12)}, ${fmt(h22)}, 0, ${fmt(h32)}, 0, 0, 1, 0, ${fmt(h13)}, ${fmt(h23)}, 0, 1)`;
+  const css = `matrix3d(${fmt(h11)}, ${fmt(h21)}, 0, ${fmt(h31)}, ${fmt(h12)}, ${fmt(h22)}, 0, ${fmt(h32)}, 0, 0, 1, 0, ${fmt(h13)}, ${fmt(h23)}, 0, 1)`;
+
+  const parsed = parseCssMatrix3d(css);
+  if (!parsed) return null;
+
+  const srcCorners: Quad = [
+    { x: 0, y: 0 },
+    { x: srcWidth, y: 0 },
+    { x: srcWidth, y: srcHeight },
+    { x: 0, y: srcHeight },
+  ];
+  for (let i = 0; i < 4; i++) {
+    const projected = projectPoint(parsed, srcCorners[i]!);
+    const target = dstQuad[i]!;
+    if (
+      !Number.isFinite(projected.x) ||
+      !Number.isFinite(projected.y) ||
+      Math.hypot(projected.x - target.x, projected.y - target.y) > MAX_CORNER_ERROR_PX
+    ) {
+      return null;
+    }
+  }
+
+  return css;
 }
 
-/** Applies a computed 3x3 homography to a 2D point (primarily for verification/testing). */
+/** Applies a computed 3x3 homography to a 2D point. */
 export function projectPoint(
   h: readonly [number, number, number, number, number, number, number, number, number],
   pt: Point2D,

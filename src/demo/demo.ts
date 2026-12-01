@@ -24,6 +24,8 @@ function revokeObjectUrls(): void {
 if (compareEl) {
   // Load default 2-image preset
   compareEl.images = PRESET_TWO_IMAGES;
+  compareEl.diffDescription =
+    'Revision B shifts the target circle right and up in the lower-right area and widens the central progress bar compared to Revision A.';
 
   document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -31,15 +33,19 @@ if (compareEl) {
       const preset = btn.dataset['preset'];
       if (preset === 'two') {
         compareEl.images = PRESET_TWO_IMAGES;
+        compareEl.diffDescription =
+          'Revision B shifts the target circle right and up in the lower-right area and widens the central progress bar compared to Revision A.';
       } else if (preset === 'mismatched') {
         compareEl.images = PRESET_MISMATCHED_IMAGES;
+        compareEl.diffDescription =
+          'Three captures with differing aspect ratios: Desktop 800x500, Square 600x600, and Ultrawide 960x440.';
       } else if (preset === 'six') {
         compareEl.images = PRESET_SIX_IMAGES;
+        compareEl.diffDescription =
+          'Six progressive frames moving the target marker left-to-right and expanding the progress bar across steps 1 through 6.';
       } else if (preset === 'eight') {
-        compareEl.images = [
-          ...PRESET_SIX_IMAGES,
-          ...PRESET_TWO_IMAGES,
-        ];
+        compareEl.images = [...PRESET_SIX_IMAGES, ...PRESET_TWO_IMAGES];
+        compareEl.diffDescription = 'Eight supplied frames clamped to the first six.';
       } else if (preset === 'broken') {
         compareEl.images = [
           PRESET_TWO_IMAGES[0]!,
@@ -50,10 +56,14 @@ if (compareEl) {
           },
           PRESET_TWO_IMAGES[1]!,
         ];
+        compareEl.diffDescription =
+          'Dataset containing one intentionally broken image URL alongside two valid images.';
       } else if (preset === 'one') {
         compareEl.images = [PRESET_TWO_IMAGES[0]!];
+        compareEl.diffDescription = '';
       } else if (preset === 'empty') {
         compareEl.images = [];
+        compareEl.diffDescription = '';
       }
       compareEl.resetView();
     });
@@ -76,7 +86,8 @@ if (compareEl) {
       const files = fileInput.files;
       if (!files || files.length === 0) return;
       revokeObjectUrls();
-      const items = [...files].slice(0, 6).map((file, idx) => {
+      // Pass all selected files so <y11n-image-compare> surfaces its >6 clamp warning cleanly
+      const items = [...files].map((file, idx) => {
         const url = URL.createObjectURL(file);
         activeObjectUrls.push(url);
         return {
@@ -85,6 +96,7 @@ if (compareEl) {
           label: file.name || `Upload ${idx + 1}`,
         };
       });
+      compareEl.diffDescription = '';
       compareEl.images = items;
       compareEl.resetView();
     });

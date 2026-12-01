@@ -200,4 +200,145 @@ describe('<y11n-image-compare> accessibility invariants', () => {
     const warpErr = shadow.querySelector('[data-ref="warp-error"]')!;
     expect(warpErr.hasAttribute('role')).toBe(false);
   });
+
+  it('prevents rapid flashing in Toggle mode by ignoring key repeat and limiting switches per second (WCAG 2.3.1)', () => {
+    const el = setup(3);
+    el.mode = 'toggle';
+    const shadow = el.shadowRoot!;
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    viewport.focus();
+
+    // Key repeat must be ignored on discrete image-switch keys
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true }));
+    expect(el.activeIndex).toBe(0);
+
+    // Up to 2 switches within 1 second succeed; a 3rd rapid switch is rate-limited
+    const nextBtn = shadow.querySelector<HTMLButtonElement>('[data-action="next-image"]')!;
+    nextBtn.click();
+    expect(el.activeIndex).toBe(1);
+    nextBtn.click();
+    expect(el.activeIndex).toBe(2);
+    nextBtn.click();
+    // 3rd rapid switch within 1s must be throttled
+    expect(el.activeIndex).toBe(2);
+  });
+
+  it('preserves focus when active chip disappears or focused control hides on dataset/mode change', () => {
+    const el = setup(3);
+    el.images = Array.from({ length: 6 }, (_, i) => ({
+      src: i % 2 === 0 ? IMG_1 : IMG_2,
+      alt: `Img ${i + 1}`,
+      label: `Img ${i + 1}`,
+    }));
+    el.mode = 'toggle';
+    const shadow = el.shadowRoot!;
+    const chip6 = shadow.querySelector<HTMLButtonElement>('[data-chip-index="5"]')!;
+    chip6.focus();
+    expect(shadow.activeElement).toBe(chip6);
+
+    // Shrink dataset from 6 -> 2 while chip 6 has focus
+    el.images = [
+      { src: IMG_1, alt: 'Img 1', label: 'Img 1' },
+      { src: IMG_2, alt: 'Img 2', label: 'Img 2' },
+    ];
+    expect(shadow.activeElement).not.toBeNull();
+    expect(shadow.activeElement).not.toBe(chip6);
+  });
+
+  it('exposes dedicated persistent live status regions and Difference spatial breakdown / diffDescription', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    const diffStatus = shadow.querySelector<HTMLElement>('[data-ref="diff-status-live"]')!;
+    const datasetStatus = shadow.querySelector<HTMLElement>('[data-ref="dataset-status-live"]')!;
+    expect(diffStatus.getAttribute('role')).toBe('status');
+    expect(datasetStatus.getAttribute('role')).toBe('status');
+
+    el.diffDescription = 'Header button shifted right by 12px';
+    el.mode = 'difference';
+    const diffDetails = shadow.querySelector<HTMLElement>('[data-ref="diff-summary-details"]')!;
+    const diffDesc = shadow.querySelector<HTMLElement>('[data-ref="diff-spatial-text"]')!;
+    expect(diffDetails.hidden).toBe(false);
+    expect(diffDesc.textContent).toContain('Header button shifted right by 12px');
+  });
+
+  it('selects a warp corner handle on native click activation (WCAG 2.1.1 / voice control)', () => {
+    const el = setup(2);
+    el.fit = 'warp';
+    const shadow = el.shadowRoot!;
+    const brHandle = shadow.querySelector<HTMLButtonElement>('.warp-handle[data-corner="br"]')!;
+    expect(brHandle.getAttribute('aria-pressed')).toBe('false');
+    brHandle.click();
+    expect(brHandle.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('honors WCAG 2.5.2 pointer cancellation in Toggle mode and cancels warp drag on pointercancel/Escape', () => {
+    const el = setup(2);
+    el.mode = 'toggle';
+    const shadow = el.shadowRoot!;
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    viewport.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+
+    // Press inside, release outside bounds -> must NOT toggle
+    viewport.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 50, clientY: 50, bubbles: true }));
+    viewport.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, button: 0, clientX: 500, clientY: 500, bubbles: true }));
+    expect(el.activeIndex).toBe(0);
+
+    // Press and release inside bounds -> toggles
+    viewport.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, button: 0, clientX: 50, clientY: 50, bubbles: true }));
+    viewport.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, button: 0, clientX: 50, clientY: 50, bubbles: true }));
+    expect(el.activeIndex).toBe(1);
+
+    // Warp drag cancelled via pointercancel restores original corner coordinates
+    el.fit = 'warp';
+    const tlHandle = shadow.querySelector<HTMLButtonElement>('.warp-handle[data-corner="tl"]')!;
+    const warpX = shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+    const beforeX = warpX.value;
+    tlHandle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, button: 0, clientX: 20, clientY: 20, bubbles: true }));
+    tlHandle.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, clientX: 60, clientY: 40, bubbles: true }));
+    tlHandle.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 3, bubbles: true }));
+    expect(warpX.value).toBe(beforeX);
+  });
+
+  it('reflects clamped offset values, sets aria-invalid/aria-describedby on invalid warp, and avoids false reset announcement', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+
+    // Entering 9999 into Offset X clamps DOM input value immediately to 4000
+    const offsetX = shadow.querySelector<HTMLInputElement>('[data-ref="offset-x-input"]')!;
+    offsetX.value = '9999';
+    offsetX.dispatchEvent(new Event('change'));
+    expect(offsetX.value).toBe('4000');
+
+    // Invalid warp coordinate sets aria-invalid and aria-describedby pointing to #y11n-warp-error
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    const warpX = shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+    warpX.value = '5000';
+    warpX.dispatchEvent(new Event('change'));
+    expect(warpX.getAttribute('aria-invalid')).toBe('true');
+    expect(warpX.getAttribute('aria-describedby')).toBe('y11n-warp-error');
+
+    const live = shadow.querySelector<HTMLElement>('[data-ref="live-announcer"]')!;
+    warpX.value = '10';
+    warpX.dispatchEvent(new Event('change'));
+    expect(warpX.hasAttribute('aria-invalid')).toBe(false);
+    expect(live.textContent).not.toContain('Rejected');
+  });
+
+  it('closes shortcuts dialog on disconnect so it reopens cleanly on reconnect', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    const helpBtn = shadow.querySelector<HTMLButtonElement>('[data-action="open-help"]')!;
+    const dialog = shadow.querySelector<HTMLDialogElement>('[data-ref="shortcuts-dialog"]')!;
+    helpBtn.click();
+    expect(dialog.open).toBe(true);
+
+    el.remove();
+    expect(dialog.open).toBe(false);
+
+    document.body.append(el);
+    helpBtn.click();
+    expect(dialog.open).toBe(true);
+  });
 });

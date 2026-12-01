@@ -145,6 +145,22 @@ export function getComponentTemplate(): HTMLTemplateElement {
             </div>
             <button type="button" class="btn btn-compact" data-action="toggle-diff-invert" aria-pressed="false" data-ref="diff-invert-btn">Invert</button>
             <span class="diff-badge tabular" data-ref="diff-metrics" hidden></span>
+            <details class="diff-details" data-ref="diff-summary-details" hidden>
+              <summary>Diff Breakdown</summary>
+              <div class="diff-breakdown-panel">
+                <p style="margin: 0;" data-ref="diff-spatial-text"></p>
+                <table class="diff-breakdown-table" data-ref="diff-regions-table" hidden>
+                  <caption class="visually-hidden">Spatial pixel difference breakdown by region</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Region</th>
+                      <th scope="col">Changed</th>
+                    </tr>
+                  </thead>
+                  <tbody data-ref="diff-regions-body"></tbody>
+                </table>
+              </div>
+            </details>
           </div>
         </div>
       </div>
@@ -239,18 +255,18 @@ export function getComponentTemplate(): HTMLTemplateElement {
               <select id="y11n-offset-target" class="select" data-ref="offset-target-select"></select>
             </div>
             <div class="stepper-row">
-              <label class="stepper-axis" for="y11n-offset-x">X <span class="visually-hidden">offset in pixels</span></label>
+              <label class="stepper-axis" for="y11n-offset-x">X <span class="visually-hidden">offset in pixels (-4000 to 4000)</span></label>
               <button type="button" class="btn btn-compact" data-offset-step="x:-10" aria-label="-10 X offset pixels">-10</button>
               <button type="button" class="btn btn-compact" data-offset-step="x:-1" aria-label="-1 X offset pixel">-1</button>
-              <input id="y11n-offset-x" type="number" step="1" class="num-input" data-ref="offset-x-input" value="0" />
+              <input id="y11n-offset-x" type="number" min="-4000" max="4000" step="1" class="num-input" data-ref="offset-x-input" value="0" />
               <button type="button" class="btn btn-compact" data-offset-step="x:1" aria-label="+1 X offset pixel">+1</button>
               <button type="button" class="btn btn-compact" data-offset-step="x:10" aria-label="+10 X offset pixels">+10</button>
             </div>
             <div class="stepper-row">
-              <label class="stepper-axis" for="y11n-offset-y">Y <span class="visually-hidden">offset in pixels</span></label>
+              <label class="stepper-axis" for="y11n-offset-y">Y <span class="visually-hidden">offset in pixels (-4000 to 4000)</span></label>
               <button type="button" class="btn btn-compact" data-offset-step="y:-10" aria-label="-10 Y offset pixels">-10</button>
               <button type="button" class="btn btn-compact" data-offset-step="y:-1" aria-label="-1 Y offset pixel">-1</button>
-              <input id="y11n-offset-y" type="number" step="1" class="num-input" data-ref="offset-y-input" value="0" />
+              <input id="y11n-offset-y" type="number" min="-4000" max="4000" step="1" class="num-input" data-ref="offset-y-input" value="0" />
               <button type="button" class="btn btn-compact" data-offset-step="y:1" aria-label="+1 Y offset pixel">+1</button>
               <button type="button" class="btn btn-compact" data-offset-step="y:10" aria-label="+10 Y offset pixels">+10</button>
             </div>
@@ -298,7 +314,7 @@ export function getComponentTemplate(): HTMLTemplateElement {
               <button type="button" class="btn btn-compact" data-warp-step="y:1" aria-label="+1 selected warp corner Y">+1</button>
               <button type="button" class="btn btn-compact" data-warp-step="y:10" aria-label="+10 selected warp corner Y">+10</button>
             </div>
-            <p class="inline-warning" data-ref="warp-error" hidden></p>
+            <p id="y11n-warp-error" class="inline-warning" data-ref="warp-error" hidden></p>
             <div class="segmented-wrap">
               <button type="button" class="btn btn-compact" data-action="reset-selected-warp">Reset Target Warp</button>
               <button type="button" class="btn btn-compact" data-action="reset-all-warps">Reset All</button>
@@ -319,8 +335,10 @@ export function getComponentTemplate(): HTMLTemplateElement {
         </div>
       </div>
 
-      <!-- Centralized Polite Live Region (debounced, non-duplicating) -->
+      <!-- Persistent Polite Live Regions (separated so unrelated results never overwrite each other) -->
       <div class="visually-hidden" aria-live="polite" aria-atomic="true" data-ref="live-announcer"></div>
+      <div class="visually-hidden" role="status" aria-live="polite" aria-atomic="true" data-ref="diff-status-live"></div>
+      <div class="visually-hidden" role="status" aria-live="polite" aria-atomic="true" data-ref="dataset-status-live"></div>
 
       <!-- Native Keyboard Shortcuts Dialog -->
       <dialog class="shortcuts-dialog" aria-labelledby="y11n-shortcuts-title" data-ref="shortcuts-dialog">

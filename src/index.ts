@@ -6,8 +6,12 @@ export {
   computeHomography,
   createDefaultQuad,
   isValidConvexQuad,
+  parseCssMatrix3d,
+  projectPoint,
 } from './core/homography';
 export {
+  clampPan,
+  computeContentBounds,
   computeFadePairOpacities,
   computeFadeSequence,
   computeFitScale,
@@ -15,6 +19,7 @@ export {
   computeOnionAllLayerOpacities,
   computeReferenceDimensions,
   getAnchorFactors,
+  getVisibleImageIndices,
   screenToWorld,
   worldToScreen,
   zoomAndPanPinch,
@@ -22,10 +27,12 @@ export {
 } from './core/math';
 export type {
   AnchorPoint,
+  Bounds2D,
   CompareImageInput,
   CompareMode,
   CompareState,
   CompareWarningDetail,
+  DiffRegionSummary,
   Dimensions,
   FadeScope,
   FitMode,
@@ -42,14 +49,28 @@ export type {
   ViewportTransform,
   WarpCornerKey,
 } from './types';
-export { MAX_IMAGES, MAX_ZOOM, MIN_IMAGES, MIN_ZOOM } from './types';
+export {
+  MAX_IMAGES,
+  MAX_OFFSET,
+  MAX_ZOOM,
+  MIN_IMAGES,
+  MIN_OFFSET,
+  MIN_ZOOM,
+} from './types';
 
 export const TAG_NAME = 'y11n-image-compare';
 
 export function defineY11nImageCompare(tagName: string = TAG_NAME): void {
-  if (typeof customElements !== 'undefined' && !customElements.get(tagName)) {
-    customElements.define(tagName, Y11nImageCompare);
+  if (typeof customElements === 'undefined' || customElements.get(tagName)) {
+    return;
   }
+  if (tagName === TAG_NAME && !customElements.get(TAG_NAME)) {
+    customElements.define(TAG_NAME, Y11nImageCompare);
+    return;
+  }
+  // Distinct subclass allows registering alternate custom tag names without throwing NotSupportedError
+  class Y11nImageCompareAlias extends Y11nImageCompare {}
+  customElements.define(tagName, Y11nImageCompareAlias);
 }
 
 defineY11nImageCompare();

@@ -40,6 +40,13 @@ export interface ImageOffset {
   y: number;
 }
 
+export interface Bounds2D {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
 export interface CompareImageInput {
   id?: string;
   src: string;
@@ -67,6 +74,7 @@ export interface ResolvedImage {
   naturalWidth: number;
   naturalHeight: number;
   retryToken: number;
+  requestKey: string;
 }
 
 export interface Dimensions {
@@ -92,6 +100,11 @@ export interface ImagePlacement {
   matrix3d: string | null;
 }
 
+export interface DiffRegionSummary {
+  region: string;
+  percentChanged: number;
+}
+
 export interface CompareWarningDetail {
   code: 'MAX_IMAGES_EXCEEDED' | 'INVALID_WARP_QUAD' | 'IMAGE_LOAD_ERROR';
   message: string;
@@ -110,6 +123,7 @@ export interface CompareState {
   anchor: AnchorPoint;
   theme: ThemeMode;
   accessibleLabel: string;
+  diffDescription: string;
 
   // Camera (world-space)
   zoom: number;
@@ -134,6 +148,8 @@ export interface CompareState {
   diffInvert: boolean;
   diffPercent: number | null;
   diffUnavailableReason: string | null;
+  diffSpatialSummary: string | null;
+  diffRegions: DiffRegionSummary[];
 
   // Visual helpers & ergonomics
   syncCrosshair: boolean;
@@ -159,6 +175,8 @@ export const MIN_IMAGES = 2;
 export const MAX_IMAGES = 6;
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 16;
+export const MIN_OFFSET = -4000;
+export const MAX_OFFSET = 4000;
 
 export const VALID_MODES: readonly CompareMode[] = [
   'side-by-side',

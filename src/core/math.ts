@@ -2,6 +2,8 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   type AnchorPoint,
+  type Bounds2D,
+  type CompareState,
   type Dimensions,
   type FitMode,
   type FitReference,
@@ -12,6 +14,9 @@ import {
   type ResolvedImage,
 } from '../types';
 import { computeCssMatrix3d, createDefaultQuad } from './homography';
+
+const MIN_FIT_SCALE = 1e-4;
+const MIN_SAFE_SCALE = 1e-5;
 
 export function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -48,7 +53,7 @@ export function getAnchorFactors(anchor: AnchorPoint): { ax: number; ay: number 
 export function computeReferenceDimensions(
   images: readonly ResolvedImage[],
   fitReference: FitReference,
-  activeIndex: number,
+  referenceIndex: number,
 ): Dimensions {
   const loaded = images.filter(
     (img) => img.status === 'loaded' && img.naturalWidth > 0 && img.naturalHeight > 0,
@@ -59,9 +64,14 @@ export function computeReferenceDimensions(
   }
 
   if (fitReference === 'base') {
-    const active = images[activeIndex];
-    if (active && active.status === 'loaded' && active.naturalWidth > 0 && active.naturalHeight > 0) {
-      return { width: active.naturalWidth, height: active.naturalHeight };
+    const baseImg = images[referenceIndex];
+    if (
+      baseImg &&
+      baseImg.status === 'loaded' &&
+      baseImg.naturalWidth > 0 &&
+      baseImg.naturalHeight > 0
+    ) {
+      return { width: baseImg.naturalWidth, height: baseImg.naturalHeight };
     }
     const first = loaded[0]!;
     return { width: first.naturalWidth, height: first.naturalHeight };
@@ -77,7 +87,6 @@ export function computeReferenceDimensions(
     return { width: maxW, height: maxH };
   }
 
-  // smallest
   let minW = Number.POSITIVE_INFINITY;
   let minH = Number.POSITIVE_INFINITY;
   for (const img of loaded) {
@@ -87,7 +96,11 @@ export function computeReferenceDimensions(
   return { width: minW, height: minH };
 }
 
-/** Computes the Auto-Fit scale factor for a viewport box and reference frame. */
+/**
+ * Computes the Auto-Fit scale factor for a viewport box and reference frame.
+ * Allowed to go below MIN_ZOOM (down to 1e-4) so very large images (e.g. 8000x6000)
+ * genuinely fit inside the stage without cropping.
+ */
 export function computeFitScale(
   viewport: Dimensions,
   ref: Dimensions,
@@ -96,7 +109,7 @@ export function computeFitScale(
   const availW = Math.max(1, viewport.width - padding * 2);
   const availH = Math.max(1, viewport.height - padding * 2);
   const scale = Math.min(availW / Math.max(1, ref.width), availH / Math.max(1, ref.height));
-  return clamp(scale, MIN_ZOOM, MAX_ZOOM);
+  return clamp(scale, MIN_FIT_SCALE, MAX_ZOOM);
 }
 
 /** Projects a world-space point (relative to reference frame top-left) to viewport CSS pixels. */
@@ -123,7 +136,7 @@ export function screenToWorld(
   panY: number,
   effectiveScale: number,
 ): Point2D {
-  const safeScale = Math.max(MIN_ZOOM / 10, effectiveScale);
+  const safeScale = Math.max(MIN_SAFE_SCALE, effectiveScale);
   return {
     x: (screenPt.x - viewport.width / 2) / safeScale + ref.width / 2 - panX,
     y: (screenPt.y - viewport.height / 2) / safeScale + ref.height / 2 - panY,
@@ -131,8 +144,66 @@ export function screenToWorld(
 }
 
 /**
- * Clamps world-space pan so at least 25% of the reference frame stays reachable
- * inside the viewport (prevents losing the image off-screen).
+ * Computes the union bounding box in world coordinates of the reference frame and
+ * all visible transformed images (including Actual-size overhangs, offsets, and warps).
+ */
+export function computeContentBounds(
+  images: readonly ResolvedImage[],
+  ref: Dimensions,
+  fit: FitMode,
+  anchor: AnchorPoint,
+  offsets: Readonly<Record<number, ImageOffset>>,
+  warps: Readonly<Record<number, Quad>>,
+  visibleIndices?: readonly number[],
+): Bounds2D {
+  let minX = 0;
+  let minY = 0;
+  let maxX = ref.width;
+  let maxY = ref.height;
+
+  const indices = visibleIndices ?? images.map((img) => img.index);
+  for (const idx of indices) {
+    const img = images[idx];
+    if (!img) continue;
+    const offset = offsets[idx] ?? { x: 0, y: 0 };
+    if (fit === 'warp') {
+      const quad = warps[idx] ?? createDefaultQuad(ref.width, ref.height);
+      for (const pt of quad) {
+        minX = Math.min(minX, pt.x + offset.x);
+        minY = Math.min(minY, pt.y + offset.y);
+        maxX = Math.max(maxX, pt.x + offset.x);
+        maxY = Math.max(maxY, pt.y + offset.y);
+      }
+      continue;
+    }
+
+    const imgW = img.naturalWidth || ref.width;
+    const imgH = img.naturalHeight || ref.height;
+    const placement = computeImagePlacement(imgW, imgH, ref, fit, anchor, offset, warps[idx]);
+    const left = placement.clipToRef ? Math.max(0, placement.x) : placement.x;
+    const top = placement.clipToRef ? Math.max(0, placement.y) : placement.y;
+    const right = placement.clipToRef
+      ? Math.min(ref.width, placement.x + placement.width * placement.scaleX)
+      : placement.x + placement.width * placement.scaleX;
+    const bottom = placement.clipToRef
+      ? Math.min(ref.height, placement.y + placement.height * placement.scaleY)
+      : placement.y + placement.height * placement.scaleY;
+
+    minX = Math.min(minX, left);
+    minY = Math.min(minY, top);
+    maxX = Math.max(maxX, right);
+    maxY = Math.max(maxY, bottom);
+  }
+
+  return { minX, minY, maxX, maxY };
+}
+
+/**
+ * Clamps world-space pan based on actual transformed visible-content bounds so that:
+ * 1. Every edge of any visible image (including Actual-size overhangs, offsets, and warp corners)
+ *    is reachable by panning.
+ * 2. At least `minOverlapPx` (up to half the visible content width/height) remains inside the
+ *    viewport so the content can never be lost completely off-screen.
  */
 export function clampPan(
   panX: number,
@@ -140,13 +211,28 @@ export function clampPan(
   viewport: Dimensions,
   ref: Dimensions,
   effectiveScale: number,
+  bounds?: Bounds2D,
 ): { panX: number; panY: number } {
-  const safeScale = Math.max(MIN_ZOOM / 10, effectiveScale);
-  const maxPanX = ref.width * 0.75 + (viewport.width / safeScale) * 0.25;
-  const maxPanY = ref.height * 0.75 + (viewport.height / safeScale) * 0.25;
+  const safeScale = Math.max(MIN_SAFE_SCALE, effectiveScale);
+  const b = bounds ?? { minX: 0, minY: 0, maxX: ref.width, maxY: ref.height };
+  const contentW = Math.max(1, b.maxX - b.minX);
+  const contentH = Math.max(1, b.maxY - b.minY);
+
+  const overlapX = Math.min(64, (contentW * safeScale) / 2, viewport.width / 2) / safeScale;
+  const overlapY = Math.min(64, (contentH * safeScale) / 2, viewport.height / 2) / safeScale;
+  const halfVpWorldX = viewport.width / (2 * safeScale);
+  const halfVpWorldY = viewport.height / (2 * safeScale);
+
+  // Keep content right edge >= left viewport edge + overlapX,
+  // and content left edge <= right viewport edge - overlapX.
+  const minPanX = ref.width / 2 - b.maxX - halfVpWorldX + overlapX;
+  const maxPanX = ref.width / 2 - b.minX + halfVpWorldX - overlapX;
+  const minPanY = ref.height / 2 - b.maxY - halfVpWorldY + overlapY;
+  const maxPanY = ref.height / 2 - b.minY + halfVpWorldY - overlapY;
+
   return {
-    panX: clamp(panX, -maxPanX, maxPanX),
-    panY: clamp(panY, -maxPanY, maxPanY),
+    panX: minPanX <= maxPanX ? clamp(panX, minPanX, maxPanX) : (minPanX + maxPanX) / 2,
+    panY: minPanY <= maxPanY ? clamp(panY, minPanY, maxPanY) : (minPanY + maxPanY) / 2,
   };
 }
 
@@ -162,8 +248,10 @@ export function zoomAroundScreenPoint(
   currentPanY: number,
   currentScale: number,
   targetZoom: number,
+  bounds?: Bounds2D,
+  minZoom = MIN_ZOOM,
 ): { zoom: number; panX: number; panY: number } {
-  const nextZoom = clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+  const nextZoom = clamp(targetZoom, Math.min(minZoom, MIN_ZOOM), MAX_ZOOM);
   const worldUnderCursor = screenToWorld(
     screenPt,
     viewport,
@@ -176,7 +264,7 @@ export function zoomAroundScreenPoint(
     (screenPt.x - viewport.width / 2) / nextZoom + ref.width / 2 - worldUnderCursor.x;
   const rawPanY =
     (screenPt.y - viewport.height / 2) / nextZoom + ref.height / 2 - worldUnderCursor.y;
-  const clamped = clampPan(rawPanX, rawPanY, viewport, ref, nextZoom);
+  const clamped = clampPan(rawPanX, rawPanY, viewport, ref, nextZoom, bounds);
   return {
     zoom: nextZoom,
     panX: clamped.panX,
@@ -197,8 +285,10 @@ export function zoomAndPanPinch(
   startPanY: number,
   startScale: number,
   targetZoom: number,
+  bounds?: Bounds2D,
+  minZoom = MIN_ZOOM,
 ): { zoom: number; panX: number; panY: number } {
-  const nextZoom = clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+  const nextZoom = clamp(targetZoom, Math.min(minZoom, MIN_ZOOM), MAX_ZOOM);
   const worldAnchor = screenToWorld(
     startMid,
     viewport,
@@ -211,7 +301,7 @@ export function zoomAndPanPinch(
     (currentMid.x - viewport.width / 2) / nextZoom + ref.width / 2 - worldAnchor.x;
   const rawPanY =
     (currentMid.y - viewport.height / 2) / nextZoom + ref.height / 2 - worldAnchor.y;
-  const clamped = clampPan(rawPanX, rawPanY, viewport, ref, nextZoom);
+  const clamped = clampPan(rawPanX, rawPanY, viewport, ref, nextZoom, bounds);
   return {
     zoom: nextZoom,
     panX: clamped.panX,
@@ -256,13 +346,9 @@ export function computeImagePlacement(
         matrix3d,
       };
     }
-    // Fallback to stretch if warp matrix somehow fails
   }
 
   if (fit === 'stretch' || fit === 'warp') {
-    // Use non-uniform CSS scale(scaleX, scaleY) on natural dimensions so BOTH
-    // raster images AND SVGs (whose default preserveAspectRatio is "xMidYMid meet")
-    // genuinely stretch edge-to-edge to match the reference frame.
     return {
       x: offset.x,
       y: offset.y,
@@ -307,9 +393,10 @@ export function computeImagePlacement(
 }
 
 /**
- * Computes layer opacities for Fade mode with ZERO checkerboard bleed-through on opaque images:
- * Base stays at opacity 1 while t < 1 (dropping to 0 at t === 1 so transparent parts of top
- * image don't expose base), while top fades cleanly from 0 -> 1.
+ * Computes true continuous crossfade weights `(1 - t)` and `t` for Fade Pair mode.
+ * Paired with `mix-blend-mode: plus-lighter` inside an isolated fade group, this yields:
+ * - Zero checkerboard bleed on overlapping opaque pixels (`(1 - t) + t = 1`), AND
+ * - Smooth continuous fade with zero 99%->100% snap on transparent or mismatched-size edges.
  */
 export function computeFadePairOpacities(fadePercent: number): {
   baseOpacity: number;
@@ -317,13 +404,13 @@ export function computeFadePairOpacities(fadePercent: number): {
 } {
   const t = clamp(fadePercent, 0, 100) / 100;
   return {
-    baseOpacity: t >= 1 ? 0 : 1,
-    compareOpacity: t,
+    baseOpacity: Number((1 - t).toFixed(6)),
+    compareOpacity: Number(t.toFixed(6)),
   };
 }
 
 /**
- * Computes which two images and opacities are active in Fade Sequence mode across N images.
+ * Computes which two images and continuous crossfade weights are active in Fade Sequence mode.
  */
 export function computeFadeSequence(
   fadePercent: number,
@@ -345,27 +432,87 @@ export function computeFadeSequence(
   return {
     lowerIndex,
     upperIndex,
-    lowerOpacity: localT >= 1 ? 0 : 1,
-    upperOpacity: localT,
+    lowerOpacity: Number((1 - localT).toFixed(6)),
+    upperOpacity: Number(localT.toFixed(6)),
   };
 }
 
 /**
- * Computes equal-weight normalized opacities for Onion Skin "All Layers" mode so
- * stacking 3-6 images never washes out the Base image to ~3%.
+ * Computes source-over CSS opacities for Onion Skin "All Layers" mode so that all M visible
+ * overlays receive EXACT equal final composited weight at EVERY master opacity 0%..100%.
  *
- * For visible overlay k (1-indexed above Base):
- *   opacity_k = (masterOpacity / 100) / (k + 1)
+ * Target final weights:
+ *   each overlay w = (master / 100) / (M + 1)
+ *   base        w0 = 1 - M * w
+ * Exact Porter-Duff source-over opacity for k-th stacked overlay (k = 1..M):
+ *   alpha_k = w / (w0 + k * w)
  */
 export function computeOnionAllLayerOpacities(
   visibleOverlayIndices: readonly number[],
   masterOpacityPercent: number,
 ): Record<number, number> {
-  const master = clamp(masterOpacityPercent, 0, 100) / 100;
+  const m = clamp(masterOpacityPercent, 0, 100) / 100;
+  const M = visibleOverlayIndices.length;
   const result: Record<number, number> = {};
+  if (M === 0) return result;
+
+  const w = m / (M + 1);
+  const w0 = 1 - M * w;
+
   visibleOverlayIndices.forEach((imgIndex, orderIdx) => {
     const k = orderIdx + 1;
-    result[imgIndex] = master / (k + 1);
+    const denom = w0 + k * w;
+    result[imgIndex] = denom > 0 ? w / denom : 0;
   });
   return result;
+}
+
+/**
+ * Single source of truth for which image indices have non-zero visual contribution
+ * in the active comparison mode (used by StageRenderer, Warp target eligibility, and Pan bounds).
+ */
+export function getVisibleImageIndices(state: CompareState): number[] {
+  const count = state.images.length;
+  if (count === 0) return [];
+
+  if (state.mode === 'side-by-side') {
+    return state.images.map((img) => img.index);
+  }
+  if (state.mode === 'toggle') {
+    return [clamp(state.activeIndex, 0, count - 1)];
+  }
+  if (state.mode === 'fade') {
+    if (state.fadeScope === 'sequence' && count > 2) {
+      const seq = computeFadeSequence(state.fade, count);
+      const out: number[] = [];
+      if (seq.lowerOpacity > 0) out.push(seq.lowerIndex);
+      if (seq.upperIndex !== seq.lowerIndex && seq.upperOpacity > 0) out.push(seq.upperIndex);
+      return out.length > 0 ? out : [seq.lowerIndex];
+    }
+    const pair = computeFadePairOpacities(state.fade);
+    const out: number[] = [];
+    if (pair.baseOpacity > 0) out.push(state.activeIndex);
+    if (pair.compareOpacity > 0) out.push(state.compareIndex);
+    return out.length > 0 ? out : [state.activeIndex];
+  }
+  if (state.mode === 'onion-skin') {
+    const out = [state.activeIndex];
+    if (state.onionOpacity <= 0) return out;
+    if (state.onionScope === 'all' && count > 2) {
+      for (let i = 0; i < count; i++) {
+        if (i !== state.activeIndex && state.onionLayerVisibility[i] !== false) {
+          out.push(i);
+        }
+      }
+      return out;
+    }
+    if (state.compareIndex !== state.activeIndex) {
+      out.push(state.compareIndex);
+    }
+    return out;
+  }
+  // difference
+  return state.compareIndex !== state.activeIndex
+    ? [state.activeIndex, state.compareIndex]
+    : [state.activeIndex];
 }

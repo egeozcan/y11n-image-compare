@@ -4,6 +4,7 @@ import {
   computeHomography,
   createDefaultQuad,
   isValidConvexQuad,
+  parseCssMatrix3d,
   projectPoint,
 } from '../../src/core/homography';
 import type { Quad } from '../../src/types';
@@ -84,5 +85,28 @@ describe('homography', () => {
     expect(isValidConvexQuad(collapsed)).toBe(false);
     expect(computeCssMatrix3d(400, 300, bowTie)).toBeNull();
     expect(computeCssMatrix3d(400, 300, concave)).toBeNull();
+  });
+
+  it('preserves sub-pixel corner accuracy after CSS matrix3d serialization even near collinear perspective', () => {
+    const nearCollinear: Quad = [
+      { x: 399, y: 300 },
+      { x: 800, y: 0 },
+      { x: 800, y: 600 },
+      { x: 0, y: 600 },
+    ];
+    const css = computeCssMatrix3d(800, 600, nearCollinear);
+    expect(css).not.toBeNull();
+    const parsed = parseCssMatrix3d(css!);
+    expect(parsed).not.toBeNull();
+
+    const pTL = projectPoint(parsed!, { x: 0, y: 0 });
+    const pTR = projectPoint(parsed!, { x: 800, y: 0 });
+    const pBR = projectPoint(parsed!, { x: 800, y: 600 });
+    const pBL = projectPoint(parsed!, { x: 0, y: 600 });
+
+    expect(Math.hypot(pTL.x - 399, pTL.y - 300)).toBeLessThan(0.1);
+    expect(Math.hypot(pTR.x - 800, pTR.y - 0)).toBeLessThan(0.1);
+    expect(Math.hypot(pBR.x - 800, pBR.y - 600)).toBeLessThan(0.1);
+    expect(Math.hypot(pBL.x - 0, pBL.y - 600)).toBeLessThan(0.1);
   });
 });

@@ -1,19 +1,29 @@
+import { createDefaultQuad } from '../core/homography';
 import {
   clampPan,
+  computeContentBounds,
+  computeFitScale,
   computeReferenceDimensions,
+  getVisibleImageIndices,
   screenToWorld,
   zoomAndPanPinch,
   zoomAroundScreenPoint,
 } from '../core/math';
-import { canCompare } from '../core/state';
-import type { CompareState, Point2D, WarpCornerKey } from '../types';
+import { canCompare, getImageOffset, getImageWarp } from '../core/state';
+import { MIN_ZOOM, type CompareState, type Point2D, type WarpCornerKey } from '../types';
 import type { StageRenderer } from './stage-renderer';
 
 const CLICK_MOVE_THRESHOLD_PX = 6;
-const CLICK_MAX_DURATION_MS = 400;
 const KEYBOARD_PAN_STEP = 20;
 const KEYBOARD_PAN_FAST_STEP = 80;
 const ZOOM_FACTOR = 1.25;
+
+const CORNER_INDEX: Record<WarpCornerKey, 0 | 1 | 2 | 3> = {
+  tl: 0,
+  tr: 1,
+  br: 2,
+  bl: 3,
+};
 
 export interface PointerControllerCallbacks {
   getState: () => CompareState;
@@ -27,7 +37,10 @@ export interface PointerControllerCallbacks {
   onSelectIndex: (index: number) => void;
   onCrosshairMove: (worldPt: Point2D | null) => void;
   onWarpCornerSelect: (corner: WarpCornerKey) => void;
-  onWarpCornerMove: (corner: WarpCornerKey, worldPt: Point2D) => void;
+  onWarpDragStart: (corner: WarpCornerKey) => void;
+  onWarpCornerPreview: (corner: WarpCornerKey, worldPt: Point2D) => void;
+  onWarpDragCommit: (corner: WarpCornerKey) => void;
+  onWarpDragCancel: () => void;
   onWarpCornerNudge: (corner: WarpCornerKey, dx: number, dy: number) => void;
   onWarpCornerReset: (corner: WarpCornerKey) => void;
   onWarpCornerFocus: (corner: WarpCornerKey) => void;
@@ -51,13 +64,14 @@ export class PointerController {
   private readonly activePointers = new Map<number, ActivePointer>();
   private dragStart: {
     pointerId: number;
+    pointerType: string;
     startX: number;
     startY: number;
     startPanX: number;
     startPanY: number;
-    startTime: number;
     paneIndex?: number;
     moved: boolean;
+    canPan: boolean;
   } | null = null;
 
   private pinchStart: {
@@ -74,6 +88,9 @@ export class PointerController {
     pointerId: number;
     corner: WarpCornerKey;
     paneIndex?: number;
+    startPointerWorld: Point2D;
+    startCornerWorld: Point2D;
+    handleEl: HTMLButtonElement;
   } | null = null;
 
   constructor(
@@ -98,19 +115,24 @@ export class PointerController {
     this.stageViewport.addEventListener('wheel', this.handleWheel, { passive: false });
     this.stageViewport.addEventListener('keydown', this.handleStageKeyDown);
 
+    this.warpOverlay.addEventListener('click', this.handleWarpClick);
     this.warpOverlay.addEventListener('pointerdown', this.handleWarpPointerDown);
     this.warpOverlay.addEventListener('pointermove', this.handleWarpPointerMove);
     this.warpOverlay.addEventListener('pointerup', this.handleWarpPointerUp);
-    this.warpOverlay.addEventListener('pointercancel', this.handleWarpPointerUp);
+    this.warpOverlay.addEventListener('pointercancel', this.handleWarpPointerCancel);
+    this.warpOverlay.addEventListener('lostpointercapture', this.handleWarpLostCapture);
     this.warpOverlay.addEventListener('keydown', this.handleWarpKeyDown);
     this.warpOverlay.addEventListener('focusin', this.handleWarpFocusIn);
   }
 
   public resetInteractionState(): void {
+    if (this.warpDrag) {
+      this.warpDrag = null;
+      this.cb.onWarpDragCancel();
+    }
     this.activePointers.clear();
     this.dragStart = null;
     this.pinchStart = null;
-    this.warpDrag = null;
     this.stageViewport.classList.remove('is-dragging');
     this.cb.onDraggingChange(false);
   }
@@ -125,17 +147,19 @@ export class PointerController {
     this.stageViewport.removeEventListener('wheel', this.handleWheel);
     this.stageViewport.removeEventListener('keydown', this.handleStageKeyDown);
 
+    this.warpOverlay.removeEventListener('click', this.handleWarpClick);
     this.warpOverlay.removeEventListener('pointerdown', this.handleWarpPointerDown);
     this.warpOverlay.removeEventListener('pointermove', this.handleWarpPointerMove);
     this.warpOverlay.removeEventListener('pointerup', this.handleWarpPointerUp);
-    this.warpOverlay.removeEventListener('pointercancel', this.handleWarpPointerUp);
+    this.warpOverlay.removeEventListener('pointercancel', this.handleWarpPointerCancel);
+    this.warpOverlay.removeEventListener('lostpointercapture', this.handleWarpLostCapture);
     this.warpOverlay.removeEventListener('keydown', this.handleWarpKeyDown);
     this.warpOverlay.removeEventListener('focusin', this.handleWarpFocusIn);
   }
 
   private isInteractiveTarget(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false;
-    return target.closest('button, input, select, textarea, a, label, .sbs-pane-header') !== null;
+    return target.closest('button, input, select, textarea, a, label, summary, .sbs-pane-header, .error-banner, .error-card') !== null;
   }
 
   private findPaneIndex(target: EventTarget | null): number | undefined {
@@ -146,6 +170,10 @@ export class PointerController {
     return Number.isFinite(parsed) ? parsed : undefined;
   }
 
+  /**
+   * Converts viewport client coordinates into local unscaled CSS pixels so
+   * CSS-transformed/scaled hosts map pointer coordinates accurately.
+   */
   private getLocalPoint(
     clientX: number,
     clientY: number,
@@ -157,11 +185,32 @@ export class PointerController {
         ? (this.renderer.getPaneViewport(paneIndex) ?? this.stageViewport)
         : this.stageViewport;
     const rect = vpEl.getBoundingClientRect();
-    const width = rect.width > 10 ? rect.width : 640;
-    const height = rect.height > 10 ? rect.height : 420;
+    const layoutDims = this.renderer.getViewportDimensions(state, paneIndex);
+    const scaleX = rect.width > 0 ? layoutDims.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? layoutDims.height / rect.height : 1;
     return {
-      point: { x: clientX - rect.left, y: clientY - rect.top },
-      viewport: { width, height },
+      point: {
+        x: (clientX - rect.left) * scaleX,
+        y: (clientY - rect.top) * scaleY,
+      },
+      viewport: layoutDims,
+    };
+  }
+
+  private getContentBounds(state: CompareState) {
+    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const visible = getVisibleImageIndices(state);
+    return {
+      ref,
+      bounds: computeContentBounds(
+        state.images,
+        ref,
+        state.fit,
+        state.anchor,
+        state.offsets,
+        state.warps,
+        visible,
+      ),
     };
   }
 
@@ -169,20 +218,22 @@ export class PointerController {
     const state = this.cb.getState();
     if (!canCompare(state)) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    // Never initiate pan/toggle when clicking pane header buttons or error Retry buttons
     if (this.isInteractiveTarget(e.target)) return;
 
     const paneIndex = this.findPaneIndex(e.target);
     this.activePointers.set(e.pointerId, { id: e.pointerId, x: e.clientX, y: e.clientY });
 
-    try {
-      this.stageViewport.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore in synthetic test environments
+    // For touch at Fit, avoid capturing single-finger gestures so native page scrolling works cleanly
+    const isTouchAtFit = e.pointerType === 'touch' && state.isFit && this.activePointers.size === 1;
+    if (!isTouchAtFit) {
+      try {
+        this.stageViewport.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore in synthetic test environments
+      }
     }
 
     if (this.activePointers.size === 2) {
-      // Start 2-finger pinch zoom
       const pts = [...this.activePointers.values()];
       const p1 = pts[0]!;
       const p2 = pts[1]!;
@@ -205,13 +256,15 @@ export class PointerController {
     if (this.activePointers.size === 1) {
       this.dragStart = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         startX: e.clientX,
         startY: e.clientY,
         startPanX: state.panX,
         startPanY: state.panY,
-        startTime: Date.now(),
         paneIndex,
         moved: false,
+        // Reserve one-finger vertical touch swipes at Fit for native page scrolling
+        canPan: !(e.pointerType === 'touch' && state.isFit),
       };
     }
   };
@@ -220,7 +273,6 @@ export class PointerController {
     const state = this.cb.getState();
     if (!canCompare(state)) return;
 
-    // Update synced crosshair in Side-by-Side mode on hover
     if (state.mode === 'side-by-side' && state.syncCrosshair && !this.dragStart && !this.pinchStart) {
       const paneIndex = this.findPaneIndex(e.target);
       if (paneIndex !== undefined && !this.isInteractiveTarget(e.target)) {
@@ -238,7 +290,7 @@ export class PointerController {
       this.activePointers.set(e.pointerId, { id: e.pointerId, x: e.clientX, y: e.clientY });
     }
 
-    // Pinch zoom + simultaneous two-finger midpoint pan
+    // Two-finger pinch zoom + midpoint translation pan
     if (this.pinchStart && this.activePointers.size >= 2) {
       const pts = [...this.activePointers.values()];
       const p1 = pts[0]!;
@@ -248,7 +300,7 @@ export class PointerController {
       const targetZoom = this.pinchStart.startZoom * ratio;
       const midClientX = (p1.x + p2.x) / 2;
       const midClientY = (p1.y + p2.y) / 2;
-      const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+      const { ref, bounds } = this.getContentBounds(state);
       const startLocal = this.getLocalPoint(
         this.pinchStart.midX,
         this.pinchStart.midY,
@@ -261,6 +313,7 @@ export class PointerController {
         state,
         this.pinchStart.paneIndex,
       );
+      const fitScale = computeFitScale(currentLocal.viewport, ref);
       const result = zoomAndPanPinch(
         startLocal.point,
         currentLocal.point,
@@ -270,6 +323,8 @@ export class PointerController {
         this.pinchStart.startPanY,
         this.pinchStart.startZoom,
         targetZoom,
+        bounds,
+        Math.min(MIN_ZOOM, fitScale),
       );
       this.cb.onZoom(result.zoom, result.panX, result.panY);
       return;
@@ -283,20 +338,30 @@ export class PointerController {
 
       if (!this.dragStart.moved && travel >= CLICK_MOVE_THRESHOLD_PX) {
         this.dragStart.moved = true;
-        this.stageViewport.classList.add('is-dragging');
-        this.cb.onDraggingChange(true);
+        if (this.dragStart.canPan) {
+          this.stageViewport.classList.add('is-dragging');
+          this.cb.onDraggingChange(true);
+        }
       }
 
-      if (this.dragStart.moved) {
-        const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+      if (this.dragStart.moved && this.dragStart.canPan) {
+        const { ref, bounds } = this.getContentBounds(state);
+        const vpEl =
+          state.mode === 'side-by-side' && this.dragStart.paneIndex !== undefined
+            ? (this.renderer.getPaneViewport(this.dragStart.paneIndex) ?? this.stageViewport)
+            : this.stageViewport;
+        const rect = vpEl.getBoundingClientRect();
         const vp = this.renderer.getViewportDimensions(state, this.dragStart.paneIndex);
+        const cssScaleX = rect.width > 0 ? vp.width / rect.width : 1;
+        const cssScaleY = rect.height > 0 ? vp.height / rect.height : 1;
         const scale = this.renderer.getEffectiveScale(state, this.dragStart.paneIndex);
         const clamped = clampPan(
-          this.dragStart.startPanX + dx / scale,
-          this.dragStart.startPanY + dy / scale,
+          this.dragStart.startPanX + (dx * cssScaleX) / scale,
+          this.dragStart.startPanY + (dy * cssScaleY) / scale,
           vp,
           ref,
           scale,
+          bounds,
         );
         this.cb.onPan(clamped.panX, clamped.panY);
       }
@@ -316,17 +381,22 @@ export class PointerController {
     }
 
     if (this.dragStart && this.dragStart.pointerId === e.pointerId) {
-      const duration = Date.now() - this.dragStart.startTime;
-      const wasClick =
-        e.type === 'pointerup' &&
-        !this.dragStart.moved &&
-        duration <= CLICK_MAX_DURATION_MS;
+      // WCAG 2.5.2 Pointer Cancellation: verify release occurred INSIDE the viewport bounds
+      // and do not impose an arbitrary hold-duration deadline.
+      const vpRect = this.stageViewport.getBoundingClientRect();
+      const releasedInside =
+        vpRect.width === 0 ||
+        (e.clientX >= vpRect.left &&
+          e.clientX <= vpRect.right &&
+          e.clientY >= vpRect.top &&
+          e.clientY <= vpRect.bottom);
+
+      const wasClick = e.type === 'pointerup' && !this.dragStart.moved && releasedInside;
 
       this.dragStart = null;
       this.stageViewport.classList.remove('is-dragging');
       this.cb.onDraggingChange(false);
 
-      // Click-to-toggle with clean click-vs-drag disambiguation
       if (wasClick && canCompare(state) && state.mode === 'toggle') {
         this.cb.onToggleStep(e.shiftKey ? -1 : 1);
       }
@@ -350,16 +420,15 @@ export class PointerController {
     const state = this.cb.getState();
     if (!canCompare(state)) return;
 
-    // Ctrl/Cmd + wheel (including trackpad pinch-to-zoom) ALWAYS zooms.
-    // Plain wheel scrolls the page normally unless opt-in wheelToZoom is enabled.
     const shouldZoom = e.ctrlKey || e.metaKey || state.wheelToZoom;
     if (!shouldZoom) return;
 
     e.preventDefault();
     const paneIndex = this.findPaneIndex(e.target);
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const { ref, bounds } = this.getContentBounds(state);
     const { point, viewport } = this.getLocalPoint(e.clientX, e.clientY, state, paneIndex);
     const currentScale = this.renderer.getEffectiveScale(state, paneIndex);
+    const fitScale = computeFitScale(viewport, ref);
     const deltaPx =
       e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
     const zoomMultiplier = Math.exp(-deltaPx * 0.0025);
@@ -371,21 +440,22 @@ export class PointerController {
       state.panY,
       currentScale,
       currentScale * zoomMultiplier,
+      bounds,
+      Math.min(MIN_ZOOM, fitScale),
     );
     this.cb.onZoom(result.zoom, result.panX, result.panY);
   };
 
   /**
-   * WCAG 2.1.4 Character Key Shortcuts compliance:
-   * Single-character shortcuts ONLY activate when the stage viewport element itself
-   * is the active element inside the shadow root AND shortcuts are enabled.
+   * WCAG 2.1.4 Character Key Shortcuts & WCAG 2.3.1 Three Flashes:
+   * - Single-character shortcuts ONLY activate when stageViewport itself has focus.
+   * - Discrete image-switching keys ignore `e.repeat` to prevent rapid flashing.
    */
   private readonly handleStageKeyDown = (e: KeyboardEvent): void => {
     const state = this.cb.getState();
     if (this.shadow.activeElement !== this.stageViewport) return;
     if (!canCompare(state)) return;
 
-    // Non-character spatial keys (Arrows, Space/Enter in toggle mode) always work on focused stage
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       const stepPx = e.shiftKey ? KEYBOARD_PAN_FAST_STEP : KEYBOARD_PAN_STEP;
@@ -393,20 +463,20 @@ export class PointerController {
       const deltaWorld = stepPx / scale;
       const dx = e.key === 'ArrowLeft' ? deltaWorld : e.key === 'ArrowRight' ? -deltaWorld : 0;
       const dy = e.key === 'ArrowUp' ? deltaWorld : e.key === 'ArrowDown' ? -deltaWorld : 0;
-      const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+      const { ref, bounds } = this.getContentBounds(state);
       const vp = this.renderer.getViewportDimensions(state);
-      const clamped = clampPan(state.panX + dx, state.panY + dy, vp, ref, scale);
+      const clamped = clampPan(state.panX + dx, state.panY + dy, vp, ref, scale, bounds);
       this.cb.onPan(clamped.panX, clamped.panY);
       return;
     }
 
     if ((e.key === ' ' || e.key === 'Enter') && state.mode === 'toggle') {
       e.preventDefault();
+      if (e.repeat) return;
       this.cb.onToggleStep(e.shiftKey ? -1 : 1);
       return;
     }
 
-    // Single-character shortcuts respect the user-configurable disable toggle
     if (!state.shortcutsEnabled) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -427,9 +497,11 @@ export class PointerController {
       this.cb.onZoomActual();
     } else if (e.key === '[') {
       e.preventDefault();
+      if (e.repeat) return;
       this.cb.onToggleStep(-1);
     } else if (e.key === ']') {
       e.preventDefault();
+      if (e.repeat) return;
       this.cb.onToggleStep(1);
     } else if (e.key === '?') {
       e.preventDefault();
@@ -438,12 +510,22 @@ export class PointerController {
       const idx = Number(e.key) - 1;
       if (idx < state.images.length) {
         e.preventDefault();
+        if (e.repeat) return;
         this.cb.onSelectIndex(idx);
       }
     }
   };
 
-  // ---------- Sibling Warp Handle Drag & Keyboard ----------
+  // ---------- Sibling Warp Handle Click, Drag (Grab-Offset & Cancel), & Keyboard ----------
+
+  private readonly handleWarpClick = (e: MouseEvent): void => {
+    const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
+    if (!target) return;
+    const corner = target.dataset['corner'] as WarpCornerKey | undefined;
+    if (!corner) return;
+    e.stopPropagation();
+    this.cb.onWarpCornerSelect(corner);
+  };
 
   private readonly handleWarpPointerDown = (e: PointerEvent): void => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -455,10 +537,27 @@ export class PointerController {
 
     e.stopPropagation();
     const state = this.cb.getState();
-    this.cb.onWarpCornerSelect(corner);
-
     const paneIndex = state.mode === 'side-by-side' ? state.warpTargetIndex : undefined;
-    this.warpDrag = { pointerId: e.pointerId, corner, paneIndex };
+    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const { point, viewport } = this.getLocalPoint(e.clientX, e.clientY, state, paneIndex);
+    const scale = this.renderer.getEffectiveScale(state, paneIndex);
+    const startPointerWorld = screenToWorld(point, viewport, ref, state.panX, state.panY, scale);
+
+    const quad = getImageWarp(state, state.warpTargetIndex) ?? createDefaultQuad(ref.width, ref.height);
+    const offset = getImageOffset(state, state.warpTargetIndex);
+    const currentCorner = quad[CORNER_INDEX[corner]];
+    const startCornerWorld = { x: currentCorner.x + offset.x, y: currentCorner.y + offset.y };
+
+    // Snapshot before drag so pointercancel / lostpointercapture / Escape restores cleanly
+    this.cb.onWarpDragStart(corner);
+    this.warpDrag = {
+      pointerId: e.pointerId,
+      corner,
+      paneIndex,
+      startPointerWorld,
+      startCornerWorld,
+      handleEl: target,
+    };
     try {
       target.setPointerCapture(e.pointerId);
     } catch {
@@ -479,30 +578,59 @@ export class PointerController {
       this.warpDrag.paneIndex,
     );
     const scale = this.renderer.getEffectiveScale(state, this.warpDrag.paneIndex);
-    const worldPt = screenToWorld(point, viewport, ref, state.panX, state.panY, scale);
-    const offset = state.offsets[state.warpTargetIndex] ?? { x: 0, y: 0 };
-    this.cb.onWarpCornerMove(this.warpDrag.corner, {
-      x: Math.round(worldPt.x - offset.x),
-      y: Math.round(worldPt.y - offset.y),
+    const currentPointerWorld = screenToWorld(point, viewport, ref, state.panX, state.panY, scale);
+    const offset = getImageOffset(state, state.warpTargetIndex);
+
+    // Preserve the exact grab point relative to handle center
+    const deltaX = currentPointerWorld.x - this.warpDrag.startPointerWorld.x;
+    const deltaY = currentPointerWorld.y - this.warpDrag.startPointerWorld.y;
+    this.cb.onWarpCornerPreview(this.warpDrag.corner, {
+      x: Math.round(this.warpDrag.startCornerWorld.x + deltaX - offset.x),
+      y: Math.round(this.warpDrag.startCornerWorld.y + deltaY - offset.y),
     });
   };
 
   private readonly handleWarpPointerUp = (e: PointerEvent): void => {
     if (!this.warpDrag || this.warpDrag.pointerId !== e.pointerId) return;
     e.stopPropagation();
-    const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
+    const { corner, handleEl } = this.warpDrag;
+    this.warpDrag = null;
     try {
-      if (target && target.hasPointerCapture(e.pointerId)) {
-        target.releasePointerCapture(e.pointerId);
+      if (handleEl.hasPointerCapture(e.pointerId)) {
+        handleEl.releasePointerCapture(e.pointerId);
       }
     } catch {
       // Ignore
     }
+    this.cb.onWarpDragCommit(corner);
+    this.cb.onDraggingChange(false);
+  };
+
+  private readonly handleWarpPointerCancel = (e: PointerEvent): void => {
+    if (!this.warpDrag || this.warpDrag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const { handleEl } = this.warpDrag;
     this.warpDrag = null;
+    try {
+      if (handleEl.hasPointerCapture(e.pointerId)) {
+        handleEl.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    this.cb.onWarpDragCancel();
+    this.cb.onDraggingChange(false);
+  };
+
+  private readonly handleWarpLostCapture = (e: PointerEvent): void => {
+    if (!this.warpDrag || this.warpDrag.pointerId !== e.pointerId) return;
+    this.warpDrag = null;
+    this.cb.onWarpDragCancel();
     this.cb.onDraggingChange(false);
   };
 
   private readonly handleWarpFocusIn = (e: FocusEvent): void => {
+    if (this.warpDrag) return;
     const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
     if (!target) return;
     const corner = target.dataset['corner'] as WarpCornerKey | undefined;
@@ -511,6 +639,23 @@ export class PointerController {
   };
 
   private readonly handleWarpKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape' && this.warpDrag) {
+      e.preventDefault();
+      e.stopPropagation();
+      const { handleEl, pointerId } = this.warpDrag;
+      this.warpDrag = null;
+      try {
+        if (handleEl.hasPointerCapture(pointerId)) {
+          handleEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      this.cb.onWarpDragCancel();
+      this.cb.onDraggingChange(false);
+      return;
+    }
+
     const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
     if (!target) return;
     const corner = target.dataset['corner'] as WarpCornerKey | undefined;

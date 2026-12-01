@@ -20,6 +20,16 @@ import {
 } from '../types';
 import { clamp } from './math';
 
+export function buildImageRequestKey(
+  item: Pick<
+    CompareImageInput,
+    'src' | 'srcset' | 'sizes' | 'crossorigin' | 'referrerpolicy'
+  >,
+  retryToken: number,
+): string {
+  return `${item.src}|${item.srcset ?? ''}|${item.sizes ?? ''}|${item.crossorigin ?? ''}|${item.referrerpolicy ?? ''}|${retryToken}`;
+}
+
 export function parseMode(value: string | null): CompareMode {
   return VALID_MODES.includes(value as CompareMode)
     ? (value as CompareMode)
@@ -80,6 +90,7 @@ export function createInitialState(): CompareState {
     anchor: 'center',
     theme: 'auto',
     accessibleLabel: 'Image comparison',
+    diffDescription: '',
 
     zoom: 0,
     isFit: true,
@@ -101,6 +112,8 @@ export function createInitialState(): CompareState {
     diffInvert: false,
     diffPercent: null,
     diffUnavailableReason: null,
+    diffSpatialSummary: null,
+    diffRegions: [],
 
     syncCrosshair: true,
     crispPixels: false,
@@ -122,7 +135,8 @@ export function createInitialState(): CompareState {
 
 /**
  * Resolves incoming image inputs, enforcing the maximum of 6 images while
- * preserving existing natural dimensions/load status when `src` hasn't changed.
+ * preserving existing natural dimensions/load status only when the full
+ * source identity (src, srcset, sizes, crossorigin, referrerpolicy) matches.
  */
 export function resolveImages(
   inputs: readonly CompareImageInput[],
@@ -136,15 +150,18 @@ export function resolveImages(
   const clampedCount = totalSuppliedCount > MAX_IMAGES;
   const slice = inputs.slice(0, MAX_IMAGES);
 
-  const prevBySrc = new Map<string, ResolvedImage>();
+  const prevByIdentity = new Map<string, ResolvedImage>();
   for (const prev of previous) {
-    prevBySrc.set(`${prev.index}:${prev.src}`, prev);
+    const baseIdentity = buildImageRequestKey(prev, 0);
+    prevByIdentity.set(`${prev.index}:${baseIdentity}`, prev);
   }
 
   const images: ResolvedImage[] = slice.map((item, index) => {
-    const existing = prevBySrc.get(`${index}:${item.src}`);
+    const baseIdentity = buildImageRequestKey(item, 0);
+    const existing = prevByIdentity.get(`${index}:${baseIdentity}`);
     const label = item.label?.trim() || item.alt.trim() || `Image ${index + 1}`;
     const alt = item.alt.trim() || label;
+    const retryToken = existing ? existing.retryToken : 0;
     return {
       id: item.id || `y11n-img-${index}`,
       index,
@@ -158,7 +175,8 @@ export function resolveImages(
       status: existing ? existing.status : 'loading',
       naturalWidth: existing ? existing.naturalWidth : 0,
       naturalHeight: existing ? existing.naturalHeight : 0,
-      retryToken: existing ? existing.retryToken : 0,
+      retryToken,
+      requestKey: buildImageRequestKey(item, retryToken),
     };
   });
 
@@ -166,7 +184,7 @@ export function resolveImages(
 }
 
 /**
- * Reconciles activeIndex, compareIndex, offsetTargetIndex, warpTargetIndex,
+ * Reconciles activeIndex, compareIndex, referenceIndex, offsetTargetIndex, warpTargetIndex,
  * and onionLayerVisibility after an image list update or index change.
  * Guarantees activeIndex !== compareIndex whenever N >= 2.
  */
@@ -208,11 +226,15 @@ export function reconcileSelection(
 
   if (nextActive === nextCompare) {
     if (desiredActive !== undefined && desiredCompare === undefined) {
-      // User moved active onto compare -> auto-swap compare to previous active
-      nextCompare = prevActive !== nextActive ? clamp(prevActive, 0, count - 1) : (nextActive + 1) % count;
+      nextCompare =
+        prevActive !== nextActive
+          ? clamp(prevActive, 0, count - 1)
+          : (nextActive + 1) % count;
     } else if (desiredCompare !== undefined && desiredActive === undefined) {
-      // User moved compare onto active -> auto-swap active to previous compare
-      nextActive = prevCompare !== nextCompare ? clamp(prevCompare, 0, count - 1) : (nextCompare + 1) % count;
+      nextActive =
+        prevCompare !== nextCompare
+          ? clamp(prevCompare, 0, count - 1)
+          : (nextCompare + 1) % count;
     } else {
       nextCompare = (nextActive + 1) % count;
     }
@@ -224,7 +246,6 @@ export function reconcileSelection(
   state.offsetTargetIndex = clamp(state.offsetTargetIndex, 0, count - 1);
   state.warpTargetIndex = clamp(state.warpTargetIndex, 0, count - 1);
 
-  // Ensure onion layer visibility has defaults for all loaded slots
   for (let i = 0; i < count; i++) {
     if (state.onionLayerVisibility[i] === undefined) {
       state.onionLayerVisibility[i] = true;

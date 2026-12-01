@@ -215,13 +215,16 @@ select {
   gap: 0.375rem;
   min-block-size: 32px;
   min-inline-size: 32px;
+  max-inline-size: 100%;
   padding: 0.25rem 0.625rem;
   border: 1px solid var(--_border);
   border-radius: 0.375rem;
   background: var(--_surface);
   color: var(--_text);
   cursor: pointer;
-  white-space: nowrap;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
   font-weight: 500;
   line-height: 1.2;
 }
@@ -282,12 +285,22 @@ select {
 .select,
 .num-input {
   min-block-size: 32px;
+  min-inline-size: 0;
   max-inline-size: 100%;
   padding: 0.2rem 0.45rem;
   border: 1px solid var(--_border);
   border-radius: 0.375rem;
   background: var(--_surface);
   color: var(--_text);
+}
+
+.select {
+  text-overflow: ellipsis;
+}
+
+.num-input[aria-invalid="true"] {
+  border-color: var(--_danger);
+  background: var(--_danger-bg);
 }
 
 .num-input {
@@ -335,8 +348,9 @@ input[type="range"] {
   --slider-progress: calc(progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%);
 
   appearance: none;
+  flex: 1 1 auto;
   inline-size: 100%;
-  min-inline-size: 7.5rem;
+  min-inline-size: 4rem;
   block-size: 32px;
   margin: 0;
   padding: 0;
@@ -427,12 +441,16 @@ input[type="range"]:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .mode-group {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .zoom-readout {
@@ -449,6 +467,7 @@ input[type="range"]:focus-visible {
   padding: 0.5rem 0.75rem;
   background: var(--_surface);
   border-bottom: 1px solid var(--_border-subtle);
+  min-inline-size: 0;
 }
 
 .mode-bar-section {
@@ -456,6 +475,8 @@ input[type="range"]:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .image-chips {
@@ -463,6 +484,8 @@ input[type="range"]:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .chip-index {
@@ -475,44 +498,98 @@ input[type="range"]:focus-visible {
   background: color-mix(in oklab, currentColor 14%, transparent);
   font-size: 0.75rem;
   font-weight: 700;
+  flex-shrink: 0;
 }
 
 .slider-group {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  min-inline-size: min(100%, 16rem);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  flex: 1 1 11rem;
 }
 
 .slider-label {
   font-weight: 500;
-  white-space: nowrap;
 }
 
 .slider-value {
-  min-inline-size: 3.25rem;
+  min-inline-size: 3rem;
   text-align: right;
   font-weight: 600;
   color: var(--_text-muted);
 }
 
 .pair-pickers {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.pair-pickers .select {
+  max-inline-size: min(100%, 14rem);
+  flex: 1 1 auto;
 }
 
 .inline-field {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .inline-field label {
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--_text-muted);
+}
+
+.diff-details {
+  max-inline-size: 100%;
+  font-size: 0.8125rem;
+}
+
+.diff-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--_text);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--_border);
+  border-radius: 0.375rem;
+  background: var(--_surface-elevated);
+  min-block-size: 32px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.diff-breakdown-panel {
+  margin-top: 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid var(--_border-subtle);
+  border-radius: 0.375rem;
+  background: var(--_surface);
+  max-inline-size: 100%;
+}
+
+.diff-breakdown-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 0.375rem;
+  font-size: 0.75rem;
+}
+
+.diff-breakdown-table th,
+.diff-breakdown-table td {
+  padding: 0.2rem 0.4rem;
+  border: 1px solid var(--_border-subtle);
+  text-align: left;
 }
 
 .onion-layers {
@@ -597,9 +674,18 @@ input[type="range"]:focus-visible {
 }
 
 .stage-viewport:focus-visible {
-  outline: 2px solid var(--_focus-ring);
-  outline-offset: -2px;
-  box-shadow: inset 0 0 0 4px var(--_surface);
+  outline: none;
+}
+
+/* Two-tone focus indicator painted ABOVE image layers so contrast > 7:1 over ANY image color */
+.stage-viewport:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+  border: 3px solid #09090b;
+  box-shadow: inset 0 0 0 3px #ffffff;
 }
 
 /* Empty / 1-image notice */
@@ -656,10 +742,34 @@ input[type="range"]:focus-visible {
   overflow: hidden;
 }
 
+.ref-frame.is-fade-root {
+  isolation: isolate;
+}
+
+@supports (mix-blend-mode: plus-lighter) {
+  .ref-frame.is-fade-root .stage-layer.is-fade-layer {
+    mix-blend-mode: plus-lighter;
+  }
+}
+
 .ref-frame.is-diff-root {
   isolation: isolate;
+  overflow: hidden;
   background: #000000;
   filter: brightness(var(--_diff-gain, 1)) invert(var(--_diff-invert, 0));
+}
+
+.diff-surface {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000000;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+.diff-surface.is-diff-compare {
+  mix-blend-mode: difference;
 }
 
 .ref-frame.show-ghost-outline {
@@ -718,6 +828,9 @@ input[type="range"]:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
+  max-inline-size: calc(100% - 1.25rem);
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 0.25rem 0.625rem;
   border-radius: 0.375rem;
   background: color-mix(in oklab, var(--_surface) 90%, transparent);
@@ -732,7 +845,7 @@ input[type="range"]:focus-visible {
   display: none;
 }
 
-/* Error card inside stage / pane */
+/* Error banner / card inside stage / pane */
 .error-card {
   position: absolute;
   inset: 0.75rem;
@@ -748,6 +861,31 @@ input[type="range"]:focus-visible {
   background: var(--_danger-bg);
   color: var(--_danger);
   text-align: center;
+}
+
+.error-banner {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  right: 0.5rem;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--_danger);
+  background: var(--_danger-bg);
+  color: var(--_danger);
+  font-size: 0.8125rem;
+}
+
+.error-banner-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
 }
 
 /* ---------- Side-by-Side Grid ---------- */
@@ -841,7 +979,8 @@ input[type="range"]:focus-visible {
   inset: 0;
   pointer-events: none;
   z-index: 10;
-  overflow: hidden;
+  /* overflow: clip prevents browser focus-scrolling from desyncing handles from the image */
+  overflow: clip;
 }
 
 .warp-overlay[hidden] {
@@ -1342,14 +1481,13 @@ dialog.shortcuts-dialog::backdrop {
     color: HighlightText;
   }
 
-  .stage-viewport:focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
+  .stage-viewport:focus-visible::after {
+    border: 3px solid Highlight;
     box-shadow: none;
   }
 
   .warp-handle:focus-visible,
-  :where(button, input, select):focus-visible {
+  :where(button, input, select, summary):focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
     box-shadow: none;

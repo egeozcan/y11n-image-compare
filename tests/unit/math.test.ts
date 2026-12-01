@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   clampPan,
+  computeContentBounds,
   computeFadePairOpacities,
   computeFadeSequence,
+  computeFitScale,
   computeImagePlacement,
   computeOnionAllLayerOpacities,
   computeReferenceDimensions,
@@ -25,6 +27,7 @@ function makeImg(index: number, w: number, h: number, status: 'loaded' | 'error'
     naturalWidth: status === 'loaded' ? w : 0,
     naturalHeight: status === 'loaded' ? h : 0,
     retryToken: 0,
+    requestKey: `img-${index}.png||||0`,
   };
 }
 
@@ -61,10 +64,35 @@ describe('math & geometry', () => {
     expect(afterWorld.y).toBeCloseTo(beforeWorld.y, 4);
   });
 
-  it('clamps extreme pan values so image stays reachable', () => {
+  it('clamps extreme pan values so image stays reachable and allows panning full overflow content', () => {
     const clamped = clampPan(999999, -999999, { width: 800, height: 600 }, { width: 800, height: 600 }, 2);
     expect(clamped.panX).toBeLessThan(1000);
     expect(clamped.panY).toBeGreaterThan(-1000);
+
+    // At 200% zoom, clamping keeps at least some image inside the viewport (not pushed out of sight)
+    const ref = { width: 800, height: 600 };
+    const vp = { width: 800, height: 600 };
+    const maxRight = clampPan(99999, 0, vp, ref, 2);
+    const leftEdgeScreen = worldToScreen({ x: 0, y: 0 }, vp, ref, maxRight.panX, maxRight.panY, 2).x;
+    expect(leftEdgeScreen).toBeLessThan(vp.width - 10);
+
+    // Overflowing Actual-size 2000x2000 image over 100x100 base must be reachable to its edges
+    const smallRef = { width: 100, height: 100 };
+    const imgs = [makeImg(0, 100, 100), makeImg(1, 2000, 2000)];
+    const bounds = computeContentBounds(imgs, smallRef, 'none', 'center', {}, {});
+    expect(bounds.minX).toBe(-950);
+    expect(bounds.maxX).toBe(1050);
+    const panToLeftEdge = clampPan(2000, 0, { width: 800, height: 600 }, smallRef, 1, bounds);
+    const bigLeftScreen = worldToScreen({ x: bounds.minX, y: 0 }, { width: 800, height: 600 }, smallRef, panToLeftEdge.panX, 0, 1).x;
+    expect(bigLeftScreen).toBeGreaterThanOrEqual(0);
+  });
+
+  it('allows Auto-Fit scale below 10% for ultra-high-resolution images', () => {
+    const fit = computeFitScale({ width: 1198, height: 420 }, { width: 8000, height: 6000 }, 24);
+    expect(fit).toBeLessThan(0.1);
+    expect(fit).toBeGreaterThan(0.05);
+    expect(8000 * fit).toBeLessThanOrEqual(1198);
+    expect(6000 * fit).toBeLessThanOrEqual(420);
   });
 
   it('computes 9-point anchor positions and fit modes accurately', () => {
@@ -108,9 +136,11 @@ describe('math & geometry', () => {
     expect(warp.matrix3d).toMatch(/^matrix3d\(/);
   });
 
-  it('prevents checkerboard bleed-through in Fade pair and sequence modes', () => {
+  it('provides continuous crossfade weights in Fade pair and sequence modes without 99%->100% jump', () => {
     expect(computeFadePairOpacities(0)).toEqual({ baseOpacity: 1, compareOpacity: 0 });
-    expect(computeFadePairOpacities(50)).toEqual({ baseOpacity: 1, compareOpacity: 0.5 });
+    expect(computeFadePairOpacities(50)).toEqual({ baseOpacity: 0.5, compareOpacity: 0.5 });
+    expect(computeFadePairOpacities(99).baseOpacity).toBeCloseTo(0.01, 4);
+    expect(computeFadePairOpacities(99).compareOpacity).toBeCloseTo(0.99, 4);
     expect(computeFadePairOpacities(100)).toEqual({ baseOpacity: 0, compareOpacity: 1 });
 
     const seqMid = computeFadeSequence(50, 3);
@@ -119,18 +149,33 @@ describe('math & geometry', () => {
     expect(seqMid.lowerOpacity).toBe(1);
     expect(seqMid.upperOpacity).toBe(0);
 
+    const seqQuarter = computeFadeSequence(25, 3);
+    expect(seqQuarter.lowerIndex).toBe(0);
+    expect(seqQuarter.upperIndex).toBe(1);
+    expect(seqQuarter.lowerOpacity).toBeCloseTo(0.5, 4);
+    expect(seqQuarter.upperOpacity).toBeCloseTo(0.5, 4);
+
     const seqEnd = computeFadeSequence(100, 3);
     expect(seqEnd.upperIndex).toBe(2);
     expect(seqEnd.upperOpacity).toBe(1);
     expect(seqEnd.lowerOpacity).toBe(0);
   });
 
-  it('normalizes Onion Skin all-layers opacity so Base image is not washed out', () => {
-    const ops = computeOnionAllLayerOpacities([1, 2, 3, 4], 100);
-    expect(ops[1]).toBeCloseTo(0.5, 4);
-    expect(ops[2]).toBeCloseTo(1 / 3, 4);
-    expect(ops[3]).toBeCloseTo(0.25, 4);
-    expect(ops[4]).toBeCloseTo(0.2, 4);
+  it('normalizes Onion Skin all-layers opacity for exact equal overlay weights at any master opacity', () => {
+    const ops100 = computeOnionAllLayerOpacities([1, 2, 3, 4], 100);
+    expect(ops100[1]).toBeCloseTo(0.5, 4);
+    expect(ops100[2]).toBeCloseTo(1 / 3, 4);
+    expect(ops100[3]).toBeCloseTo(0.25, 4);
+    expect(ops100[4]).toBeCloseTo(0.2, 4);
+
+    // At 50% master opacity with 2 overlays, both overlays must have identical final composited weights
+    const ops50 = computeOnionAllLayerOpacities([1, 2], 50);
+    const a1 = ops50[1]!;
+    const a2 = ops50[2]!;
+    const finalWeight1 = a1 * (1 - a2);
+    const finalWeight2 = a2;
+    expect(finalWeight1).toBeCloseTo(finalWeight2, 6);
+    expect(finalWeight1).toBeCloseTo(1 / 6, 6);
   });
 
   it('simultaneously zooms and translates during two-finger pinch without anchor drift', () => {

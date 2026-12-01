@@ -27,10 +27,11 @@ const CORNER_NAMES: Record<WarpCornerKey, string> = {
 };
 
 export interface StageRendererCallbacks {
-  onImageLoad: (index: number, width: number, height: number) => void;
-  onImageError: (index: number) => void;
+  onImageLoad: (index: number, requestKey: string, width: number, height: number) => void;
+  onImageError: (index: number, requestKey: string) => void;
   onRetryImage: (index: number) => void;
   onSetBaseImage: (index: number) => void;
+  onPreserveFocus: (exitingContainer: Element) => void;
 }
 
 interface PaneRecord {
@@ -53,6 +54,7 @@ interface PaneRecord {
 }
 
 interface OverlayLayerRecord {
+  surface: HTMLDivElement;
   layer: HTMLDivElement;
   img: HTMLImageElement;
   currentSrcKey: string;
@@ -79,10 +81,8 @@ export class StageRenderer {
   private overlayCamera: HTMLDivElement | null = null;
   private overlayRefFrame: HTMLDivElement | null = null;
   private readonly overlayLayers: OverlayLayerRecord[] = [];
-  private overlayErrorCard: HTMLDivElement | null = null;
-  private overlayErrorText: HTMLSpanElement | null = null;
-  private overlayRetryBtn: HTMLButtonElement | null = null;
-  private overlayErrorTargetIndex = -1;
+  private overlayErrorContainer: HTMLDivElement | null = null;
+  private lastOverlayErrorSig = '';
 
   constructor(shadow: ShadowRoot, callbacks: StageRendererCallbacks) {
     this.shadow = shadow;
@@ -118,27 +118,10 @@ export class StageRenderer {
     this.overlayCamera.append(this.overlayRefFrame);
     this.overlayCanvas.append(this.overlayCamera);
 
-    this.overlayErrorCard = document.createElement('div');
-    this.overlayErrorCard.className = 'error-card';
-    this.overlayErrorCard.hidden = true;
-
-    this.overlayErrorText = document.createElement('span');
-    this.overlayRetryBtn = document.createElement('button');
-    this.overlayRetryBtn.type = 'button';
-    this.overlayRetryBtn.className = 'btn btn-compact';
-    this.overlayRetryBtn.textContent = 'Retry';
-    this.overlayRetryBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (this.overlayErrorTargetIndex >= 0) {
-        if (this.shadow.activeElement === this.overlayRetryBtn) {
-          this.stageViewport.focus();
-        }
-        this.callbacks.onRetryImage(this.overlayErrorTargetIndex);
-      }
-    });
-
-    this.overlayErrorCard.append(this.overlayErrorText, this.overlayRetryBtn);
-    this.overlayCanvas.append(this.overlayErrorCard);
+    this.overlayErrorContainer = document.createElement('div');
+    this.overlayErrorContainer.className = 'error-banner';
+    this.overlayErrorContainer.hidden = true;
+    this.overlayCanvas.append(this.overlayErrorContainer);
   }
 
   public getStageViewport(): HTMLDivElement {
@@ -153,11 +136,10 @@ export class StageRenderer {
     return this.sbsPanes[index]?.viewport ?? null;
   }
 
-  /**
-   * Returns the rendered HTMLImageElement for a given image index (from active view pool)
-   * for natural dimension queries or optional CORS-safe diff metrics.
-   */
-  public getRenderedImageElement(index: number, mode: CompareState['mode']): HTMLImageElement | null {
+  public getRenderedImageElement(
+    index: number,
+    mode: CompareState['mode'],
+  ): HTMLImageElement | null {
     if (mode === 'side-by-side') {
       return this.sbsPanes[index]?.img ?? null;
     }
@@ -165,8 +147,8 @@ export class StageRenderer {
   }
 
   /**
-   * Measures the active CSS viewport box for camera math and warp projection.
-   * Uses a safe fallback (640x420) when layout dimensions are 0 (e.g. happy-dom).
+   * Measures unscaled local CSS layout dimensions (clientWidth / clientHeight)
+   * so ancestors with `transform: scale(...)` never corrupt layout math.
    */
   public getViewportDimensions(state: CompareState, paneIndex?: number): Dimensions {
     let targetEl: HTMLElement = this.stageViewport;
@@ -175,6 +157,11 @@ export class StageRenderer {
       const paneVp = this.sbsPanes[idx]?.viewport ?? this.sbsPanes[0]?.viewport;
       if (paneVp) targetEl = paneVp;
     }
+    const cw = targetEl.clientWidth;
+    const ch = targetEl.clientHeight;
+    if (cw > 10 && ch > 10) {
+      return { width: cw, height: ch };
+    }
     const rect = targetEl.getBoundingClientRect();
     return {
       width: rect.width > 10 ? rect.width : 640,
@@ -182,13 +169,20 @@ export class StageRenderer {
     };
   }
 
-  /**
-   * Returns the effective scale for the current mode and viewport.
-   */
   public getEffectiveScale(state: CompareState, paneIndex?: number): number {
     const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
     const vp = this.getViewportDimensions(state, paneIndex);
     return state.isFit ? computeFitScale(vp, ref) : state.zoom;
+  }
+
+  private hideSafely(el: HTMLElement): void {
+    if (!el.hidden) {
+      const active = this.shadow.activeElement;
+      if (active && (active === el || el.contains(active))) {
+        this.callbacks.onPreserveFocus(el);
+      }
+      el.hidden = true;
+    }
   }
 
   public render(state: CompareState): void {
@@ -208,6 +202,9 @@ export class StageRenderer {
         ? 'Interactive comparison viewport. When focused, use arrow keys to pan, plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.'
         : 'Interactive comparison viewport. When focused, use arrow keys to pan and Space or Enter in Toggle mode to switch images. Single-character shortcuts are currently disabled. Single-pointer pan and alignment buttons are available in Transform and Align.';
     } else {
+      if (this.shadow.activeElement === this.stageViewport) {
+        this.callbacks.onPreserveFocus(this.stageViewport);
+      }
       this.stageViewport.removeAttribute('tabindex');
       this.stageViewport.removeAttribute('aria-roledescription');
       this.stageViewport.removeAttribute('aria-describedby');
@@ -215,10 +212,11 @@ export class StageRenderer {
 
     if (!active) {
       this.renderEmptyState(state);
-      this.sbsGrid.hidden = true;
-      this.overlayCanvas.hidden = true;
+      this.hideSafely(this.sbsGrid);
+      this.hideSafely(this.overlayCanvas);
       this.stageBadge.hidden = true;
-      this.warpOverlay.hidden = true;
+      this.hideSafely(this.warpOverlay);
+      this.retireUnusedPools(state.images.length, 'empty');
       return;
     }
 
@@ -228,16 +226,42 @@ export class StageRenderer {
 
     if (state.mode === 'side-by-side') {
       this.sbsGrid.hidden = false;
-      this.overlayCanvas.hidden = true;
+      this.hideSafely(this.overlayCanvas);
       this.stageBadge.hidden = true;
       this.renderSideBySide(state, ref);
+      this.retireUnusedPools(state.images.length, 'side-by-side');
     } else {
-      this.sbsGrid.hidden = true;
+      this.hideSafely(this.sbsGrid);
       this.overlayCanvas.hidden = false;
       this.renderOverlayMode(state, ref);
+      this.retireUnusedPools(state.images.length, 'overlay');
     }
 
     this.renderWarpOverlay(state, ref);
+  }
+
+  /** Clears retired pool image sources so late network errors from hidden pools cannot fire. */
+  private retireUnusedPools(activeCount: number, activePool: 'empty' | 'side-by-side' | 'overlay'): void {
+    for (let i = 0; i < this.sbsPanes.length; i++) {
+      const pane = this.sbsPanes[i]!;
+      if (activePool !== 'side-by-side' || i >= activeCount) {
+        if (pane.currentSrcKey !== '') {
+          pane.currentSrcKey = '';
+          pane.img.removeAttribute('srcset');
+          pane.img.removeAttribute('src');
+        }
+      }
+    }
+    for (let i = 0; i < this.overlayLayers.length; i++) {
+      const rec = this.overlayLayers[i]!;
+      if (activePool !== 'overlay' || i >= activeCount) {
+        if (rec.currentSrcKey !== '') {
+          rec.currentSrcKey = '';
+          rec.img.removeAttribute('srcset');
+          rec.img.removeAttribute('src');
+        }
+      }
+    }
   }
 
   /** Fast path for synced crosshair updates during pointermove without full layout/homography re-render. */
@@ -271,8 +295,7 @@ export class StageRenderer {
     const count = state.images.length;
     const single = state.images[0];
 
-    // Update empty state surgically without wiping if message matches
-    const key = `${count}:${single?.src ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}`;
+    const key = `${count}:${single?.requestKey ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}`;
     if (this.emptyState.dataset['renderKey'] === key) {
       return;
     }
@@ -293,15 +316,16 @@ export class StageRenderer {
       detail.textContent = `1 image loaded (${single.label}). Supports 2 to 6 images.`;
       const preview = document.createElement('img');
       preview.className = 'single-preview';
+      const reqKey = single.requestKey;
       preview.addEventListener('load', () => {
         if (preview.naturalWidth > 0 && preview.naturalHeight > 0) {
-          this.callbacks.onImageLoad(0, preview.naturalWidth, preview.naturalHeight);
+          this.callbacks.onImageLoad(0, reqKey, preview.naturalWidth, preview.naturalHeight);
         }
       });
       preview.addEventListener('error', () => {
-        this.callbacks.onImageError(0);
+        this.callbacks.onImageError(0, reqKey);
       });
-      this.applyImageAttributes(preview, single);
+      this.applyImageAttributes(preview, single, false);
       this.emptyState.append(heading, detail, preview);
     }
   }
@@ -314,7 +338,12 @@ export class StageRenderer {
       this.sbsGrid.append(pane.root);
     }
     for (let i = 0; i < this.sbsPanes.length; i++) {
-      this.sbsPanes[i]!.root.hidden = i >= count;
+      const pane = this.sbsPanes[i]!;
+      if (i >= count) {
+        this.hideSafely(pane.root);
+      } else {
+        pane.root.hidden = false;
+      }
     }
   }
 
@@ -364,50 +393,8 @@ export class StageRenderer {
 
     const img = document.createElement('img');
     img.decoding = 'async';
-    img.addEventListener('load', () => {
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        this.callbacks.onImageLoad(index, img.naturalWidth, img.naturalHeight);
-      }
-    });
-    img.addEventListener('error', () => {
-      this.callbacks.onImageError(index);
-    });
 
-    layer.append(img);
-    refFrame.append(layer);
-    camera.append(refFrame);
-
-    const errorCard = document.createElement('div');
-    errorCard.className = 'error-card';
-    errorCard.hidden = true;
-    const errorText = document.createElement('span');
-    const retryBtn = document.createElement('button');
-    retryBtn.type = 'button';
-    retryBtn.className = 'btn btn-compact';
-    retryBtn.textContent = 'Retry';
-    retryBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (this.shadow.activeElement === retryBtn) {
-        this.stageViewport.focus();
-      }
-      this.callbacks.onRetryImage(index);
-    });
-    errorCard.append(errorText, retryBtn);
-
-    const crosshairX = document.createElement('div');
-    crosshairX.className = 'crosshair-x';
-    crosshairX.hidden = true;
-    crosshairX.setAttribute('aria-hidden', 'true');
-
-    const crosshairY = document.createElement('div');
-    crosshairY.className = 'crosshair-y';
-    crosshairY.hidden = true;
-    crosshairY.setAttribute('aria-hidden', 'true');
-
-    viewport.append(camera, errorCard, crosshairX, crosshairY);
-    root.append(header, viewport);
-
-    return {
+    const record: PaneRecord = {
       root,
       headerIndex,
       headerName,
@@ -418,13 +405,55 @@ export class StageRenderer {
       refFrame,
       layer,
       img,
-      errorCard,
-      errorText,
-      retryBtn,
-      crosshairX,
-      crosshairY,
+      errorCard: document.createElement('div'),
+      errorText: document.createElement('span'),
+      retryBtn: document.createElement('button'),
+      crosshairX: document.createElement('div'),
+      crosshairY: document.createElement('div'),
       currentSrcKey: '',
     };
+
+    img.addEventListener('load', () => {
+      if (!record.currentSrcKey) return;
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        this.callbacks.onImageLoad(index, record.currentSrcKey, img.naturalWidth, img.naturalHeight);
+      }
+    });
+    img.addEventListener('error', () => {
+      if (!record.currentSrcKey) return;
+      this.callbacks.onImageError(index, record.currentSrcKey);
+    });
+
+    layer.append(img);
+    refFrame.append(layer);
+    camera.append(refFrame);
+
+    record.errorCard.className = 'error-card';
+    record.errorCard.hidden = true;
+    record.retryBtn.type = 'button';
+    record.retryBtn.className = 'btn btn-compact';
+    record.retryBtn.textContent = 'Retry';
+    record.retryBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.shadow.activeElement === record.retryBtn) {
+        this.stageViewport.focus();
+      }
+      this.callbacks.onRetryImage(index);
+    });
+    record.errorCard.append(record.errorText, record.retryBtn);
+
+    record.crosshairX.className = 'crosshair-x';
+    record.crosshairX.hidden = true;
+    record.crosshairX.setAttribute('aria-hidden', 'true');
+
+    record.crosshairY.className = 'crosshair-y';
+    record.crosshairY.hidden = true;
+    record.crosshairY.setAttribute('aria-hidden', 'true');
+
+    viewport.append(camera, record.errorCard, record.crosshairX, record.crosshairY);
+    root.append(header, viewport);
+
+    return record;
   }
 
   private renderSideBySide(state: CompareState, ref: Dimensions): void {
@@ -450,16 +479,21 @@ export class StageRenderer {
       pane.setBaseBtn.setAttribute('aria-pressed', String(isBase));
       pane.setBaseBtn.setAttribute('aria-label', `${btnText}: ${image.label}`);
 
-      this.syncImageSource(pane.img, image, (key) => {
-        pane.currentSrcKey = key;
-      }, pane.currentSrcKey);
+      this.syncImageSource(
+        pane.img,
+        image,
+        (key) => {
+          pane.currentSrcKey = key;
+        },
+        pane.currentSrcKey,
+      );
 
       if (image.status === 'error') {
         pane.errorCard.hidden = false;
         pane.errorText.textContent = `Failed to load ${image.label}`;
         pane.layer.hidden = true;
       } else {
-        pane.errorCard.hidden = true;
+        this.hideSafely(pane.errorCard);
         pane.layer.hidden = false;
       }
 
@@ -485,7 +519,6 @@ export class StageRenderer {
       pane.refFrame.classList.toggle('is-clipped', placement.clipToRef);
       this.applyLayerPlacement(pane.layer, placement);
 
-      // Synced crosshair
       if (state.syncCrosshair && state.crosshairWorld) {
         const pt = worldToScreen(state.crosshairWorld, vp, ref, state.panX, state.panY, scale);
         const inside = pt.x >= 0 && pt.x <= vp.width && pt.y >= 0 && pt.y <= vp.height;
@@ -506,27 +539,37 @@ export class StageRenderer {
     if (!this.overlayRefFrame) return;
     while (this.overlayLayers.length < count) {
       const idx = this.overlayLayers.length;
+      const surface = document.createElement('div');
+      surface.style.display = 'contents';
+
       const layer = document.createElement('div');
       layer.className = 'stage-layer';
       layer.dataset['imageIndex'] = String(idx);
 
       const img = document.createElement('img');
       img.decoding = 'async';
+
+      const rec: OverlayLayerRecord = { surface, layer, img, currentSrcKey: '' };
+
       img.addEventListener('load', () => {
+        if (!rec.currentSrcKey) return;
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          this.callbacks.onImageLoad(idx, img.naturalWidth, img.naturalHeight);
+          this.callbacks.onImageLoad(idx, rec.currentSrcKey, img.naturalWidth, img.naturalHeight);
         }
       });
       img.addEventListener('error', () => {
-        this.callbacks.onImageError(idx);
+        if (!rec.currentSrcKey) return;
+        this.callbacks.onImageError(idx, rec.currentSrcKey);
       });
 
       layer.append(img);
-      this.overlayRefFrame.append(layer);
-      this.overlayLayers.push({ layer, img, currentSrcKey: '' });
+      surface.append(layer);
+      this.overlayRefFrame.append(surface);
+      this.overlayLayers.push(rec);
     }
     for (let i = 0; i < this.overlayLayers.length; i++) {
       this.overlayLayers[i]!.layer.hidden = i >= count;
+      this.overlayLayers[i]!.surface.hidden = i >= count;
     }
   }
 
@@ -545,7 +588,9 @@ export class StageRenderer {
     this.overlayRefFrame.style.height = `${ref.height}px`;
 
     const isDiff = state.mode === 'difference';
+    const isFade = state.mode === 'fade';
     this.overlayRefFrame.classList.toggle('is-diff-root', isDiff);
+    this.overlayRefFrame.classList.toggle('is-fade-root', isFade);
     this.overlayRefFrame.classList.toggle(
       'show-ghost-outline',
       state.mode === 'toggle' && state.fit === 'warp',
@@ -554,6 +599,7 @@ export class StageRenderer {
       'show-ref-bounds',
       state.mode === 'toggle' && state.fit !== 'warp' && hasDimensionMismatch(state.images),
     );
+
     if (isDiff) {
       this.overlayRefFrame.style.setProperty('--_diff-gain', String(state.diffGain));
       this.overlayRefFrame.style.setProperty('--_diff-invert', state.diffInvert ? '1' : '0');
@@ -564,10 +610,12 @@ export class StageRenderer {
 
     let anyClip = false;
 
-    // Precompute opacities & visibility per mode
     const opacities = new Map<number, number>();
     const zOrders = new Map<number, number>();
-    const classes = new Map<number, { diffCompare?: boolean; tintBase?: boolean; tintCompare?: boolean }>();
+    const classes = new Map<
+      number,
+      { diffCompare?: boolean; tintBase?: boolean; tintCompare?: boolean; fadeLayer?: boolean }
+    >();
 
     if (state.mode === 'toggle') {
       opacities.set(state.activeIndex, 1);
@@ -577,16 +625,20 @@ export class StageRenderer {
         const seq = computeFadeSequence(state.fade, count);
         opacities.set(seq.lowerIndex, seq.lowerOpacity);
         zOrders.set(seq.lowerIndex, 1);
+        classes.set(seq.lowerIndex, { fadeLayer: true });
         if (seq.upperIndex !== seq.lowerIndex) {
           opacities.set(seq.upperIndex, seq.upperOpacity);
           zOrders.set(seq.upperIndex, 2);
+          classes.set(seq.upperIndex, { fadeLayer: true });
         }
       } else {
         const pair = computeFadePairOpacities(state.fade);
         opacities.set(state.activeIndex, pair.baseOpacity);
         zOrders.set(state.activeIndex, 1);
+        classes.set(state.activeIndex, { fadeLayer: true });
         opacities.set(state.compareIndex, pair.compareOpacity);
         zOrders.set(state.compareIndex, 2);
+        classes.set(state.compareIndex, { fadeLayer: true });
       }
     } else if (state.mode === 'onion-skin') {
       opacities.set(state.activeIndex, 1);
@@ -625,7 +677,8 @@ export class StageRenderer {
       classes.set(state.compareIndex, { diffCompare: true });
     }
 
-    let firstVisibleErrorIdx = -1;
+    const failedVisibleIndices: number[] = [];
+    let validVisibleCount = 0;
 
     for (let i = 0; i < count; i++) {
       const image = state.images[i]!;
@@ -640,14 +693,36 @@ export class StageRenderer {
       );
 
       const opacity = opacities.get(i);
-      const isVisible = opacity !== undefined;
+      const isParticipating = opacity !== undefined;
+      const isContributing = isParticipating && opacity > 0;
 
-      if (isVisible && image.status === 'error' && firstVisibleErrorIdx === -1) {
-        firstVisibleErrorIdx = i;
+      if (isContributing) {
+        if (image.status === 'error') {
+          failedVisibleIndices.push(i);
+        } else {
+          validVisibleCount++;
+        }
       }
 
-      rec.layer.hidden = !isVisible || image.status === 'error';
-      if (!isVisible) {
+      const cls = classes.get(i);
+      const hideNode = !isParticipating || image.status === 'error';
+
+      // Configure Difference matte surface vs passthrough wrapper
+      if (isDiff && isParticipating && image.status !== 'error') {
+        rec.surface.hidden = false;
+        rec.surface.style.display = 'block';
+        rec.surface.classList.add('diff-surface');
+        rec.surface.classList.toggle('is-diff-compare', Boolean(cls?.diffCompare));
+        rec.surface.style.zIndex = String(zOrders.get(i) ?? 1);
+      } else {
+        rec.surface.hidden = hideNode;
+        rec.surface.style.display = hideNode ? '' : 'contents';
+        rec.surface.classList.remove('diff-surface', 'is-diff-compare');
+        rec.surface.style.zIndex = '';
+      }
+
+      rec.layer.hidden = hideNode;
+      if (!isParticipating) {
         rec.layer.removeAttribute('aria-hidden');
         continue;
       }
@@ -659,10 +734,10 @@ export class StageRenderer {
       }
 
       rec.layer.style.opacity = String(opacity);
-      rec.layer.style.zIndex = String(zOrders.get(i) ?? 1);
+      rec.layer.style.zIndex = isDiff ? '1' : String(zOrders.get(i) ?? 1);
 
-      const cls = classes.get(i);
-      rec.layer.classList.toggle('is-diff-compare', Boolean(cls?.diffCompare));
+      rec.layer.classList.remove('is-diff-compare');
+      rec.layer.classList.toggle('is-fade-layer', Boolean(cls?.fadeLayer));
       rec.layer.classList.toggle('is-tint-base', Boolean(cls?.tintBase));
       rec.layer.classList.toggle('is-tint-compare', Boolean(cls?.tintCompare));
 
@@ -681,23 +756,64 @@ export class StageRenderer {
       this.applyLayerPlacement(rec.layer, placement);
     }
 
-    this.overlayRefFrame.classList.toggle('is-clipped', anyClip);
+    this.overlayRefFrame.classList.toggle('is-clipped', anyClip || isDiff);
 
-    // Inline error card if an active visible image failed to load
-    if (this.overlayErrorCard && this.overlayErrorText) {
-      if (firstVisibleErrorIdx >= 0) {
-        const failedImg = state.images[firstVisibleErrorIdx]!;
-        this.overlayErrorTargetIndex = firstVisibleErrorIdx;
-        this.overlayErrorText.textContent = `Failed to load ${failedImg.label}`;
-        this.overlayErrorCard.hidden = false;
-      } else {
-        this.overlayErrorTargetIndex = -1;
-        this.overlayErrorCard.hidden = true;
-      }
+    // Render non-blocking per-image error banner for contributing failures only
+    this.renderOverlayErrors(state, failedVisibleIndices, validVisibleCount);
+    this.renderStageBadge(state);
+  }
+
+  private renderOverlayErrors(
+    state: CompareState,
+    failedIndices: readonly number[],
+    validVisibleCount: number,
+  ): void {
+    const container = this.overlayErrorContainer;
+    if (!container) return;
+
+    if (failedIndices.length === 0) {
+      this.lastOverlayErrorSig = '';
+      this.hideSafely(container);
+      return;
     }
 
-    // Non-obstructing bottom-left stage badge
-    this.renderStageBadge(state);
+    const allFailed = validVisibleCount === 0;
+    const sig = `${allFailed ? 'card' : 'banner'}:${failedIndices
+      .map((i) => `${i}:${state.images[i]?.label ?? ''}`)
+      .join('|')}`;
+    container.hidden = false;
+    container.className = allFailed ? 'error-card' : 'error-banner';
+
+    if (sig === this.lastOverlayErrorSig) return;
+    this.lastOverlayErrorSig = sig;
+
+    if (this.shadow.activeElement && container.contains(this.shadow.activeElement)) {
+      this.stageViewport.focus();
+    }
+    container.replaceChildren();
+
+    for (const idx of failedIndices) {
+      const img = state.images[idx];
+      if (!img) continue;
+      const row = document.createElement('div');
+      row.className = 'error-banner-row';
+      const txt = document.createElement('span');
+      txt.textContent = `Failed to load ${img.label}`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-compact';
+      btn.textContent = 'Retry';
+      btn.setAttribute('aria-label', `Retry ${img.label}`);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.shadow.activeElement === btn) {
+          this.stageViewport.focus();
+        }
+        this.callbacks.onRetryImage(idx);
+      });
+      row.append(txt, btn);
+      container.append(row);
+    }
   }
 
   private renderStageBadge(state: CompareState): void {
@@ -739,17 +855,22 @@ export class StageRenderer {
 
   private renderWarpOverlay(state: CompareState, ref: Dimensions): void {
     const showWarp = state.fit === 'warp' && canCompare(state);
-    this.warpOverlay.hidden = !showWarp;
-    if (!showWarp) return;
+    if (!showWarp) {
+      this.hideSafely(this.warpOverlay);
+      return;
+    }
+    this.warpOverlay.hidden = false;
 
     const targetIdx = state.warpTargetIndex;
     const quad: Quad = getImageWarp(state, targetIdx) ?? createDefaultQuad(ref.width, ref.height);
     const offset = getImageOffset(state, targetIdx);
 
-    // Compute overlay bounds relative to stage-shell.
-    // In Side-by-Side mode, bound warpOverlay strictly to the target pane's viewport
-    // so handles and wireframe never spill over adjacent panes or occlude pane header buttons.
     const shellRect = this.stageShell.getBoundingClientRect();
+    const shellClientW = this.stageShell.clientWidth;
+    const shellClientH = this.stageShell.clientHeight;
+    const cssScaleX = shellRect.width > 0 && shellClientW > 0 ? shellClientW / shellRect.width : 1;
+    const cssScaleY = shellRect.height > 0 && shellClientH > 0 ? shellClientH / shellRect.height : 1;
+
     let vpEl: HTMLElement = this.stageViewport;
     let paneIdx: number | undefined;
     if (state.mode === 'side-by-side') {
@@ -762,11 +883,12 @@ export class StageRenderer {
     const vpDims = this.getViewportDimensions(state, paneIdx);
     const scale = state.isFit ? computeFitScale(vpDims, ref) : state.zoom;
 
+    // Position warpOverlay in local unscaled CSS coordinates so CSS-scaled hosts stay exact
     if (state.mode === 'side-by-side' && shellRect.width > 0 && vpRect.width > 0) {
-      this.warpOverlay.style.left = `${vpRect.left - shellRect.left}px`;
-      this.warpOverlay.style.top = `${vpRect.top - shellRect.top}px`;
-      this.warpOverlay.style.width = `${vpRect.width}px`;
-      this.warpOverlay.style.height = `${vpRect.height}px`;
+      this.warpOverlay.style.left = `${(vpRect.left - shellRect.left) * cssScaleX}px`;
+      this.warpOverlay.style.top = `${(vpRect.top - shellRect.top) * cssScaleY}px`;
+      this.warpOverlay.style.width = `${vpDims.width}px`;
+      this.warpOverlay.style.height = `${vpDims.height}px`;
       this.warpOverlay.style.right = 'auto';
       this.warpOverlay.style.bottom = 'auto';
     } else {
@@ -828,44 +950,55 @@ export class StageRenderer {
     setKey: (key: string) => void,
     currentKey: string,
   ): void {
-    const key = `${resolved.src}|${resolved.srcset ?? ''}|${resolved.sizes ?? ''}|${resolved.crossorigin ?? ''}|${resolved.referrerpolicy ?? ''}|${resolved.retryToken}`;
+    const key = resolved.requestKey;
     img.alt = resolved.alt;
 
     if (key === currentKey) {
-      // Recover if images were cleared/re-applied with identical URLs (no new load/error event fires)
       if (resolved.status === 'loading' && img.complete) {
-        const expectedSrc = img.src;
+        const expectedKey = key;
         const idx = resolved.index;
         queueMicrotask(() => {
-          if (img.src !== expectedSrc) return;
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            this.callbacks.onImageLoad(idx, img.naturalWidth, img.naturalHeight);
+            this.callbacks.onImageLoad(idx, expectedKey, img.naturalWidth, img.naturalHeight);
           } else if (resolved.src) {
-            this.callbacks.onImageError(idx);
+            this.callbacks.onImageError(idx, expectedKey);
           }
         });
       }
       return;
     }
 
-    setKey(key);
-    this.applyImageAttributes(img, resolved);
+    const isRetry =
+      currentKey !== '' &&
+      currentKey.split('|').slice(0, 5).join('|') === key.split('|').slice(0, 5).join('|');
 
-    // Defer synchronous complete notification to a microtask so render() is never re-entered mid-loop
-    if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      const expectedSrc = img.src;
+    setKey(key);
+    this.applyImageAttributes(img, resolved, isRetry);
+
+    if (!isRetry && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const expectedKey = key;
       const idx = resolved.index;
       queueMicrotask(() => {
-        if (img.src === expectedSrc && img.naturalWidth > 0 && img.naturalHeight > 0) {
-          this.callbacks.onImageLoad(idx, img.naturalWidth, img.naturalHeight);
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          this.callbacks.onImageLoad(idx, expectedKey, img.naturalWidth, img.naturalHeight);
         }
       });
     }
   }
 
-  private applyImageAttributes(img: HTMLImageElement, resolved: ResolvedImage): void {
+  private applyImageAttributes(
+    img: HTMLImageElement,
+    resolved: ResolvedImage,
+    forceReload: boolean,
+  ): void {
     img.alt = resolved.alt;
-    // Strictly mirror consumer attributes; never inject crossorigin="anonymous" automatically
+
+    if (forceReload) {
+      // Clear attributes cleanly before re-assigning so srcset, fragments (#id), and signed URLs reload intact
+      img.removeAttribute('srcset');
+      img.removeAttribute('src');
+    }
+
     if (resolved.crossorigin !== undefined) {
       img.setAttribute('crossorigin', resolved.crossorigin);
     } else {
@@ -876,20 +1009,25 @@ export class StageRenderer {
     } else {
       img.removeAttribute('referrerpolicy');
     }
-    if (resolved.srcset !== undefined) {
-      img.setAttribute('srcset', resolved.srcset);
-    } else {
-      img.removeAttribute('srcset');
-    }
     if (resolved.sizes !== undefined) {
       img.setAttribute('sizes', resolved.sizes);
     } else {
       img.removeAttribute('sizes');
     }
-    const src =
-      resolved.retryToken > 0 && !resolved.src.startsWith('data:') && !resolved.src.startsWith('blob:')
-        ? `${resolved.src}${resolved.src.includes('?') ? '&' : '?'}y11n_retry=${resolved.retryToken}`
-        : resolved.src;
-    img.src = src;
+
+    const assignSources = () => {
+      if (resolved.srcset !== undefined) {
+        img.setAttribute('srcset', resolved.srcset);
+      } else {
+        img.removeAttribute('srcset');
+      }
+      img.src = resolved.src;
+    };
+
+    if (forceReload) {
+      queueMicrotask(assignSources);
+    } else {
+      assignSources();
+    }
   }
 }

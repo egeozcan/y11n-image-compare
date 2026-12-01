@@ -52,6 +52,7 @@ export interface ToolbarCallbacks {
   onCloseHelp: () => void;
   onToggleShortcutsEnabled: (enabled: boolean) => void;
   onSelectActiveIndex: (index: number) => void;
+  onSelectBasePairIndex: (index: number) => void;
   onSelectCompareIndex: (index: number) => void;
   onSwapPair: () => void;
   onPrevImage: () => void;
@@ -98,6 +99,7 @@ export class ToolbarController {
   private readonly zoomReadoutBtn: HTMLButtonElement;
   private readonly labelsBtn: HTMLButtonElement;
   private readonly inspectorBtn: HTMLButtonElement;
+  private readonly helpBtn: HTMLButtonElement;
   private readonly transformDot: HTMLSpanElement;
   private readonly inspectorEl: HTMLElement;
 
@@ -129,6 +131,10 @@ export class ToolbarController {
   private readonly diffValue: HTMLSpanElement;
   private readonly diffInvertBtn: HTMLButtonElement;
   private readonly diffMetricsBadge: HTMLSpanElement;
+  private readonly diffSummaryDetails: HTMLDetailsElement;
+  private readonly diffSpatialText: HTMLParagraphElement;
+  private readonly diffRegionsTable: HTMLTableElement;
+  private readonly diffRegionsBody: HTMLTableSectionElement;
 
   private readonly crosshairBtn: HTMLButtonElement;
   private readonly crispBtn: HTMLButtonElement;
@@ -156,11 +162,16 @@ export class ToolbarController {
 
   private readonly shortcutsDialog: HTMLDialogElement;
   private readonly shortcutsCheckbox: HTMLInputElement;
+  private dialogInvoker: HTMLElement | null = null;
 
-  // Persistent chip / checkbox pools for surgical updates (never losing focus!)
   private readonly chipButtons: HTMLButtonElement[] = [];
-  private readonly onionCheckItems: Array<{ label: HTMLLabelElement; input: HTMLInputElement; text: HTMLSpanElement }> = [];
+  private readonly onionCheckItems: Array<{
+    label: HTMLLabelElement;
+    input: HTMLInputElement;
+    text: HTMLSpanElement;
+  }> = [];
   private lastOptionsSignature = '';
+  private lastDiffRegionsSig = '';
   private readonly abortController = new AbortController();
 
   constructor(shadow: ShadowRoot, cb: ToolbarCallbacks) {
@@ -178,6 +189,7 @@ export class ToolbarController {
     this.zoomReadoutBtn = shadow.querySelector('[data-action="zoom-toggle"]')!;
     this.labelsBtn = shadow.querySelector('[data-action="toggle-labels"]')!;
     this.inspectorBtn = shadow.querySelector('[data-action="toggle-inspector"]')!;
+    this.helpBtn = shadow.querySelector('[data-action="open-help"]')!;
     this.transformDot = shadow.querySelector('[data-ref="transform-dot"]')!;
     this.inspectorEl = shadow.querySelector('#y11n-inspector')!;
 
@@ -216,6 +228,10 @@ export class ToolbarController {
     this.diffValue = shadow.querySelector('[data-ref="diff-value"]')!;
     this.diffInvertBtn = shadow.querySelector('[data-ref="diff-invert-btn"]')!;
     this.diffMetricsBadge = shadow.querySelector('[data-ref="diff-metrics"]')!;
+    this.diffSummaryDetails = shadow.querySelector('[data-ref="diff-summary-details"]')!;
+    this.diffSpatialText = shadow.querySelector('[data-ref="diff-spatial-text"]')!;
+    this.diffRegionsTable = shadow.querySelector('[data-ref="diff-regions-table"]')!;
+    this.diffRegionsBody = shadow.querySelector('[data-ref="diff-regions-body"]')!;
 
     this.crosshairBtn = shadow.querySelector('[data-action="toggle-crosshair"]')!;
     this.crispBtn = shadow.querySelector('[data-action="toggle-crisp"]')!;
@@ -264,7 +280,7 @@ export class ToolbarController {
     this.selectBase.addEventListener(
       'change',
       () => {
-        this.cb.onSelectActiveIndex(Number(this.selectBase.value));
+        this.cb.onSelectBasePairIndex(Number(this.selectBase.value));
       },
       { signal },
     );
@@ -319,7 +335,12 @@ export class ToolbarController {
       'change',
       () => {
         const val = Number(this.offsetXInput.value);
-        if (Number.isFinite(val)) this.cb.onOffsetSet('x', Math.round(val));
+        if (Number.isFinite(val)) {
+          this.cb.onOffsetSet('x', Math.round(val));
+        }
+        // Always reflect actual clamped/applied value immediately
+        const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
+        this.offsetXInput.value = String(Math.round(applied.x));
       },
       { signal },
     );
@@ -327,7 +348,11 @@ export class ToolbarController {
       'change',
       () => {
         const val = Number(this.offsetYInput.value);
-        if (Number.isFinite(val)) this.cb.onOffsetSet('y', Math.round(val));
+        if (Number.isFinite(val)) {
+          this.cb.onOffsetSet('y', Math.round(val));
+        }
+        const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
+        this.offsetYInput.value = String(Math.round(applied.y));
       },
       { signal },
     );
@@ -343,7 +368,10 @@ export class ToolbarController {
       'change',
       () => {
         const val = Number(this.warpXInput.value);
-        if (Number.isFinite(val)) this.cb.onWarpCoordSet('x', Math.round(val));
+        if (Number.isFinite(val)) {
+          this.cb.onWarpCoordSet('x', Math.round(val));
+        }
+        this.syncWarpNumericInputs(this.cb.getState(), true);
       },
       { signal },
     );
@@ -351,12 +379,14 @@ export class ToolbarController {
       'change',
       () => {
         const val = Number(this.warpYInput.value);
-        if (Number.isFinite(val)) this.cb.onWarpCoordSet('y', Math.round(val));
+        if (Number.isFinite(val)) {
+          this.cb.onWarpCoordSet('y', Math.round(val));
+        }
+        this.syncWarpNumericInputs(this.cb.getState(), true);
       },
       { signal },
     );
 
-    // Re-sync clamped/rejected numeric values when inputs lose focus
     for (const numInput of [this.offsetXInput, this.offsetYInput, this.warpXInput, this.warpYInput]) {
       numInput.addEventListener(
         'blur',
@@ -375,7 +405,6 @@ export class ToolbarController {
       { signal },
     );
 
-    // Backdrop click closes dialog only when click lands outside dialog bounds (not inside padding)
     this.shortcutsDialog.addEventListener(
       'click',
       (e) => {
@@ -393,13 +422,98 @@ export class ToolbarController {
       },
       { signal },
     );
+
+    this.shortcutsDialog.addEventListener(
+      'close',
+      () => {
+        const invoker = this.dialogInvoker;
+        this.dialogInvoker = null;
+        if (invoker && invoker.isConnected && !(invoker as HTMLButtonElement).disabled && !invoker.hidden) {
+          invoker.focus();
+        } else if (this.helpBtn.isConnected) {
+          this.helpBtn.focus();
+        }
+      },
+      { signal },
+    );
   }
 
   public dispose(): void {
     this.abortController.abort();
   }
 
+  public focusFallback(exitingEl?: Element): void {
+    const state = this.cb.getState();
+    const candidates: Array<HTMLElement | undefined> = [];
+
+    if (canCompare(state)) {
+      const activeModeBtn = this.modeButtons.find((b) => b.dataset['mode'] === state.mode);
+      candidates.push(activeModeBtn, this.inspectorBtn, this.helpBtn);
+    } else {
+      candidates.push(this.helpBtn);
+    }
+
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      if (exitingEl && (candidate === exitingEl || exitingEl.contains(candidate))) continue;
+      if (candidate.hidden || (candidate as HTMLButtonElement).disabled) continue;
+      candidate.focus();
+      return;
+    }
+  }
+
+  public focusWarpXInput(): void {
+    if (!this.warpXInput.hidden && !this.inspectorEl.hidden) {
+      this.warpXInput.focus();
+    }
+  }
+
+  private preserveFocusBeforeHide(container: HTMLElement, preferredFallback?: HTMLElement): void {
+    if (container.hidden) return;
+    const active = this.shadow.activeElement;
+    if (!active) return;
+    if (active === container || container.contains(active)) {
+      if (
+        preferredFallback &&
+        !preferredFallback.hidden &&
+        !(preferredFallback as HTMLButtonElement).disabled &&
+        preferredFallback !== container &&
+        !container.contains(preferredFallback)
+      ) {
+        preferredFallback.focus();
+      } else {
+        this.focusFallback(container);
+      }
+    }
+  }
+
+  private preserveFocusBeforeDisable(btn: HTMLButtonElement): void {
+    if (btn.disabled) return;
+    if (this.shadow.activeElement === btn) {
+      this.focusFallback(btn);
+    }
+  }
+
   public openShortcutsDialog(): void {
+    const active = this.shadow.activeElement;
+    if (active instanceof HTMLElement && !this.shortcutsDialog.contains(active)) {
+      this.dialogInvoker = active;
+    } else if (!this.dialogInvoker) {
+      this.dialogInvoker = this.helpBtn;
+    }
+
+    let isModal = false;
+    try {
+      isModal = this.shortcutsDialog.matches(':modal');
+    } catch {
+      isModal = false;
+    }
+
+    // If dialog has a stale non-modal `open` attribute (e.g. after DOM reconnect), normalize before showModal()
+    if (this.shortcutsDialog.open && !isModal) {
+      this.closeShortcutsDialog(false);
+    }
+
     if (typeof this.shortcutsDialog.showModal === 'function') {
       if (!this.shortcutsDialog.open) {
         try {
@@ -415,11 +529,21 @@ export class ToolbarController {
     this.shortcutsDialog.setAttribute('open', '');
   }
 
-  public closeShortcutsDialog(): void {
+  public closeShortcutsDialog(restoreFocus = true): void {
+    if (!restoreFocus) {
+      this.dialogInvoker = null;
+    }
     if (typeof this.shortcutsDialog.close === 'function' && this.shortcutsDialog.open) {
-      this.shortcutsDialog.close();
+      try {
+        this.shortcutsDialog.close();
+      } catch {
+        this.shortcutsDialog.removeAttribute('open');
+      }
     } else {
       this.shortcutsDialog.removeAttribute('open');
+      if (restoreFocus && this.helpBtn.isConnected) {
+        this.helpBtn.focus();
+      }
     }
   }
 
@@ -562,19 +686,33 @@ export class ToolbarController {
     }
   };
 
-  /**
-   * Syncs layout-affecting panel visibility BEFORE StageRenderer measures viewport geometry,
-   * eliminating 1-frame stale scale / warp overlay jumps when opening/closing the inspector or modes.
-   */
   public syncLayoutPanels(state: CompareState): void {
     const enabled = canCompare(state);
+
+    if (!enabled) {
+      this.preserveFocusBeforeHide(this.modeBarEl, this.helpBtn);
+    }
     this.modeBarEl.hidden = !enabled;
-    this.inspectorEl.hidden = !enabled || !state.inspectorOpen;
-    this.warpFieldset.hidden = !enabled || state.fit !== 'warp';
+
+    const hideInspector = !enabled || !state.inspectorOpen;
+    if (hideInspector) {
+      this.preserveFocusBeforeHide(this.inspectorEl, enabled ? this.inspectorBtn : this.helpBtn);
+    }
+    this.inspectorEl.hidden = hideInspector;
+
+    const hideWarp = !enabled || state.fit !== 'warp';
+    if (hideWarp) {
+      this.preserveFocusBeforeHide(this.warpFieldset, this.inspectorBtn);
+    }
+    this.warpFieldset.hidden = hideWarp;
 
     const modes: CompareMode[] = ['side-by-side', 'toggle', 'fade', 'onion-skin', 'difference'];
     for (const m of modes) {
-      this.modePanels[m].hidden = state.mode !== m || !enabled;
+      const shouldHide = state.mode !== m || !enabled;
+      if (shouldHide) {
+        this.preserveFocusBeforeHide(this.modePanels[m]);
+      }
+      this.modePanels[m].hidden = shouldHide;
     }
 
     const showPairPickers =
@@ -590,35 +728,52 @@ export class ToolbarController {
     const hideChipsForSequence =
       state.mode === 'fade' && state.fadeScope === 'sequence' && state.images.length > 2;
 
+    if (!showPairPickers) {
+      this.preserveFocusBeforeHide(this.pairPickers);
+    }
     this.pairPickers.hidden = !showPairPickers;
-    this.swapPairBtn.hidden = !showPairPickers || isOnionAllLayers;
-    this.comparePickerField.hidden = !showPairPickers || isOnionAllLayers;
-    this.imageChipsContainer.hidden = !enabled || showPairPickers || hideChipsForSequence;
+
+    const hideSwap = !showPairPickers || isOnionAllLayers;
+    if (hideSwap) {
+      this.preserveFocusBeforeHide(this.swapPairBtn, this.selectBase);
+      this.preserveFocusBeforeHide(this.comparePickerField, this.selectBase);
+    }
+    this.swapPairBtn.hidden = hideSwap;
+    this.comparePickerField.hidden = hideSwap;
+
+    const hideChips = !enabled || showPairPickers || hideChipsForSequence;
+    if (hideChips) {
+      this.preserveFocusBeforeHide(this.imageChipsContainer);
+    }
+    this.imageChipsContainer.hidden = hideChips;
   }
 
   public sync(state: CompareState): void {
     const enabled = canCompare(state);
     this.rootEl.setAttribute('aria-label', state.accessibleLabel);
 
-    // Mode buttons
     for (const btn of this.modeButtons) {
       const isCurrent = btn.dataset['mode'] === state.mode;
       btn.setAttribute('aria-pressed', String(isCurrent));
+      if (!enabled) this.preserveFocusBeforeDisable(btn);
       btn.disabled = !enabled;
     }
 
-    // Disable view/inspector buttons when < 2 images
-    this.zoomOutBtn.disabled = !enabled;
-    this.zoomInBtn.disabled = !enabled;
-    this.zoomReadoutBtn.disabled = !enabled;
-    this.resetViewBtn.disabled = !enabled;
-    this.labelsBtn.disabled = !enabled;
-    this.inspectorBtn.disabled = !enabled;
+    for (const btn of [
+      this.zoomOutBtn,
+      this.zoomInBtn,
+      this.zoomReadoutBtn,
+      this.resetViewBtn,
+      this.labelsBtn,
+      this.inspectorBtn,
+    ]) {
+      if (!enabled) this.preserveFocusBeforeDisable(btn);
+      btn.disabled = !enabled;
+    }
 
-    // Zoom readout
     const effectiveScale = this.cb.getEffectiveScale();
     const zoomPct = Math.round(effectiveScale * 100);
-    this.zoomReadoutBtn.textContent = state.isFit ? `Fit` : `${zoomPct}%`;
+    this.zoomReadoutBtn.textContent = state.isFit ? 'Fit' : `${zoomPct}%`;
     this.zoomReadoutBtn.setAttribute(
       'aria-label',
       state.isFit
@@ -626,30 +781,31 @@ export class ToolbarController {
         : `Zoom is ${zoomPct}%. Activate to Fit`,
     );
 
-    // Labels & Inspector toggle
     this.labelsBtn.setAttribute('aria-pressed', String(state.showLabels));
     this.inspectorBtn.setAttribute('aria-expanded', String(enabled && state.inspectorOpen));
     this.transformDot.hidden = !enabled || !hasActiveTransforms(state);
 
-    // Sync layout panels (safe/idempotent if called directly)
     this.syncLayoutPanels(state);
-
-    // Sync select option lists surgically only when labels/count change
     this.syncSelectOptions(state);
     this.syncImageChips(state);
 
-    this.selectBase.value = String(state.activeIndex);
+    // In Toggle Pair mode, selectBase displays Pair A (referenceIndex) independently of activeIndex
+    const pairAIndex =
+      state.mode === 'toggle' && state.toggleScope === 'pair'
+        ? state.referenceIndex
+        : state.activeIndex;
+    this.selectBase.value = String(pairAIndex);
     this.selectCompare.value = String(state.compareIndex);
 
-    // Side-by-Side toggles
     this.crosshairBtn.setAttribute('aria-pressed', String(state.syncCrosshair));
     this.crispBtn.setAttribute('aria-pressed', String(state.crispPixels));
     this.wheelZoomBtn.setAttribute('aria-pressed', String(state.wheelToZoom));
     this.crispInsBtn.setAttribute('aria-pressed', String(state.crispPixels));
     this.wheelZoomInsBtn.setAttribute('aria-pressed', String(state.wheelToZoom));
 
-    // Toggle mode controls
-    this.toggleScopeBtn.hidden = state.images.length <= 2;
+    const hideToggleScope = state.images.length <= 2;
+    if (hideToggleScope) this.preserveFocusBeforeHide(this.toggleScopeBtn);
+    this.toggleScopeBtn.hidden = hideToggleScope;
     this.toggleScopeBtn.setAttribute('aria-pressed', String(state.toggleScope === 'pair'));
     const activeImg = state.images[state.activeIndex];
     this.toggleStatus.textContent = activeImg
@@ -660,7 +816,9 @@ export class ToolbarController {
     this.fadeSlider.value = String(Math.round(state.fade));
     this.syncSliderCssVars(this.fadeSlider);
     this.fadeValue.textContent = `${Math.round(state.fade)}%`;
-    this.fadeScopeBtn.hidden = state.images.length <= 2;
+    const hideFadeScope = state.images.length <= 2;
+    if (hideFadeScope) this.preserveFocusBeforeHide(this.fadeScopeBtn);
+    this.fadeScopeBtn.hidden = hideFadeScope;
     this.fadeScopeBtn.setAttribute('aria-pressed', String(state.fadeScope === 'sequence'));
     if (state.fadeScope === 'sequence' && state.images.length > 2) {
       const seq = computeFadeSequence(state.fade, state.images.length);
@@ -687,7 +845,9 @@ export class ToolbarController {
       'aria-valuetext',
       `${Math.round(state.onionOpacity)}% overlay opacity`,
     );
-    this.onionScopeBtn.hidden = state.images.length <= 2;
+    const hideOnionScope = state.images.length <= 2;
+    if (hideOnionScope) this.preserveFocusBeforeHide(this.onionScopeBtn);
+    this.onionScopeBtn.hidden = hideOnionScope;
     this.onionScopeBtn.setAttribute('aria-pressed', String(state.onionScope === 'all'));
     this.onionTintBtn.setAttribute('aria-pressed', String(state.onionTint));
     this.tintLegend.hidden = !state.onionTint;
@@ -695,21 +855,13 @@ export class ToolbarController {
       state.onionScope === 'all' && state.images.length > 2 ? 'Overlays: Cool' : 'B: Cool';
     this.syncOnionLayerCheckboxes(state);
 
-    // Difference controls
+    // Difference controls & WCAG 1.1.1 Spatial Text Alternative
     this.diffSlider.value = String(Math.round(state.diffGain));
     this.syncSliderCssVars(this.diffSlider);
     this.diffValue.textContent = `${Math.round(state.diffGain)}×`;
     this.diffSlider.setAttribute('aria-valuetext', `${Math.round(state.diffGain)} times gain`);
     this.diffInvertBtn.setAttribute('aria-pressed', String(state.diffInvert));
-    if (state.diffPercent !== null) {
-      this.diffMetricsBadge.hidden = false;
-      this.diffMetricsBadge.textContent = `${state.diffPercent}% changed`;
-    } else if (state.diffUnavailableReason) {
-      this.diffMetricsBadge.hidden = false;
-      this.diffMetricsBadge.textContent = state.diffUnavailableReason;
-    } else {
-      this.diffMetricsBadge.hidden = true;
-    }
+    this.syncDiffSummary(state);
 
     // Inspector controls
     for (const btn of this.fitButtons) {
@@ -740,33 +892,94 @@ export class ToolbarController {
     this.warpFieldset.hidden = !enabled || state.fit !== 'warp';
     if (enabled && state.fit === 'warp') {
       this.warpTargetSelect.value = String(state.warpTargetIndex);
-      const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
-      const quad = getImageWarp(state, state.warpTargetIndex) ?? createDefaultQuad(ref.width, ref.height);
-      const corners: WarpCornerKey[] = ['tl', 'tr', 'br', 'bl'];
-      for (const key of corners) {
-        const pt = quad[CORNER_INDEX[key]];
-        this.warpReadouts[key].textContent = `${Math.round(pt.x)}, ${Math.round(pt.y)}`;
-        this.warpCornerBtns[key].setAttribute(
-          'aria-pressed',
-          String(state.selectedWarpCorner === key),
-        );
-      }
-      const selPt = quad[CORNER_INDEX[state.selectedWarpCorner]];
-      if (this.shadow.activeElement !== this.warpXInput) {
-        this.warpXInput.value = String(Math.round(selPt.x));
-      }
-      if (this.shadow.activeElement !== this.warpYInput) {
-        this.warpYInput.value = String(Math.round(selPt.y));
-      }
+      this.syncWarpNumericInputs(state, false);
       this.warpErrorEl.hidden = !state.warpError;
       this.warpErrorEl.textContent = state.warpError ?? '';
+      if (state.warpError) {
+        this.warpXInput.setAttribute('aria-invalid', 'true');
+        this.warpYInput.setAttribute('aria-invalid', 'true');
+        this.warpXInput.setAttribute('aria-describedby', 'y11n-warp-error');
+        this.warpYInput.setAttribute('aria-describedby', 'y11n-warp-error');
+      } else {
+        this.warpXInput.removeAttribute('aria-invalid');
+        this.warpYInput.removeAttribute('aria-invalid');
+        this.warpXInput.removeAttribute('aria-describedby');
+        this.warpYInput.removeAttribute('aria-describedby');
+      }
     }
 
-    // Status bar
     this.syncStatusBar(state, zoomPct);
-
-    // Shortcuts checkbox
     this.shortcutsCheckbox.checked = state.shortcutsEnabled;
+  }
+
+  private syncWarpNumericInputs(state: CompareState, forceFocused: boolean): void {
+    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const quad =
+      getImageWarp(state, state.warpTargetIndex) ?? createDefaultQuad(ref.width, ref.height);
+    const corners: WarpCornerKey[] = ['tl', 'tr', 'br', 'bl'];
+    for (const key of corners) {
+      const pt = quad[CORNER_INDEX[key]];
+      this.warpReadouts[key].textContent = `${Math.round(pt.x)}, ${Math.round(pt.y)}`;
+      this.warpCornerBtns[key].setAttribute(
+        'aria-pressed',
+        String(state.selectedWarpCorner === key),
+      );
+    }
+    const selPt = quad[CORNER_INDEX[state.selectedWarpCorner]];
+    if (forceFocused || this.shadow.activeElement !== this.warpXInput) {
+      this.warpXInput.value = String(Math.round(selPt.x));
+    }
+    if (forceFocused || this.shadow.activeElement !== this.warpYInput) {
+      this.warpYInput.value = String(Math.round(selPt.y));
+    }
+  }
+
+  private syncDiffSummary(state: CompareState): void {
+    if (state.diffPercent !== null) {
+      this.diffMetricsBadge.hidden = false;
+      this.diffMetricsBadge.textContent = `${state.diffPercent}% changed`;
+    } else if (state.diffUnavailableReason) {
+      this.diffMetricsBadge.hidden = false;
+      this.diffMetricsBadge.textContent = state.diffUnavailableReason;
+    } else {
+      this.diffMetricsBadge.hidden = true;
+    }
+
+    const combinedText = [state.diffDescription, state.diffSpatialSummary]
+      .filter((s) => Boolean(s && s.trim()))
+      .join(' ');
+
+    if (!combinedText && state.diffRegions.length === 0) {
+      this.preserveFocusBeforeHide(this.diffSummaryDetails);
+      this.diffSummaryDetails.hidden = true;
+      return;
+    }
+
+    this.diffSummaryDetails.hidden = false;
+    this.diffSpatialText.textContent = combinedText;
+
+    const sig = state.diffRegions.map((r) => `${r.region}:${r.percentChanged}`).join('|');
+    if (sig === this.lastDiffRegionsSig) return;
+    this.lastDiffRegionsSig = sig;
+
+    if (state.diffRegions.length === 0) {
+      this.diffRegionsTable.hidden = true;
+      this.diffRegionsBody.replaceChildren();
+      return;
+    }
+
+    this.diffRegionsTable.hidden = false;
+    this.diffRegionsBody.replaceChildren();
+    for (const rowData of state.diffRegions) {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      tdName.textContent = rowData.region;
+      const tdPct = document.createElement('td');
+      tdPct.className = 'tabular';
+      tdPct.textContent = `${rowData.percentChanged}%`;
+      tr.append(tdName, tdPct);
+      this.diffRegionsBody.append(tr);
+    }
   }
 
   private syncSliderCssVars(slider: HTMLInputElement): void {
@@ -795,14 +1008,18 @@ export class ToolbarController {
     for (let i = 0; i < this.chipButtons.length; i++) {
       const btn = this.chipButtons[i]!;
       const img = state.images[i];
-      btn.hidden = !img;
-      if (!img) continue;
+      if (!img) {
+        const survivingChip = this.chipButtons[Math.max(0, count - 1)];
+        this.preserveFocusBeforeHide(btn, count > 0 ? survivingChip : undefined);
+        btn.hidden = true;
+        continue;
+      }
+      btn.hidden = false;
       const nameEl = btn.children[1] as HTMLSpanElement;
       nameEl.textContent = img.label;
       const isSelected = i === state.activeIndex;
       btn.setAttribute('aria-pressed', String(isSelected));
-      const dims =
-        img.status === 'loaded' ? ` (${img.naturalWidth}×${img.naturalHeight})` : '';
+      const dims = img.status === 'loaded' ? ` (${img.naturalWidth}×${img.naturalHeight})` : '';
       btn.title = `${img.label}${dims}`;
     }
   }
@@ -832,11 +1049,16 @@ export class ToolbarController {
   }
 
   private syncOnionLayerCheckboxes(state: CompareState): void {
-    const showAll = state.mode === 'onion-skin' && state.onionScope === 'all' && state.images.length > 2;
+    const showAll =
+      state.mode === 'onion-skin' && state.onionScope === 'all' && state.images.length > 2;
+    if (!showAll) {
+      this.preserveFocusBeforeHide(this.onionLayersContainer, this.onionScopeBtn);
+    }
     this.onionLayersContainer.hidden = !showAll;
     if (!showAll) return;
 
     const count = state.images.length;
+    const { signal } = this.abortController;
     while (this.onionCheckItems.length < count) {
       const idx = this.onionCheckItems.length;
       const label = document.createElement('label');
@@ -844,9 +1066,13 @@ export class ToolbarController {
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.checked = true;
-      input.addEventListener('change', () => {
-        this.cb.onOnionLayerToggle(idx, input.checked);
-      });
+      input.addEventListener(
+        'change',
+        () => {
+          this.cb.onOnionLayerToggle(idx, input.checked);
+        },
+        { signal },
+      );
       const text = document.createElement('span');
       label.append(input, text);
       this.onionCheckItems.push({ label, input, text });
@@ -856,8 +1082,11 @@ export class ToolbarController {
     for (let i = 0; i < this.onionCheckItems.length; i++) {
       const item = this.onionCheckItems[i]!;
       const img = state.images[i];
-      // Base image is always visible as foundation; let users toggle overlays
-      item.label.hidden = !img || i === state.activeIndex;
+      const shouldHide = !img || i === state.activeIndex;
+      if (shouldHide) {
+        this.preserveFocusBeforeHide(item.label, this.onionScopeBtn);
+      }
+      item.label.hidden = shouldHide;
       if (!img) continue;
       item.text.textContent = `${i + 1}. ${img.label}`;
       item.input.checked = state.onionLayerVisibility[i] !== false;
@@ -884,8 +1113,8 @@ export class ToolbarController {
       const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
       this.statusDimensions.textContent = `Dimensions differ (ref ${ref.width}×${ref.height})`;
       const shouldHideQuick = state.fit === 'stretch' || state.fit === 'warp';
-      if (shouldHideQuick && this.shadow.activeElement === this.quickStretchBtn) {
-        this.inspectorBtn.focus();
+      if (shouldHideQuick) {
+        this.preserveFocusBeforeHide(this.quickStretchBtn, this.inspectorBtn);
       }
       this.quickStretchBtn.hidden = shouldHideQuick;
     } else {
@@ -893,9 +1122,7 @@ export class ToolbarController {
       this.statusDimensions.textContent = loaded
         ? `${state.images.length} images · ${loaded.naturalWidth}×${loaded.naturalHeight}`
         : `${state.images.length} images`;
-      if (this.shadow.activeElement === this.quickStretchBtn) {
-        this.inspectorBtn.focus();
-      }
+      this.preserveFocusBeforeHide(this.quickStretchBtn, this.inspectorBtn);
       this.quickStretchBtn.hidden = true;
     }
   }

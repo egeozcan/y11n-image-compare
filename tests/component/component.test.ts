@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../src/index';
+import { defineY11nImageCompare } from '../../src/index';
 import type { Y11nImageCompare } from '../../src/index';
 
 const DATA_IMG_A = `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="blue"/></svg>')}`;
@@ -335,5 +335,93 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
       { src: DATA_IMG_B, alt: 'B', label: 'B' },
     ];
     expect(modeBar.hidden).toBe(false);
+  });
+
+  it('keeps Toggle Pair A/B selections stable when stepping Next and retargets warp in Fade Sequence', () => {
+    const el = createComponent();
+    el.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+      { src: DATA_IMG_A, alt: 'C', label: 'C' },
+    ];
+    const shadow = el.shadowRoot!;
+    el.mode = 'toggle';
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-scope"]')!.click();
+    const baseSelect = shadow.querySelector<HTMLSelectElement>('[data-ref="select-base"]')!;
+    const cmpSelect = shadow.querySelector<HTMLSelectElement>('[data-ref="select-compare"]')!;
+    expect(baseSelect.value).toBe('0');
+    expect(cmpSelect.value).toBe('1');
+
+    // Step Next in Toggle Pair -> displayed activeIndex becomes 1, but Pair A/B dropdowns remain 0 and 1
+    shadow.querySelector<HTMLButtonElement>('[data-action="next-image"]')!.click();
+    expect(el.activeIndex).toBe(1);
+    expect(baseSelect.value).toBe('0');
+    expect(cmpSelect.value).toBe('1');
+
+    // Fade Sequence at 0% only renders images 0 and 1; warp target on image 2 must retarget to visible image
+    el.mode = 'fade';
+    el.fade = 0;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-fade-scope"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    const warpTarget = shadow.querySelector<HTMLSelectElement>('[data-ref="warp-target-select"]')!;
+    expect(['0', '1']).toContain(warpTarget.value);
+  });
+
+  it('deep-clones offsets and warps in y11n-transform-change detail so listener mutations cannot corrupt state', () => {
+    const el = createComponent();
+    el.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+    ];
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+
+    el.addEventListener('y11n-transform-change', (e) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail.offsets[0]) {
+        detail.offsets[0].x = -9999;
+      }
+      if (detail.warps[0]) {
+        detail.warps[0][0].x = -9999;
+      }
+    });
+
+    shadow.querySelector<HTMLButtonElement>('[data-offset-step="x:10"]')!.click();
+    expect(shadow.querySelector<HTMLInputElement>('[data-ref="offset-x-input"]')!.value).toBe('10');
+
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-warp-step="x:10"]')!.click();
+    expect(shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!.value).toBe('10');
+  });
+
+  it('supports cancelable y11n-retry event with setSrc() for signed URLs', () => {
+    const el = createComponent();
+    el.images = [
+      { src: 'https://example.invalid/broken.png?sig=expired#v1', alt: 'Broken', label: 'Broken' },
+      { src: DATA_IMG_B, alt: 'Good', label: 'Good' },
+    ];
+    const shadow = el.shadowRoot!;
+    const img0 = shadow.querySelector<HTMLImageElement>('.sbs-pane[data-pane-index="0"] img')!;
+    img0.dispatchEvent(new Event('error'));
+
+    let capturedIndex = -1;
+    el.addEventListener('y11n-retry', (e) => {
+      const ce = e as CustomEvent<{ index: number; src: string; setSrc: (nextSrc: string) => void }>;
+      capturedIndex = ce.detail.index;
+      ce.detail.setSrc(DATA_IMG_A);
+    });
+
+    shadow.querySelector<HTMLButtonElement>('.sbs-pane[data-pane-index="0"] .error-card button')!.click();
+    expect(capturedIndex).toBe(0);
+    expect(el.images[0]!.src).toBe(DATA_IMG_A);
+  });
+
+  it('supports registering an alias tag name with defineY11nImageCompare without throwing', () => {
+    expect(() => defineY11nImageCompare('custom-image-compare-alias')).not.toThrow();
+    expect(customElements.get('custom-image-compare-alias')).toBeDefined();
+    const aliasEl = document.createElement('custom-image-compare-alias') as Y11nImageCompare;
+    document.body.append(aliasEl);
+    expect(aliasEl.shadowRoot).not.toBeNull();
   });
 });
