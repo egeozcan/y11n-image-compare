@@ -69,6 +69,42 @@ function affineFromMatrix3d(css: string): [number, number, number, number, numbe
   return [h[0] / h8, h[3] / h8, h[1] / h8, h[4] / h8, h[2] / h8, h[5] / h8];
 }
 
+/**
+ * Source texels per world (reference) pixel for a placed layer: 1 / scale for fit/stretch, and the
+ * maximum inverse-Jacobian footprint (sampled at the corners and centre) for warps.
+ */
+function sourceDensity(placement?: ImagePlacement): number {
+  if (!placement) return 1;
+  if (placement.matrix3d) {
+    const h = parseCssMatrix3d(placement.matrix3d);
+    const inv = h ? invertHomography3x3(h) : null;
+    if (!h || !inv) return 1;
+    const toSource = (x: number, y: number): [number, number] | null => {
+      const w = inv[6] * x + inv[7] * y + inv[8];
+      if (Math.abs(w) < 1e-9) return null;
+      return [(inv[0] * x + inv[1] * y + inv[2]) / w, (inv[3] * x + inv[4] * y + inv[5]) / w];
+    };
+    const W = placement.width;
+    const H = placement.height;
+    let maxD = 0;
+    for (const [sx, sy] of [[0, 0], [W, 0], [W, H], [0, H], [W / 2, H / 2]] as const) {
+      const w = h[6] * sx + h[7] * sy + h[8];
+      if (Math.abs(w) < 1e-9) continue;
+      const wx = (h[0] * sx + h[1] * sy + h[2]) / w;
+      const wy = (h[3] * sx + h[4] * sy + h[5]) / w;
+      const p0 = toSource(wx, wy);
+      const px = toSource(wx + 1, wy);
+      const py = toSource(wx, wy + 1);
+      if (!p0 || !px || !py) continue;
+      maxD = Math.max(maxD, Math.hypot(px[0] - p0[0], px[1] - p0[1]), Math.hypot(py[0] - p0[0], py[1] - p0[1]));
+    }
+    return Number.isFinite(maxD) && maxD > 0 ? maxD : 1;
+  }
+  const sx = Math.abs(placement.scaleX) || 1;
+  const sy = Math.abs(placement.scaleY) || 1;
+  return Math.max(1 / sx, 1 / sy);
+}
+
 function isProjectivePlacement(placement?: ImagePlacement): boolean {
   return Boolean(placement?.matrix3d) && affineFromMatrix3d(placement!.matrix3d!) === null;
 }
@@ -327,18 +363,19 @@ export function computePixelDiffMetrics(
     const baseW = ref ? Math.max(1, ref.width) : Math.max(dimsA.width, dimsB.width);
     const baseH = ref ? Math.max(1, ref.height) : Math.max(dimsA.height, dimsB.height);
 
-    let scale: number;
-    if (hasWarp) {
-      scale = Math.min(1, MAX_WARP_DIFF_EDGE / Math.max(baseW, baseH));
-    } else {
-      const basePixels = baseW * baseH;
-      scale = basePixels > MAX_EXACT_PIXELS ? Math.sqrt(MAX_EXACT_PIXELS / basePixels) : 1;
-    }
+    // Compare on a grid at least as fine as the densest source: averaging several source texels into
+    // one reference pixel BEFORE differencing would cancel opposite fine detail (inverse 1px stripes
+    // squeezed by Smallest/Stretch) that the on-screen map shows at higher zoom.
+    const density = Math.max(1, sourceDensity(placementA), sourceDensity(placementB));
+    const capScale = hasWarp
+      ? MAX_WARP_DIFF_EDGE / Math.max(baseW, baseH)
+      : Math.sqrt(MAX_EXACT_PIXELS / (baseW * baseH));
+    const scale = Math.min(density, capScale);
 
     const width = Math.max(1, Math.round(baseW * scale));
     const height = Math.max(1, Math.round(baseH * scale));
     const warpSampling = { undersampled: false };
-    let wasDownsampled = width < Math.round(baseW) || height < Math.round(baseH);
+    let wasDownsampled = scale < density * 0.999 || width < Math.round(baseW) || height < Math.round(baseH);
 
     let changed = 0;
     let maxChannelDelta = 0;

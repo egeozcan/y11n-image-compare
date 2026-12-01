@@ -151,6 +151,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #programmaticImages: CompareImageInput[] | null = null;
   #realmWarningDoc: Document | null = null;
+  #migratedCamera: { panX: number; panY: number; zoom: number } | null = null;
   #slotImageElements: HTMLImageElement[] = [];
   readonly #slotRetryOverrides = new WeakMap<HTMLImageElement, SlotRetryOverride>();
   #mutationObserver: MutationObserver | null = null;
@@ -460,11 +461,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       },
       onZoomStep: (dir) => this.#zoomStepFromUser(dir),
       onZoomFit: () => {
+        if (!this.#guardAbruptZoom(true)) return;
         this.zoomToFit();
         this.#emitViewChange();
         this.#announce('Zoom set to Fit');
       },
       onZoomActual: () => {
+        if (!this.#guardAbruptZoom(false)) return;
         this.zoomToActual();
         this.#emitViewChange();
         this.#announce('Zoom set to 100%');
@@ -667,6 +670,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     for (const attr of Array.from(this.attributes)) {
       fresh.setAttribute(attr.name, attr.value);
     }
+    // Browsers hide the nonce attribute value after insertion; carry the internal nonce so the
+    // CSP-nonce fallback stylesheet still applies in the replacement
+    if (this.nonce) fresh.nonce = this.nonce;
     const snapshot = this.exportMigrationState();
     const hadFocus = doc.activeElement === this;
     const overrides: Array<[HTMLImageElement, SlotRetryOverride]> = [];
@@ -759,6 +765,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     // Restore through each mode's own invariants: Toggle Pair allows activeIndex === B
     const st = this.#state;
+    if (!st.isFit) {
+      this.#migratedCamera = { panX: st.panX, panY: st.panY, zoom: st.zoom };
+    }
     const n = st.images.length;
     const inRange = (i: number) => Number.isInteger(i) && i >= 0 && i < n;
     const pairValid =
@@ -1431,7 +1440,16 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const count = this.#state.images.length;
     if (count < 2 || !Number.isFinite(num)) return;
     const clamped = clamp(Math.trunc(num), 0, count - 1);
-    if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
+    if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && count > 2) {
+      // Same sequence-selection rule as slider/shortcut/stepping: show that stop, keep the reference
+      const targetFade = Math.round((clamped / (count - 1)) * 100);
+      this.#state.fade = targetFade;
+      this.#state.activeIndex = clamped;
+      if (this.#state.compareIndex === clamped) {
+        this.#state.compareIndex = (clamped + 1) % count;
+      }
+      this.#reflectAttribute('fade', String(targetFade));
+    } else if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       if (clamped === this.#state.referenceIndex || clamped === this.#state.compareIndex) {
         this.#state.activeIndex = clamped;
       } else {
@@ -1734,6 +1752,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     // Key the in-flight check to the SOURCE + candidate URL (not metadata/dataset revisions), so
     // alt/label edits never strand a pending result
     const expectedIdentity = img.sourceIdentityKey;
+    const expectedRequest = img.requestKey;
     const win = this.ownerDocument.defaultView;
     const doc = this.ownerDocument;
     void detectImageAnimationAsync(url, {
@@ -1746,7 +1765,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
       expectedHeight: img.status === 'loaded' && img.currentSrc === url ? img.naturalHeight : undefined,
     }).then((isAnim) => {
       const cur = this.#state.images[index];
-      if (!cur || cur.sourceIdentityKey !== expectedIdentity || cur.animatedCheckedSrc !== url) return;
+      if (
+        !cur ||
+        cur.sourceIdentityKey !== expectedIdentity ||
+        cur.requestKey !== expectedRequest ||
+        cur.animatedCheckedSrc !== url
+      ) {
+        return;
+      }
       if (cur.animated === isAnim) return;
       cur.animated = isAnim;
       this.#syncHasAnimatedImages();
@@ -1869,15 +1895,27 @@ export class Y11nImageCompare extends BaseHTMLElement {
         },
       },
     });
+    const versionBeforeDispatch = this.#datasetVersion;
+    const requestKeyBeforeDispatch = img.requestKey;
     this.dispatchEvent(retryEvent);
     if (retryEvent.defaultPrevented) return;
+    // A listener may have replaced or cleared the dataset: never apply a stale retry to it
+    if (
+      this.#datasetVersion !== versionBeforeDispatch ||
+      this.#state.images[index] !== img ||
+      img.requestKey !== requestKeyBeforeDispatch
+    ) {
+      return;
+    }
+
+    // Every retry re-inspects: the new response may be a different (e.g. animated) representation
+    img.animated = img.authorAnimated;
+    img.animatedCheckedSrc = typeof img.authorAnimated === 'boolean' ? '__author__' : undefined;
 
     if (sourceUpdated) {
       img.src = nextSrc;
       img.srcset = nextSrcset;
       img.sizes = nextSizes;
-      img.animated = img.authorAnimated;
-      img.animatedCheckedSrc = typeof img.authorAnimated === 'boolean' ? '__author__' : undefined;
       img.sourceIdentityKey = buildImageSourceIdentity(img);
       // Persist complete responsive tuple against the original slotted <img> so unrelated mutations don't revert it
       if (this.#programmaticImages === null && slotEl) {
@@ -1958,6 +1996,21 @@ export class Y11nImageCompare extends BaseHTMLElement {
    * part of the frame (scope switches, layer visibility, tint, invert, fit, anchor). A rejected
    * activation restores the control to the current state and tells assistive tech why.
    */
+  /**
+   * WCAG 2.3.1: jumping between Fit and 100% (shortcuts F/A/0, Fit/100% toggle) can swap most of the
+   * stage between light and dark regions instantly. Any zoom jump of 1.5x or more shares the flash
+   * budget; gradual wheel/pinch/step zooms do not reach this path.
+   */
+  #guardAbruptZoom(toFit: boolean): boolean {
+    const current = this.#renderer.getEffectiveScale(this.#state);
+    const ref = computeReferenceDimensions(this.#state.images, this.#state.fitReference, this.#state.referenceIndex);
+    const target = toFit ? this.#renderer.getFitScale(this.#state, ref) : 1;
+    if (!(current > 0) || !(target > 0)) return true;
+    const ratio = Math.max(target / current, current / target);
+    if (ratio < 1.5) return true;
+    return this.#guardFrameReplacement();
+  }
+
   #guardFrameReplacement(): boolean {
     if (this.#canExecuteHighContrastTransition()) return true;
     this.#toolbar.sync(this.#state);
@@ -2427,6 +2480,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #toggleFitActualFromUser(): void {
+    if (!this.#guardAbruptZoom(!this.#state.isFit)) return;
     if (this.#state.isFit) {
       this.zoomToActual();
       this.#announce('Zoom set to 100%');
@@ -2438,6 +2492,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #resetViewFromUser(): void {
+    if (!this.#guardAbruptZoom(true)) return;
     this.resetView();
     this.#emitViewChange();
     this.#announce('View reset to Fit');
@@ -2582,6 +2637,21 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #reclampPan(): void {
+    // After a realm migration the destination images are still loading, so their geometry is
+    // unknown: hold the migrated camera (instead of clamping against placeholder bounds) until every
+    // image settles, unless the user or API has changed the view in the meantime.
+    const cam = this.#migratedCamera;
+    if (cam) {
+      const st = this.#state;
+      const untouched = st.panX === cam.panX && st.panY === cam.panY && st.zoom === cam.zoom && !st.isFit;
+      if (!untouched) {
+        this.#migratedCamera = null;
+      } else if (st.images.some((img) => img.status === 'loading')) {
+        return;
+      } else {
+        this.#migratedCamera = null;
+      }
+    }
     if (!canCompare(this.#state)) {
       this.#state.panX = 0;
       this.#state.panY = 0;

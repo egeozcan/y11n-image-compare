@@ -109,12 +109,63 @@ export function isAnimatedWebpBytes(bytes: Uint8Array): boolean {
   return false;
 }
 
+/**
+ * SMIL elements with any namespace prefix (e.g. `<s:animate>` with xmlns:s=SVG), CSS keyframes,
+ * and CSS `animation` declarations all make an SVG animated.
+ */
 export function isAnimatedSvgText(text: string): boolean {
-  return /<\s*(animate|animateTransform|animateMotion|set)\b|@keyframes\b/i.test(text);
+  return (
+    /<\s*(?:[A-Za-z_][\w.-]*:)?(animate|animateTransform|animateMotion|animateColor|set)\b/i.test(text) ||
+    /@(?:-webkit-)?keyframes\b/i.test(text) ||
+    /\banimation(?:-name)?\s*:/i.test(text)
+  );
+}
+
+/** Detects AVIF image sequences (ISOBMFF `ftyp` major or compatible brand `avis`). */
+export function isAnimatedAvifBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 16 || asciiAt(bytes, 4, 4) !== 'ftyp') return false;
+  const boxSize = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0;
+  const end = Math.min(bytes.length, Math.max(16, boxSize));
+  if (asciiAt(bytes, 8, 4) === 'avis') return true;
+  for (let pos = 16; pos + 4 <= end; pos += 4) {
+    if (asciiAt(bytes, pos, 4) === 'avis') return true;
+  }
+  return false;
 }
 
 export function isAnimatedImageBytes(bytes: Uint8Array): boolean {
-  return isAnimatedGifBytes(bytes) || isAnimatedPngBytes(bytes) || isAnimatedWebpBytes(bytes);
+  return (
+    isAnimatedGifBytes(bytes) ||
+    isAnimatedPngBytes(bytes) ||
+    isAnimatedWebpBytes(bytes) ||
+    isAnimatedAvifBytes(bytes)
+  );
+}
+
+/**
+ * Formats the detector can positively classify. Anything else (HEIC, JPEG XL, unknown) is
+ * UNVERIFIED and must stay paused rather than be assumed static (WCAG 2.2.2).
+ */
+export function isKnownRasterFormat(bytes: Uint8Array): boolean {
+  if (bytes.length < 12) return false;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true; // JPEG
+  if (bytes[0] === 0x89 && asciiAt(bytes, 1, 3) === 'PNG') return true;
+  const six = asciiAt(bytes, 0, 6);
+  if (six === 'GIF87a' || six === 'GIF89a') return true;
+  if (asciiAt(bytes, 0, 4) === 'RIFF' && asciiAt(bytes, 8, 4) === 'WEBP') return true;
+  if (asciiAt(bytes, 0, 2) === 'BM') return true; // BMP
+  if (bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0) return true; // ICO
+  if (asciiAt(bytes, 4, 4) === 'ftyp') {
+    const brands = asciiAt(bytes, 8, 4) + asciiAt(bytes, 16, Math.max(0, Math.min(bytes.length, 64) - 16));
+    return /avif|avis/.test(brands);
+  }
+  return false;
+}
+
+/** Animated => true; known static raster => false; unrecognized => true (unverified, keep paused). */
+function classifyRasterBytes(bytes: Uint8Array): boolean {
+  if (isAnimatedImageBytes(bytes)) return true;
+  return !isKnownRasterFormat(bytes);
 }
 
 function decodeDataUrl(url: string): { mime: string; bytes?: Uint8Array; text?: string } | null {
@@ -234,7 +285,7 @@ export function detectImageAnimationSync(url: string): boolean | null {
         const text = decodeSvgBytes(decoded.bytes);
         return text === null ? true : isAnimatedSvgText(text);
       }
-      return false;
+      return classifyRasterBytes(decoded.bytes);
     }
     // Payload could not be decoded: unverified, never assume static (WCAG 2.2.2)
     return true;
@@ -283,9 +334,9 @@ export async function detectImageAnimationAsync(
   const sync = detectImageAnimationSync(url);
   if (sync !== null) return sync;
 
-  // Bytes we cannot read are unverified: stay conservative (paused + Play control) unless the
-  // URL names a format that cannot animate. Authors can override with `animated: false`.
-  const fallbackMaybeAnimated = !/\.(jpe?g|bmp|ico|tiff?)(\?|#|$)/i.test(url);
+  // Bytes we cannot read are unverified: a filename extension is NOT proof of a static response,
+  // so keep the source paused with Play available. Authors can override with `animated: false`.
+  const fallbackMaybeAnimated = true;
 
   if (!fetchFn) {
     return fallbackMaybeAnimated;
@@ -306,7 +357,8 @@ export async function detectImageAnimationAsync(
 
     // Mirror the <img> request's privacy settings: never disclose more referrer than the image did
     const init: RequestInit = { headers: { Accept: IMAGE_ACCEPT } };
-    const policy = (referrerpolicy ?? '').trim().toLowerCase();
+    // HTML enumerated attribute: ASCII case-insensitive, NO trimming (" unsafe-url " is invalid)
+    const policy = (referrerpolicy ?? '').toLowerCase();
     if (VALID_REFERRER_POLICIES.has(policy)) init.referrerPolicy = policy as ReferrerPolicy;
     if (!sameOrigin) {
       init.mode = 'cors';
@@ -316,8 +368,16 @@ export async function detectImageAnimationAsync(
     if (!res.ok) return fallbackMaybeAnimated;
     // Content negotiation means the bytes we read may not be the bytes the <img> displays: an
     // inspected "static" answer cannot be trusted, so keep the source unverified (paused)
-    const vary = (res.headers.get('vary') ?? '').toLowerCase();
-    const negotiated = vary.includes('*') || /\baccept\b/.test(vary) || /\buser-agent\b/.test(vary);
+    // Any Vary dimension other than the ones our request provably shares with the <img> request
+    // (Accept-Encoding; Origin when the image itself is a CORS request) means the bytes we read may
+    // not be the displayed representation (e.g. Sec-Fetch-Dest: image vs empty)
+    const varyTokens = (res.headers.get('vary') ?? '')
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const benign = new Set(['accept-encoding']);
+    if (crossorigin !== undefined) benign.add('origin');
+    const negotiated = varyTokens.some((t) => !benign.has(t));
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     const bytes = new Uint8Array(await res.arrayBuffer());
     const isSvg = contentType.includes('svg') || /\.svg(\?|#|$)/i.test(url) || looksLikeSvgOrXml(bytes);
@@ -328,11 +388,16 @@ export async function detectImageAnimationAsync(
     }
     if (isAnimatedImageBytes(bytes)) return true;
     if (negotiated) return true;
+    if (!isKnownRasterFormat(bytes)) return true;
     // Cross-check that the inspected raster is the displayed representation
     if (ctx.expectedWidth && ctx.expectedHeight && typeof createImageBitmap === 'function') {
       try {
         const bmp = await createImageBitmap(new Blob([bytes], contentType ? { type: contentType } : undefined));
-        const matches = bmp.width === ctx.expectedWidth && bmp.height === ctx.expectedHeight;
+        // naturalWidth/Height are density-corrected (srcset 2x => half the bitmap size), so compare
+        // in a density-independent way: a uniform scale with identical aspect ratio is the same image
+        const sx = bmp.width / ctx.expectedWidth;
+        const sy = bmp.height / ctx.expectedHeight;
+        const matches = sx > 0 && sy > 0 && Math.abs(sx - sy) <= Math.max(sx, sy) * 0.01 + 1 / Math.min(ctx.expectedWidth, ctx.expectedHeight);
         bmp.close?.();
         if (!matches) return true;
       } catch {

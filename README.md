@@ -63,7 +63,7 @@ el.anchor = 'top-left';
 
 #### Animated sources (WCAG 2.2.2)
 
-Animated GIF/APNG/WebP/SVG inputs start paused on a still frame with a **Play Animation** control. The component classifies the browser-selected `currentSrc` (re-checked whenever a responsive `srcset` candidate changes) by reading its bytes when same-origin, `blob:`, or CORS-readable. Sources whose bytes cannot be read stay paused (Play available) unless their URL is a format that cannot animate (`.jpg`, `.jpeg`, `.bmp`, `.ico`, `.tif`). Supply the answer explicitly when you know it:
+Animated GIF/APNG/WebP/SVG inputs start paused on a still frame with a **Play Animation** control. The component classifies the browser-selected `currentSrc` (re-checked whenever a responsive `srcset` candidate changes) by reading its bytes when same-origin, `blob:`, or CORS-readable. Sources whose bytes cannot be read (opaque cross-origin without CORS, failed inspection), whose format the detector does not recognize (e.g. HEIC, JPEG XL), or whose server response varies on request headers the inspection cannot reproduce (`Vary` other than `Accept-Encoding`) stay paused on a still frame with Play available; a file extension is never treated as proof. Supply the answer explicitly when you know it:
 
 ```ts
 el.images = [{ src: 'https://cdn.example/hero.webp', alt: 'Hero', animated: false }];

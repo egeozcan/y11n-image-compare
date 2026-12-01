@@ -933,7 +933,7 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     expect(errors).toEqual([]);
   });
 
-  test('reports 100% changed on minified striped Warp Difference, reflows Side-by-Side headers at 320px/200%, avoids Set Base overlap, reclamps pan on Toggle switch, and auto-pans 400% keyboard crosshair', async ({ page }) => {
+  test('reports nonzero changed area on minified striped Warp Difference, reflows Side-by-Side headers at 320px/200%, avoids Set Base overlap, reclamps pan on Toggle switch, and auto-pans 400% keyboard crosshair', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto('/');
     const compare = page.locator('#demo-compare');
@@ -972,7 +972,7 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     });
     expect(crosshairVisible).toBe(true);
 
-    // 3. P0-3: Warped Difference on 64x64 black vs 128x64 alternating 1px white/black stripes reports 100% changed
+    // 3. P0-3: Warped Difference on 64x64 black vs 128x64 alternating 1px white/black stripes reports the true 50% changed area (never 0%)
     await page.evaluate(() => {
       const makePng = (w: number, h: number, stripe: boolean) => {
         const c = document.createElement('canvas');
@@ -1003,7 +1003,9 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
       el.fit = 'warp';
       el.zoom = 1;
     });
-    await expect(compare.locator('[data-ref="diff-metrics"]')).toContainText('100% changed');
+    // Round 9: metrics compare at source density (128 columns), so alternating 1px stripes vs black
+    // report the true changed area (half the columns) instead of a 0% or averaged-gray artifact
+    await expect(compare.locator('[data-ref="diff-metrics"]')).toContainText('50% changed');
 
     // 4. P1-2: Switching from panned wide image (4096x256) to 256x256 in Toggle Actual top-left keeps small image visible
     await page.evaluate(() => {
