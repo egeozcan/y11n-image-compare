@@ -139,7 +139,7 @@ export function computeHomography(
     !Number.isFinite(srcHeight) ||
     srcWidth <= 0 ||
     srcHeight <= 0 ||
-    !isValidConvexQuad(dstQuad, Math.min(DEFAULT_MIN_QUAD_AREA, Math.max(0.25, srcWidth * srcHeight * 0.25)))
+    !isValidConvexQuad(dstQuad, 0.25)
   ) {
     return null;
   }

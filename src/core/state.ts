@@ -27,7 +27,7 @@ export function buildImageSourceIdentity(
   >,
 ): string {
   return JSON.stringify([
-    item.src,
+    item.src ?? '',
     item.srcset ?? '',
     item.sizes ?? '',
     item.crossorigin ?? '',
@@ -43,7 +43,7 @@ export function buildImageRequestKey(
   retryToken: number,
 ): string {
   return JSON.stringify([
-    item.src,
+    item.src ?? '',
     item.srcset ?? '',
     item.sizes ?? '',
     item.crossorigin ?? '',
@@ -134,7 +134,9 @@ export function createInitialState(): CompareState {
     diffGain: 1,
     diffInvert: false,
     diffPercent: null,
+    diffPercentLabel: null,
     diffUnavailableReason: null,
+    diffCorsBlocked: false,
     diffSpatialSummary: null,
     diffRegions: [],
 
@@ -182,7 +184,10 @@ export function resolveImages(
         continue;
       }
       const item = inputs[i];
-      if (!item || typeof item !== 'object' || typeof item.src !== 'string' || item.src.trim() === '') {
+      const hasSrc = item && typeof item === 'object' && typeof item.src === 'string' && item.src.trim() !== '';
+      const hasSrcset =
+        item && typeof item === 'object' && typeof item.srcset === 'string' && item.srcset.trim() !== '';
+      if (!item || typeof item !== 'object' || (!hasSrc && !hasSrcset)) {
         droppedInvalidCount++;
         continue;
       }
@@ -200,7 +205,8 @@ export function resolveImages(
   }
 
   const images: ResolvedImage[] = slice.map((item, index) => {
-    const sourceIdentityKey = buildImageSourceIdentity(item);
+    const normalizedSrc = typeof item.src === 'string' ? item.src : '';
+    const sourceIdentityKey = buildImageSourceIdentity({ ...item, src: normalizedSrc });
     const existing = prevByIdentity.get(`${index}:${sourceIdentityKey}`);
     const altText = typeof item.alt === 'string' ? item.alt.trim() : '';
     const labelText = typeof item.label === 'string' ? item.label.trim() : '';
@@ -210,7 +216,7 @@ export function resolveImages(
     return {
       id: typeof item.id === 'string' && item.id.trim() ? item.id : `y11n-img-${index}`,
       index,
-      src: item.src,
+      src: normalizedSrc,
       alt,
       label,
       srcset: typeof item.srcset === 'string' ? item.srcset : undefined,
@@ -221,8 +227,10 @@ export function resolveImages(
       naturalWidth: existing ? existing.naturalWidth : 0,
       naturalHeight: existing ? existing.naturalHeight : 0,
       retryToken,
+      currentSrc: existing ? existing.currentSrc : '',
+      loadRevision: existing ? existing.loadRevision : 0,
       sourceIdentityKey,
-      requestKey: buildImageRequestKey(item, retryToken),
+      requestKey: buildImageRequestKey({ ...item, src: normalizedSrc }, retryToken),
     };
   });
 

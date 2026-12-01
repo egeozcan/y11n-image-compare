@@ -212,15 +212,15 @@ describe('<y11n-image-compare> accessibility invariants', () => {
     viewport.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true }));
     expect(el.activeIndex).toBe(0);
 
-    // Up to 2 switches within 1 second succeed; a 3rd rapid switch is rate-limited
+    // Up to 4 switches (2 full flashes) within 1 second succeed; a 5th rapid switch is rate-limited (< 3 flashes/sec)
     const nextBtn = shadow.querySelector<HTMLButtonElement>('[data-action="next-image"]')!;
-    nextBtn.click();
+    nextBtn.click(); // 1 -> index 1
+    nextBtn.click(); // 2 -> index 2
+    nextBtn.click(); // 3 -> index 0
+    nextBtn.click(); // 4 -> index 1
     expect(el.activeIndex).toBe(1);
-    nextBtn.click();
-    expect(el.activeIndex).toBe(2);
-    nextBtn.click();
-    // 3rd rapid switch within 1s must be throttled
-    expect(el.activeIndex).toBe(2);
+    nextBtn.click(); // 5th rapid switch within 1s must be throttled
+    expect(el.activeIndex).toBe(1);
   });
 
   it('preserves focus when active chip disappears or focused control hides on dataset/mode change', () => {
@@ -348,11 +348,12 @@ describe('<y11n-image-compare> accessibility invariants', () => {
     const shadow = el.shadowRoot!;
     const invertBtn = shadow.querySelector<HTMLButtonElement>('[data-ref="diff-invert-btn"]')!;
 
-    invertBtn.click();
-    expect(invertBtn.getAttribute('aria-pressed')).toBe('true');
-    invertBtn.click();
+    invertBtn.click(); // 1 -> true
+    invertBtn.click(); // 2 -> false
+    invertBtn.click(); // 3 -> true
+    invertBtn.click(); // 4 -> false
     expect(invertBtn.getAttribute('aria-pressed')).toBe('false');
-    // 3rd rapid toggle within 1s must be rate-limited
+    // 5th rapid toggle within 1s (> 2 flashes/sec) must be rate-limited
     invertBtn.click();
     expect(invertBtn.getAttribute('aria-pressed')).toBe('false');
   });
@@ -495,5 +496,134 @@ describe('<y11n-image-compare> accessibility invariants', () => {
 
     dialog.dispatchEvent(new Event('close'));
     expect(shadow.activeElement).toBe(helpBtn);
+  });
+
+  it('throttles rapid mode alternation (Toggle <-> Diff) below WCAG 2.3.1 threshold and keeps Toggle Pair distinct when leaving Toggle', () => {
+    const el = setup(3);
+    const shadow = el.shadowRoot!;
+    const toggleBtn = shadow.querySelector<HTMLButtonElement>('[data-mode="toggle"]')!;
+    const diffBtn = shadow.querySelector<HTMLButtonElement>('[data-mode="difference"]')!;
+
+    toggleBtn.click();
+    diffBtn.click(); // transition 1 -> difference
+    toggleBtn.click(); // transition 2 -> toggle
+    diffBtn.click(); // transition 3 -> difference
+    toggleBtn.click(); // transition 4 -> toggle
+    diffBtn.click(); // 5th rapid flash transition within 1s -> blocked
+    expect(el.mode).toBe('toggle');
+
+    // Leaving Toggle Pair after Next into Fade must keep distinct Base (A) and Compare (B)
+    const el2 = setup(3);
+    const s2 = el2.shadowRoot!;
+    el2.mode = 'toggle';
+    s2.querySelector<HTMLButtonElement>('[data-action="toggle-scope"]')!.click();
+    s2.querySelector<HTMLButtonElement>('[data-action="next-image"]')!.click();
+    expect(el2.activeIndex).toBe(1);
+    s2.querySelector<HTMLButtonElement>('[data-mode="fade"]')!.click();
+    expect(el2.activeIndex).not.toBe(el2.compareIndex);
+    expect(el2.activeIndex).toBe(0);
+    expect(el2.compareIndex).toBe(1);
+  });
+
+  it('binds in-flight warp drags & numeric field edits to target identity so replacement/retargeting never corrupts another image', () => {
+    const el = setup(2);
+    el.mode = 'toggle';
+    el.fit = 'warp';
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+
+    // Edit TL X to -10 on original dataset, start drag, replace images mid-drag, release outside -> new image must stay 0
+    const warpX = shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+    warpX.focus();
+    warpX.value = '-10';
+    warpX.dispatchEvent(new Event('change'));
+    expect(warpX.value).toBe('-10');
+
+    const tlHandle = shadow.querySelector<HTMLButtonElement>('.warp-handle[data-corner="tl"]')!;
+    tlHandle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 21, button: 0, clientX: 20, clientY: 20, bubbles: true }));
+    el.images = [
+      { src: IMG_3, alt: 'New A', label: 'New A' },
+      { src: IMG_2, alt: 'New B', label: 'New B' },
+    ];
+    tlHandle.dispatchEvent(new PointerEvent('pointerup', { pointerId: 21, button: 0, clientX: 9999, clientY: 9999, bubbles: true }));
+    expect(warpX.value).toBe('0');
+
+    // Type -20 while focused on image 0, switch activeIndex to 1 before blur, then change -> image 1 must stay 0
+    warpX.focus();
+    warpX.value = '-20';
+    el.activeIndex = 1;
+    warpX.dispatchEvent(new Event('change'));
+    expect(warpX.value).toBe('0');
+  });
+
+  it('shows persistent visible notice for clamped offsets, explicit range for out-of-range warp, and suppresses focus steal on disconnect-reconnect', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+
+    // Clamped offset 5000 -> 4000 shows visible #y11n-offset-error notice associated with offsetXInput
+    const offsetX = shadow.querySelector<HTMLInputElement>('[data-ref="offset-x-input"]')!;
+    const offsetErr = shadow.querySelector<HTMLElement>('[data-ref="offset-error"]')!;
+    offsetX.focus();
+    offsetX.value = '5000';
+    offsetX.dispatchEvent(new Event('change'));
+    expect(offsetX.value).toBe('4000');
+    expect(offsetErr.hidden).toBe(false);
+    expect(offsetErr.textContent).toContain('-4000');
+    expect(offsetErr.textContent).toContain('4000');
+    expect(offsetX.getAttribute('aria-describedby')).toBe('y11n-offset-error');
+
+    // Out-of-range warp 1000001 reports explicit -1000000 to 1000000 bounds
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    const warpX = shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+    const warpErr = shadow.querySelector<HTMLElement>('[data-ref="warp-error"]')!;
+    warpX.focus();
+    warpX.value = '1000001';
+    warpX.dispatchEvent(new Event('change'));
+    expect(warpErr.hidden).toBe(false);
+    expect(warpErr.textContent).toContain('1000000');
+
+    // Disconnect/reconnect while Help dialog open must NOT steal focus from external page button
+    const externalBtn = document.createElement('button');
+    externalBtn.textContent = 'External';
+    document.body.append(externalBtn);
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    const dialog = shadow.querySelector<HTMLDialogElement>('[data-ref="shortcuts-dialog"]')!;
+    viewport.focus();
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }));
+    el.remove();
+    document.body.append(el);
+    externalBtn.focus();
+    // Even if a queued close event fires late, focus must stay on externalBtn
+    dialog.dispatchEvent(new Event('close'));
+    expect(document.activeElement).toBe(externalBtn);
+  });
+
+  it('allows keyboard crosshair cursor to traverse negative Actual-size image overhangs (WCAG 2.1.1)', () => {
+    const el = setup(2);
+    el.mode = 'side-by-side';
+    el.fit = 'none';
+    el.zoom = 1;
+    const shadow = el.shadowRoot!;
+    // Simulate loaded 100x100 base and 300x100 compare -> overhang extends to X = -100
+    const imgs = shadow.querySelectorAll<HTMLImageElement>('.sbs-pane img');
+    Object.defineProperty(imgs[0]!, 'naturalWidth', { value: 100, configurable: true });
+    Object.defineProperty(imgs[0]!, 'naturalHeight', { value: 100, configurable: true });
+    imgs[0]!.dispatchEvent(new Event('load'));
+    Object.defineProperty(imgs[1]!, 'naturalWidth', { value: 300, configurable: true });
+    Object.defineProperty(imgs[1]!, 'naturalHeight', { value: 100, configurable: true });
+    imgs[1]!.dispatchEvent(new Event('load'));
+
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    viewport.focus();
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+    // Move left past X = 0 into the negative overhang (starts at X=50, 10 steps of -10 reaches X=-50)
+    for (let i = 0; i < 10; i++) {
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    }
+    const cy1 = shadow.querySelector<HTMLElement>('.sbs-pane[data-pane-index="1"] .crosshair-y')!;
+    const leftAtNeg50 = cy1.style.left;
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(cy1.style.left).not.toBe(leftAtNeg50);
   });
 });

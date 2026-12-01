@@ -79,6 +79,8 @@ export class PointerController {
   } | null = null;
 
   private pinchStart: {
+    pointerIdA: number;
+    pointerIdB: number;
     distance: number;
     midX: number;
     midY: number;
@@ -101,6 +103,22 @@ export class PointerController {
 
   public isDraggingWarp(): boolean {
     return this.warpDrag !== null;
+  }
+
+  /** Cancels an active warp drag without invoking rollback (used when dataset is replaced mid-drag). */
+  public abortWarpDragSilently(): void {
+    if (!this.warpDrag) return;
+    const { handleEl, pointerId } = this.warpDrag;
+    this.warpDrag = null;
+    this.suppressNextWarpClick = true;
+    try {
+      if (handleEl.hasPointerCapture(pointerId)) {
+        handleEl.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    this.cb.onDraggingChange(false);
   }
 
   constructor(
@@ -243,13 +261,15 @@ export class PointerController {
       }
     }
 
-    if (this.activePointers.size === 2) {
+    if (this.activePointers.size === 2 && !this.pinchStart) {
       const pts = [...this.activePointers.values()];
       const p1 = pts[0]!;
       const p2 = pts[1]!;
       const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
       this.dragStart = null;
       this.pinchStart = {
+        pointerIdA: p1.id,
+        pointerIdB: p2.id,
         distance: Math.max(1, dist),
         midX: (p1.x + p2.x) / 2,
         midY: (p1.y + p2.y) / 2,
@@ -300,11 +320,12 @@ export class PointerController {
       this.activePointers.set(e.pointerId, { id: e.pointerId, x: e.clientX, y: e.clientY });
     }
 
-    // Two-finger pinch zoom + midpoint translation pan
+    // Two-finger pinch zoom + midpoint translation pan (strictly tracks participating pair)
     if (this.pinchStart && this.activePointers.size >= 2) {
-      const pts = [...this.activePointers.values()];
-      const p1 = pts[0]!;
-      const p2 = pts[1]!;
+      const p1 = this.activePointers.get(this.pinchStart.pointerIdA);
+      const p2 = this.activePointers.get(this.pinchStart.pointerIdB);
+      if (!p1 || !p2) return;
+      if (e.pointerId !== p1.id && e.pointerId !== p2.id) return;
       const dist = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
       const ratio = dist / this.pinchStart.distance;
       const targetZoom = this.pinchStart.startZoom * ratio;
@@ -412,10 +433,32 @@ export class PointerController {
       }
     }
 
-    if (this.activePointers.size < 2 && this.pinchStart) {
-      this.pinchStart = null;
-      this.stageViewport.classList.remove('is-dragging');
-      this.cb.onDraggingChange(false);
+    if (this.pinchStart) {
+      if (this.activePointers.size < 2) {
+        this.pinchStart = null;
+        this.stageViewport.classList.remove('is-dragging');
+        this.cb.onDraggingChange(false);
+      } else if (
+        e.pointerId === this.pinchStart.pointerIdA ||
+        e.pointerId === this.pinchStart.pointerIdB
+      ) {
+        // Rebase pinch from remaining pair and current camera so lifting a finger during 3-finger contact never jumps
+        const remaining = [...this.activePointers.values()];
+        const p1 = remaining[0]!;
+        const p2 = remaining[1]!;
+        const paneIdx = this.pinchStart.paneIndex;
+        this.pinchStart = {
+          pointerIdA: p1.id,
+          pointerIdB: p2.id,
+          distance: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+          midX: (p1.x + p2.x) / 2,
+          midY: (p1.y + p2.y) / 2,
+          startZoom: this.renderer.getEffectiveScale(state, paneIdx),
+          startPanX: state.panX,
+          startPanY: state.panY,
+          paneIndex: paneIdx,
+        };
+      }
     }
   };
 

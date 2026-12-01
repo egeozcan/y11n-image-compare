@@ -4,6 +4,7 @@ import {
   computeFadeSequence,
   computeFitScale,
   computeImagePlacement,
+  computeOnionAllLayerAdditiveWeights,
   computeOnionAllLayerOpacities,
   computeReferenceDimensions,
   worldToScreen,
@@ -26,12 +27,47 @@ const CORNER_NAMES: Record<WarpCornerKey, string> = {
   bl: 'Bottom-left',
 };
 
+function supportsPlusLighter(): boolean {
+  try {
+    return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('mix-blend-mode', 'plus-lighter');
+  } catch {
+    return false;
+  }
+}
+
+export function resolvePairDiffDescription(state: CompareState): string {
+  const aIdx = state.activeIndex;
+  const bIdx = state.compareIndex;
+  const imgA = state.images[aIdx];
+  const imgB = state.images[bIdx];
+  const map = state.diffDescriptions;
+  const candidates = [
+    `${aIdx}:${bIdx}`,
+    `${bIdx}:${aIdx}`,
+    imgA && imgB ? `${imgA.id}:${imgB.id}` : '',
+    imgA && imgB ? `${imgB.id}:${imgA.id}` : '',
+  ];
+  for (const key of candidates) {
+    if (key && map[key] && map[key]!.trim()) {
+      return map[key]!.trim();
+    }
+  }
+  return state.diffDescription.trim();
+}
+
 export interface StageRendererCallbacks {
-  onImageLoad: (index: number, requestKey: string, width: number, height: number) => void;
+  onImageLoad: (
+    index: number,
+    requestKey: string,
+    width: number,
+    height: number,
+    currentSrc: string,
+  ) => void;
   onImageError: (index: number, requestKey: string) => void;
   onRetryImage: (index: number) => void;
   onSetBaseImage: (index: number) => void;
   onPreserveFocus: (exitingContainer: Element) => void;
+  onSwitchToSideBySide: () => void;
 }
 
 interface PaneRecord {
@@ -76,6 +112,7 @@ export class StageRenderer {
   private readonly sbsGrid: HTMLDivElement;
   private readonly overlayCanvas: HTMLDivElement;
   private readonly stageBadge: HTMLDivElement;
+  private readonly stageFloatingControls: HTMLDivElement;
   private readonly warpOverlay: HTMLDivElement;
   private readonly warpPolyOuter: SVGPolygonElement;
   private readonly warpPolyInner: SVGPolygonElement;
@@ -87,6 +124,7 @@ export class StageRenderer {
   private overlayRefFrame: HTMLDivElement | null = null;
   private readonly overlayLayers: OverlayLayerRecord[] = [];
   private overlayErrorContainer: HTMLDivElement | null = null;
+  private overlayCorsNotice: HTMLDivElement | null = null;
   private lastOverlayErrorSig = '';
   private contributingFailedIndices: number[] = [];
 
@@ -105,6 +143,7 @@ export class StageRenderer {
     this.sbsGrid = shadow.querySelector('[data-ref="sbs-grid"]')!;
     this.overlayCanvas = shadow.querySelector('[data-ref="overlay-canvas"]')!;
     this.stageBadge = shadow.querySelector('[data-ref="stage-badge"]')!;
+    this.stageFloatingControls = shadow.querySelector('[data-ref="stage-floating-controls"]')!;
     this.warpOverlay = shadow.querySelector('[data-ref="warp-overlay"]')!;
     this.warpPolyOuter = shadow.querySelector('[data-ref="warp-poly-outer"]')!;
     this.warpPolyInner = shadow.querySelector('[data-ref="warp-poly-inner"]')!;
@@ -131,7 +170,25 @@ export class StageRenderer {
     this.overlayErrorContainer = document.createElement('div');
     this.overlayErrorContainer.className = 'error-banner';
     this.overlayErrorContainer.hidden = true;
-    this.overlayCanvas.append(this.overlayErrorContainer);
+
+    this.overlayCorsNotice = document.createElement('div');
+    this.overlayCorsNotice.className = 'error-card';
+    this.overlayCorsNotice.hidden = true;
+    const corsMsg = document.createElement('p');
+    corsMsg.style.margin = '0';
+    corsMsg.textContent =
+      'Difference mode is unavailable for cross-origin images without CORS or an author-provided diffDescription / diffDescriptions text alternative.';
+    const sbsBtn = document.createElement('button');
+    sbsBtn.type = 'button';
+    sbsBtn.className = 'btn btn-compact';
+    sbsBtn.textContent = 'Switch to Side-by-Side';
+    sbsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onSwitchToSideBySide();
+    });
+    this.overlayCorsNotice.append(corsMsg, sbsBtn);
+
+    this.overlayCanvas.append(this.overlayErrorContainer, this.overlayCorsNotice);
   }
 
   public getStageViewport(): HTMLDivElement {
@@ -222,6 +279,7 @@ export class StageRenderer {
 
     if (!active) {
       this.contributingFailedIndices = [];
+      this.hideSafely(this.stageFloatingControls);
       this.renderEmptyState(state);
       this.hideSafely(this.sbsGrid);
       this.hideSafely(this.overlayCanvas);
@@ -232,6 +290,11 @@ export class StageRenderer {
     }
 
     this.emptyState.hidden = true;
+    if (state.isFit) {
+      this.hideSafely(this.stageFloatingControls);
+    } else {
+      this.stageFloatingControls.hidden = false;
+    }
 
     const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
 
@@ -327,27 +390,53 @@ export class StageRenderer {
         'Add 2 to 6 <img> elements inside <y11n-image-compare> or set the .images property.';
       this.emptyState.append(heading, detail);
     } else if (single) {
-      heading.textContent = 'Add at least 1 more image to compare';
-      detail.textContent = `1 image loaded (${single.label}). Supports 2 to 6 images.`;
-      const preview = document.createElement('img');
-      preview.className = 'single-preview';
-      const reqKey = single.requestKey;
-      preview.addEventListener('load', () => {
-        if (preview.naturalWidth > 0 && preview.naturalHeight > 0) {
-          this.callbacks.onImageLoad(0, reqKey, preview.naturalWidth, preview.naturalHeight);
-        }
-      });
-      preview.addEventListener('error', () => {
-        this.callbacks.onImageError(0, reqKey);
-      });
-      this.applyImageAttributes(
-        { img: preview, currentSrcKey: single.requestKey, loadGeneration: 0 },
-        single,
-        false,
-        0,
-        single.requestKey,
-      );
-      this.emptyState.append(heading, detail, preview);
+      heading.textContent =
+        single.status === 'error'
+          ? `Failed to load ${single.label}`
+          : 'Add at least 1 more image to compare';
+      if (single.status === 'error') {
+        detail.textContent = `Could not load ${single.label}. Retry loading or add 2 to 6 images to compare.`;
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn btn-compact';
+        retryBtn.textContent = 'Retry';
+        retryBtn.setAttribute('aria-label', `Retry ${single.label}`);
+        retryBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.callbacks.onRetryImage(0);
+        });
+        this.emptyState.append(heading, detail, retryBtn);
+      } else {
+        detail.textContent =
+          single.status === 'loaded'
+            ? `1 image loaded (${single.label}). Supports 2 to 6 images.`
+            : `1 image loading (${single.label}). Supports 2 to 6 images.`;
+        const preview = document.createElement('img');
+        preview.className = 'single-preview';
+        const reqKey = single.requestKey;
+        preview.addEventListener('load', () => {
+          if (preview.naturalWidth > 0 && preview.naturalHeight > 0) {
+            this.callbacks.onImageLoad(
+              0,
+              reqKey,
+              preview.naturalWidth,
+              preview.naturalHeight,
+              preview.currentSrc || preview.src,
+            );
+          }
+        });
+        preview.addEventListener('error', () => {
+          this.callbacks.onImageError(0, reqKey);
+        });
+        this.applyImageAttributes(
+          { img: preview, currentSrcKey: single.requestKey, loadGeneration: 0 },
+          single,
+          false,
+          0,
+          single.requestKey,
+        );
+        this.emptyState.append(heading, detail, preview);
+      }
     }
   }
 
@@ -438,13 +527,19 @@ export class StageRenderer {
     };
 
     img.addEventListener('load', () => {
-      if (!record.currentSrcKey || img.getAttribute('src') === null) return;
+      if (!record.currentSrcKey || (img.getAttribute('src') === null && img.getAttribute('srcset') === null)) return;
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        this.callbacks.onImageLoad(index, record.currentSrcKey, img.naturalWidth, img.naturalHeight);
+        this.callbacks.onImageLoad(
+          index,
+          record.currentSrcKey,
+          img.naturalWidth,
+          img.naturalHeight,
+          img.currentSrc || img.src,
+        );
       }
     });
     img.addEventListener('error', () => {
-      if (!record.currentSrcKey || img.getAttribute('src') === null) return;
+      if (!record.currentSrcKey || (img.getAttribute('src') === null && img.getAttribute('srcset') === null)) return;
       this.callbacks.onImageError(index, record.currentSrcKey);
     });
 
@@ -588,13 +683,19 @@ export class StageRenderer {
       };
 
       img.addEventListener('load', () => {
-        if (!rec.currentSrcKey || img.getAttribute('src') === null) return;
+        if (!rec.currentSrcKey || (img.getAttribute('src') === null && img.getAttribute('srcset') === null)) return;
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          this.callbacks.onImageLoad(idx, rec.currentSrcKey, img.naturalWidth, img.naturalHeight);
+          this.callbacks.onImageLoad(
+            idx,
+            rec.currentSrcKey,
+            img.naturalWidth,
+            img.naturalHeight,
+            img.currentSrc || img.src,
+          );
         }
       });
       img.addEventListener('error', () => {
-        if (!rec.currentSrcKey || img.getAttribute('src') === null) return;
+        if (!rec.currentSrcKey || (img.getAttribute('src') === null && img.getAttribute('srcset') === null)) return;
         this.callbacks.onImageError(idx, rec.currentSrcKey);
       });
 
@@ -625,8 +726,26 @@ export class StageRenderer {
 
     const isDiff = state.mode === 'difference';
     const isFade = state.mode === 'fade';
+    const useOnionAdditive =
+      state.mode === 'onion-skin' &&
+      state.onionScope === 'all' &&
+      count > 2 &&
+      supportsPlusLighter();
+
+    const blockUndescribedCorsDiff =
+      isDiff && state.diffCorsBlocked && !resolvePairDiffDescription(state);
+    if (this.overlayCorsNotice) {
+      if (blockUndescribedCorsDiff) {
+        this.overlayCorsNotice.hidden = false;
+      } else {
+        this.hideSafely(this.overlayCorsNotice);
+      }
+    }
+    this.overlayCamera.hidden = blockUndescribedCorsDiff;
+
     this.overlayRefFrame.classList.toggle('is-diff-root', isDiff);
     this.overlayRefFrame.classList.toggle('is-fade-root', isFade);
+    this.overlayRefFrame.classList.toggle('is-onion-all-root', useOnionAdditive);
     this.overlayRefFrame.classList.toggle(
       'show-ghost-outline',
       state.mode === 'toggle' && state.fit === 'warp',
@@ -650,7 +769,13 @@ export class StageRenderer {
     const zOrders = new Map<number, number>();
     const classes = new Map<
       number,
-      { diffCompare?: boolean; tintBase?: boolean; tintCompare?: boolean; fadeLayer?: boolean }
+      {
+        diffCompare?: boolean;
+        tintBase?: boolean;
+        tintCompare?: boolean;
+        fadeLayer?: boolean;
+        onionAdditive?: boolean;
+      }
     >();
 
     const failedCheckedOnionIndices: number[] = [];
@@ -679,12 +804,6 @@ export class StageRenderer {
         classes.set(state.compareIndex, { fadeLayer: true });
       }
     } else if (state.mode === 'onion-skin') {
-      opacities.set(state.activeIndex, 1);
-      zOrders.set(state.activeIndex, 1);
-      if (state.onionTint) {
-        classes.set(state.activeIndex, { tintBase: true });
-      }
-
       if (state.onionScope === 'all' && count > 2) {
         const validOverlays: number[] = [];
         for (let i = 0; i < count; i++) {
@@ -698,16 +817,44 @@ export class StageRenderer {
             }
           }
         }
-        // Normalize ONLY layers that can contribute pixels so failed overlays never skew weights
-        const normalized = computeOnionAllLayerOpacities(validOverlays, state.onionOpacity);
-        validOverlays.forEach((imgIdx, orderIdx) => {
-          opacities.set(imgIdx, normalized[imgIdx] ?? 0);
-          zOrders.set(imgIdx, orderIdx + 2);
+        if (useOnionAdditive) {
+          // Order-independent equal-weight additive composition (works identically for opaque & transparent layers)
+          const weights = computeOnionAllLayerAdditiveWeights(validOverlays, state.onionOpacity);
+          opacities.set(state.activeIndex, weights.baseOpacity);
+          zOrders.set(state.activeIndex, 1);
+          classes.set(state.activeIndex, {
+            tintBase: state.onionTint,
+            onionAdditive: true,
+          });
+          validOverlays.forEach((imgIdx, orderIdx) => {
+            opacities.set(imgIdx, weights.overlayOpacities[imgIdx] ?? 0);
+            zOrders.set(imgIdx, orderIdx + 2);
+            classes.set(imgIdx, {
+              tintCompare: state.onionTint,
+              onionAdditive: true,
+            });
+          });
+        } else {
+          opacities.set(state.activeIndex, 1);
+          zOrders.set(state.activeIndex, 1);
           if (state.onionTint) {
-            classes.set(imgIdx, { tintCompare: true });
+            classes.set(state.activeIndex, { tintBase: true });
           }
-        });
+          const normalized = computeOnionAllLayerOpacities(validOverlays, state.onionOpacity);
+          validOverlays.forEach((imgIdx, orderIdx) => {
+            opacities.set(imgIdx, normalized[imgIdx] ?? 0);
+            zOrders.set(imgIdx, orderIdx + 2);
+            if (state.onionTint) {
+              classes.set(imgIdx, { tintCompare: true });
+            }
+          });
+        }
       } else {
+        opacities.set(state.activeIndex, 1);
+        zOrders.set(state.activeIndex, 1);
+        if (state.onionTint) {
+          classes.set(state.activeIndex, { tintBase: true });
+        }
         opacities.set(state.compareIndex, state.onionOpacity / 100);
         zOrders.set(state.compareIndex, 2);
         if (state.onionTint) {
@@ -778,6 +925,7 @@ export class StageRenderer {
 
       rec.layer.classList.remove('is-diff-compare');
       rec.layer.classList.toggle('is-fade-layer', Boolean(cls?.fadeLayer));
+      rec.layer.classList.toggle('is-onion-additive', Boolean(cls?.onionAdditive));
       rec.layer.classList.toggle('is-tint-base', Boolean(cls?.tintBase));
       rec.layer.classList.toggle('is-tint-compare', Boolean(cls?.tintCompare));
 
@@ -977,7 +1125,10 @@ export class StageRenderer {
     layer.style.width = `${placement.width}px`;
     layer.style.height = `${placement.height}px`;
     if (placement.matrix3d) {
-      layer.style.transform = placement.matrix3d;
+      layer.style.transform =
+        placement.x !== 0 || placement.y !== 0
+          ? `translate3d(${placement.x}px, ${placement.y}px, 0) ${placement.matrix3d}`
+          : placement.matrix3d;
     } else if (placement.scaleX !== 1 || placement.scaleY !== 1) {
       layer.style.transform = `translate3d(${placement.x}px, ${placement.y}px, 0) scale(${placement.scaleX}, ${placement.scaleY})`;
     } else {
@@ -998,16 +1149,24 @@ export class StageRenderer {
     const key = resolved.requestKey;
     img.alt = resolved.alt;
 
+    const hasSourceAttr = img.getAttribute('src') !== null || img.getAttribute('srcset') !== null;
+
     if (key === record.currentSrcKey) {
-      if (resolved.status === 'loading' && img.complete && img.getAttribute('src') !== null) {
+      if (resolved.status === 'loading' && img.complete && hasSourceAttr) {
         const expectedKey = key;
         const expectedGen = record.loadGeneration;
         const idx = resolved.index;
         queueMicrotask(() => {
           if (record.loadGeneration !== expectedGen || record.currentSrcKey !== expectedKey) return;
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            this.callbacks.onImageLoad(idx, expectedKey, img.naturalWidth, img.naturalHeight);
-          } else if (resolved.src) {
+            this.callbacks.onImageLoad(
+              idx,
+              expectedKey,
+              img.naturalWidth,
+              img.naturalHeight,
+              img.currentSrc || img.src,
+            );
+          } else if (resolved.src || resolved.srcset) {
             this.callbacks.onImageError(idx, expectedKey);
           }
         });
@@ -1032,7 +1191,13 @@ export class StageRenderer {
       queueMicrotask(() => {
         if (record.loadGeneration !== gen || record.currentSrcKey !== expectedKey) return;
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          this.callbacks.onImageLoad(idx, expectedKey, img.naturalWidth, img.naturalHeight);
+          this.callbacks.onImageLoad(
+            idx,
+            expectedKey,
+            img.naturalWidth,
+            img.naturalHeight,
+            img.currentSrc || img.src,
+          );
         }
       });
     }
@@ -1079,12 +1244,16 @@ export class StageRenderer {
       if (record.loadGeneration !== expectedGen || record.currentSrcKey !== expectedKey) {
         return;
       }
-      if (resolved.srcset !== undefined) {
+      if (resolved.srcset !== undefined && resolved.srcset !== '') {
         img.setAttribute('srcset', resolved.srcset);
       } else {
         img.removeAttribute('srcset');
       }
-      img.src = resolved.src;
+      if (resolved.src !== '') {
+        img.src = resolved.src;
+      } else {
+        img.removeAttribute('src');
+      }
     };
 
     if (forceReload) {

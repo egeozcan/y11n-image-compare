@@ -18,14 +18,43 @@ const REGION_NAMES = [
 
 export interface DiffMetricsResult {
   percentChanged: number | null;
+  percentLabel: string | null;
+  changedPixelCount: number;
+  totalPixelCount: number;
+  corsBlocked: boolean;
   unavailableReason: string | null;
   spatialSummary: string | null;
   regions: DiffRegionSummary[];
 }
 
+function formatOverallPercent(changed: number, total: number): { value: number; label: string } {
+  if (changed <= 0 || total <= 0) {
+    return { value: 0, label: '0%' };
+  }
+  const rawPct = (changed / total) * 100;
+  if (rawPct < 0.01) {
+    return { value: Number(rawPct.toFixed(6)), label: '<0.01%' };
+  }
+  const rounded = Number(rawPct.toFixed(2));
+  return { value: rounded, label: `${rounded}%` };
+}
+
+function formatRegionPercent(changed: number, total: number): { value: number; label: string } {
+  if (changed <= 0 || total <= 0) {
+    return { value: 0, label: '0%' };
+  }
+  const rawPct = (changed / total) * 100;
+  if (rawPct < 0.1) {
+    return { value: Number(rawPct.toFixed(4)), label: '<0.1%' };
+  }
+  const rounded = Number(rawPct.toFixed(1));
+  return { value: rounded, label: `${rounded}%` };
+}
+
 /**
  * Renders a source image onto an opaque black-matted sample buffer, supporting
- * both affine (translate/scale) and 4-corner projective homography (`matrix3d`) warps.
+ * both affine (translate/scale) and 4-corner projective homography (`matrix3d`) warps
+ * composed with separate world-space fine offsets (`placement.x, placement.y`).
  */
 function renderMattedLayer(
   img: HTMLImageElement,
@@ -48,7 +77,6 @@ function renderMattedLayer(
     const invH = h ? invertHomography3x3(h) : null;
     if (!invH) return null;
 
-    // Sample source image at bounded resolution for fast software inverse-homography warp
     const srcCanvas = document.createElement('canvas');
     const srcMaxEdge = 512;
     const srcScale = Math.min(1, srcMaxEdge / Math.max(1, placement.width, placement.height));
@@ -59,7 +87,6 @@ function renderMattedLayer(
     const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
     if (!srcCtx) return null;
 
-    // Draw image with alpha preserved so we composite onto black in destination space cleanly
     srcCtx.clearRect(0, 0, srcW, srcH);
     srcCtx.drawImage(img, 0, 0, srcW, srcH);
     const srcData = srcCtx.getImageData(0, 0, srcW, srcH).data;
@@ -69,9 +96,9 @@ function renderMattedLayer(
     const invScale = 1 / scale;
 
     for (let y = 0; y < height; y++) {
-      const wy = (y + 0.5) * invScale;
+      const wy = (y + 0.5) * invScale - placement.y;
       for (let x = 0; x < width; x++) {
-        const wx = (x + 0.5) * invScale;
+        const wx = (x + 0.5) * invScale - placement.x;
         const w = invH[6] * wx + invH[7] * wy + invH[8];
         if (Math.abs(w) < 1e-9) continue;
         const sx = (invH[0] * wx + invH[1] * wy + invH[2]) / w;
@@ -83,7 +110,6 @@ function renderMattedLayer(
         const si = (py * srcW + px) * 4;
         const a = srcData[si + 3]! / 255;
         const di = (y * width + x) * 4;
-        // Source-over onto opaque black matte
         dst[di] = Math.round(srcData[si]! * a);
         dst[di + 1] = Math.round(srcData[si + 1]! * a);
         dst[di + 2] = Math.round(srcData[si + 2]! * a);
@@ -109,11 +135,7 @@ function renderMattedLayer(
 /**
  * Computes an offscreen pixel-difference summary AND a 3x3 spatial region breakdown
  * (WCAG 1.1.1 text alternative for the visual difference map) between two loaded
- * HTMLImageElements — including 4-corner projective warps.
- *
- * Uses the exact same reference-frame extent and independently black-matted input surfaces
- * as the visual CSS Difference stage, and uses exact non-zero channel difference so
- * subtle differences amplified by Gain are never falsely reported as pixel-identical.
+ * HTMLImageElements — including 4-corner projective warps and single-pixel diffs.
  */
 export function computePixelDiffMetrics(
   imgA: HTMLImageElement | null,
@@ -125,6 +147,10 @@ export function computePixelDiffMetrics(
 ): DiffMetricsResult {
   const empty: DiffMetricsResult = {
     percentChanged: null,
+    percentLabel: null,
+    changedPixelCount: 0,
+    totalPixelCount: 0,
+    corsBlocked: false,
     unavailableReason: null,
     spatialSummary: null,
     regions: [],
@@ -188,21 +214,31 @@ export function computePixelDiffMetrics(
       }
     }
 
-    const percentChanged = Number(((changed / totalPixels) * 100).toFixed(2));
+    const overall = formatOverallPercent(changed, totalPixels);
     const regions: DiffRegionSummary[] = REGION_NAMES.map((region, idx) => {
       const tot = regionTotal[idx] || 1;
-      const pct = Number(((regionChanged[idx]! / tot) * 100).toFixed(1));
-      return { region, percentChanged: pct };
+      const cnt = regionChanged[idx]!;
+      const formatted = formatRegionPercent(cnt, tot);
+      return {
+        region,
+        percentChanged: formatted.value,
+        changedCount: cnt,
+        label: formatted.label,
+      };
     });
 
     const hottest = [...regions]
-      .filter((r) => r.percentChanged > 0)
-      .sort((a, b) => b.percentChanged - a.percentChanged)
+      .filter((r) => r.changedCount > 0)
+      .sort((a, b) => b.changedCount - a.changedCount)
       .slice(0, 3);
 
     const sampleQualifier = wasDownsampled
       ? ` (sampled at ${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)})`
       : '';
+    const countNote =
+      changed > 0 && overall.label === '<0.01%'
+        ? ` (${changed} of ${totalPixels} pixels)`
+        : '';
     const gainNote =
       diffGain > 1 && maxChannelDelta > 0
         ? ` Max channel delta ${maxChannelDelta}/255 (amplified ${diffGain}×).`
@@ -216,15 +252,19 @@ export function computePixelDiffMetrics(
         ? `0% changed in the ${width}×${height} sampled preview of ${Math.round(baseW)}×${Math.round(baseH)} (fine sub-pixel differences may remain at full resolution).`
         : '0% changed; no RGB channel differences detected across the compared frame.';
     } else if (hottest.length > 0) {
-      spatialSummary = `${percentChanged}% changed${sampleQualifier}; most differences in ${hottest
-        .map((r) => `${r.region} (${r.percentChanged}%)`)
+      spatialSummary = `${overall.label} changed${countNote}${sampleQualifier}; most differences in ${hottest
+        .map((r) => `${r.region} (${r.label})`)
         .join(', ')}.${gainNote}`;
     } else {
-      spatialSummary = `${percentChanged}% changed${sampleQualifier}.${gainNote}`;
+      spatialSummary = `${overall.label} changed${countNote}${sampleQualifier}.${gainNote}`;
     }
 
     return {
-      percentChanged,
+      percentChanged: overall.value,
+      percentLabel: overall.label,
+      changedPixelCount: changed,
+      totalPixelCount: totalPixels,
+      corsBlocked: false,
       unavailableReason: null,
       spatialSummary,
       regions,
@@ -232,7 +272,11 @@ export function computePixelDiffMetrics(
   } catch {
     return {
       percentChanged: null,
-      unavailableReason: 'Cross-origin (CORS required for pixel metrics)',
+      percentLabel: null,
+      changedPixelCount: 0,
+      totalPixelCount: 0,
+      corsBlocked: true,
+      unavailableReason: 'Cross-origin (CORS or diff-description required)',
       spatialSummary: null,
       regions: [],
     };

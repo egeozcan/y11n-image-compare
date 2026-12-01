@@ -111,5 +111,17 @@ describe('state management & validation', () => {
     const b = { src: '/first', srcset: 'third|/first' };
     expect(buildImageSourceIdentity(a)).not.toBe(buildImageSourceIdentity(b));
     expect(buildImageRequestKey(a, 0)).not.toBe(buildImageRequestKey(b, 0));
+
+    // Accepts srcset-only inputs without requiring src
+    const srcsetOnly = resolveImages(
+      [
+        { srcset: 'a-1x.png 1x, a-2x.png 2x', alt: 'Responsive A' },
+        { srcset: 'b-1x.png 1x, b-2x.png 2x', alt: 'Responsive B' },
+      ],
+      [],
+    );
+    expect(srcsetOnly.images).toHaveLength(2);
+    expect(srcsetOnly.droppedInvalidCount).toBe(0);
+    expect(srcsetOnly.images[0]!.srcset).toBe('a-1x.png 1x, a-2x.png 2x');
   });
 });

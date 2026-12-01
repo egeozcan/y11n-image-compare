@@ -198,7 +198,7 @@ select {
   color: var(--_text);
   border: 1px solid var(--_border);
   border-radius: var(--_radius);
-  overflow: hidden;
+  overflow: clip;
   min-width: 0;
 }
 
@@ -571,6 +571,7 @@ input[type="range"]:focus-visible {
 }
 
 .diff-details {
+  min-inline-size: 0;
   max-inline-size: 100%;
   font-size: 0.8125rem;
 }
@@ -594,7 +595,18 @@ input[type="range"]:focus-visible {
   border: 1px solid var(--_border-subtle);
   border-radius: 0.375rem;
   background: var(--_surface);
+  min-inline-size: 0;
   max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.diff-spatial-text {
+  margin: 0;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .diff-breakdown-table {
@@ -763,12 +775,14 @@ input[type="range"]:focus-visible {
   overflow: hidden;
 }
 
-.ref-frame.is-fade-root {
+.ref-frame.is-fade-root,
+.ref-frame.is-onion-all-root {
   isolation: isolate;
 }
 
 @supports (mix-blend-mode: plus-lighter) {
-  .ref-frame.is-fade-root .stage-layer.is-fade-layer {
+  .ref-frame.is-fade-root .stage-layer.is-fade-layer,
+  .ref-frame.is-onion-all-root .stage-layer.is-onion-additive {
     mix-blend-mode: plus-lighter;
   }
 }
@@ -839,6 +853,27 @@ input[type="range"]:focus-visible {
 
 .stage-layer.is-tint-compare img {
   filter: sepia(1) saturate(3) hue-rotate(150deg);
+}
+
+/* Sticky touch-reachable control inside stage when zoomed so mobile users can exit pan & unlock scroll */
+.stage-floating-controls {
+  position: absolute;
+  inset: 0.5rem 0.5rem auto auto;
+  z-index: 12;
+  pointer-events: none;
+  display: flex;
+  justify-content: flex-end;
+  height: calc(100% - 1rem);
+  align-items: flex-start;
+}
+
+.stage-unlock-btn {
+  position: sticky;
+  top: 0.5rem;
+  pointer-events: auto;
+  background: color-mix(in oklab, var(--_surface) 94%, transparent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  backdrop-filter: blur(4px);
 }
 
 /* Non-obstructing overlay badge (bottom-left, pointer-events: none) */
@@ -1558,13 +1593,15 @@ dialog.shortcuts-dialog::backdrop {
   }
 
   .crosshair-x {
+    forced-color-adjust: none;
     border-top: 2px dashed Highlight;
-    border-bottom: none;
+    border-bottom: 2px solid Canvas;
   }
 
   .crosshair-y {
+    forced-color-adjust: none;
     border-left: 2px dashed Highlight;
-    border-right: none;
+    border-right: 2px solid Canvas;
   }
 }
 `;

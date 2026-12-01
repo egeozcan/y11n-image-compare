@@ -49,7 +49,7 @@ export interface Bounds2D {
 
 export interface CompareImageInput {
   id?: string;
-  src: string;
+  src?: string;
   alt: string;
   label?: string;
   srcset?: string;
@@ -74,6 +74,8 @@ export interface ResolvedImage {
   naturalWidth: number;
   naturalHeight: number;
   retryToken: number;
+  currentSrc: string;
+  loadRevision: number;
   sourceIdentityKey: string;
   requestKey: string;
 }
@@ -104,6 +106,8 @@ export interface ImagePlacement {
 export interface DiffRegionSummary {
   region: string;
   percentChanged: number;
+  changedCount: number;
+  label: string;
 }
 
 export interface WarpFieldError {
@@ -117,6 +121,7 @@ export interface OffsetFieldError {
   message: string;
   targetIndex: number;
   axis: 'x' | 'y';
+  isNotice?: boolean;
 }
 
 export interface CompareWarningDetail {
@@ -162,7 +167,9 @@ export interface CompareState {
   diffGain: number;
   diffInvert: boolean;
   diffPercent: number | null;
+  diffPercentLabel: string | null;
   diffUnavailableReason: string | null;
+  diffCorsBlocked: boolean;
   diffSpatialSummary: string | null;
   diffRegions: DiffRegionSummary[];
 

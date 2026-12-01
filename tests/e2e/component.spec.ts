@@ -620,7 +620,7 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
 
     // Wait briefly for the broken image to error
     await page.waitForTimeout(300);
-    await expect(compare.locator('.overlay-canvas .error-card')).toHaveCount(0);
+    await expect(compare.locator('.overlay-canvas .error-card:not([hidden])')).toHaveCount(0);
     await expect(compare.locator('.overlay-canvas .error-banner')).toBeHidden();
 
     // Now move fade to 50% -> broken overlay is contributing, so non-blocking banner appears while valid layer stays visible
@@ -629,7 +629,7 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
       el.fade = 50;
     });
     await expect(compare.locator('.overlay-canvas .error-banner')).toBeVisible();
-    await expect(compare.locator('.overlay-canvas .error-card')).toHaveCount(0);
+    await expect(compare.locator('.overlay-canvas .error-card:not([hidden])')).toHaveCount(0);
     await expect(compare.locator('.overlay-canvas .stage-layer[data-image-index="0"]')).toBeVisible();
   });
 
@@ -812,5 +812,114 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     });
     expect(adoptedOk.sheets).toBeGreaterThanOrEqual(1);
     expect(adoptedOk.position).toBe('absolute');
+  });
+
+  test('detects single-pixel Difference (<0.01%), wraps long diffDescription at 320px, renders dual-band Forced Colors crosshair, unlocks mobile scroll when zoomed, and recognizes cross-realm iframe <img> children', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+
+    // 1. Single white pixel in 512x512 black image must report <0.01% changed (NOT 0%)
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        diffDescription: string;
+      };
+      const black =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#000000"/></svg>');
+      const onePx =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#000000"/><rect x="250" y="250" width="1" height="1" fill="#ffffff"/></svg>');
+      el.images = [
+        { src: black, alt: 'Black', label: 'Black' },
+        { src: onePx, alt: 'One Pixel', label: 'One Pixel' },
+      ];
+      el.diffDescription = `Changed file: ${'X'.repeat(140)}`;
+      el.mode = 'difference';
+    });
+
+    await expect(compare.locator('[data-ref="diff-metrics"]')).toContainText('<0.01% changed');
+
+    // 2. Open Diff Breakdown at 320px -> 140-char unbroken diffDescription must wrap with zero horizontal clip
+    await page.setViewportSize({ width: 320, height: 700 });
+    await compare.locator('[data-ref="diff-summary-details"] summary').click();
+    const diffWrapsCleanly = await page.evaluate(() => {
+      const host = document.querySelector('#demo-compare') as HTMLElement;
+      const hostRect = host.getBoundingClientRect();
+      const p = host.shadowRoot!.querySelector<HTMLElement>('[data-ref="diff-spatial-text"]')!;
+      const pRect = p.getBoundingClientRect();
+      return p.scrollWidth <= p.clientWidth + 2 && pRect.right <= hostRect.right + 2;
+    });
+    expect(diffWrapsCleanly).toBe(true);
+
+    // 3. Zoomed stage shows sticky Fit (Unlock Scroll) button that restores Fit
+    await compare.locator('[data-action="zoom-in"]').click();
+    const unlockBtn = compare.locator('[data-ref="stage-scroll-unlock-btn"]');
+    await expect(unlockBtn).toBeVisible();
+    await unlockBtn.click();
+    await expect(unlockBtn).toBeHidden();
+
+    // 4. Forced Colors crosshair retains TWO contrasting bands
+    await page.emulateMedia({ forcedColors: 'active' });
+    await compare.locator('[data-mode="side-by-side"]').click();
+    const crosshairCheck = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const cx = sr.querySelector<HTMLElement>('.crosshair-x')!;
+      const cs = getComputedStyle(cx);
+      return {
+        adjust: cs.forcedColorAdjust,
+        topW: cs.borderTopWidth,
+        bottomW: cs.borderBottomWidth,
+      };
+    });
+    expect(crosshairCheck.adjust).toBe('none');
+    expect(crosshairCheck.topW).toBe('2px');
+    expect(crosshairCheck.bottomW).toBe('2px');
+
+    // 5. Cross-realm direct <img> children in an iframe after adoption are recognized
+    const iframeImgCount = await page.evaluate(() => {
+      const iframe = document.createElement('iframe');
+      document.body.append(iframe);
+      const doc = iframe.contentDocument!;
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string }> | null;
+      };
+      doc.body.append(el);
+      const svg =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="green"/></svg>');
+      const img1 = doc.createElement('img');
+      img1.src = svg;
+      img1.alt = 'Frame 1';
+      const img2 = doc.createElement('img');
+      img2.src = svg;
+      img2.alt = 'Frame 2';
+      el.append(img1, img2);
+      el.images = null;
+      return ((el as unknown as { images: unknown[] }).images ?? []).length;
+    });
+    expect(iframeImgCount).toBe(2);
+  });
+
+  test('upgrades and renders cleanly under strict Trusted Types CSP', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.route('**/*', async (route) => {
+      const response = await route.fetch();
+      const headers = { ...response.headers() };
+      if (route.request().resourceType() === 'document') {
+        headers['content-security-policy'] = "require-trusted-types-for 'script'; trusted-types 'none'";
+      }
+      await route.fulfill({ response, headers });
+    });
+
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+    await expect(compare.locator('.sbs-pane:not([hidden])')).toHaveCount(2);
+    expect(errors).toEqual([]);
   });
 });

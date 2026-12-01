@@ -6,6 +6,7 @@ import {
   computeFadeSequence,
   computeFitScale,
   computeImagePlacement,
+  computeOnionAllLayerAdditiveWeights,
   computeOnionAllLayerOpacities,
   computeReferenceDimensions,
   getAnchorFactors,
@@ -27,6 +28,8 @@ function makeImg(index: number, w: number, h: number, status: 'loaded' | 'error'
     naturalWidth: status === 'loaded' ? w : 0,
     naturalHeight: status === 'loaded' ? h : 0,
     retryToken: 0,
+    currentSrc: `img-${index}.png`,
+    loadRevision: 0,
     sourceIdentityKey: JSON.stringify([`img-${index}.png`, '', '', '', '']),
     requestKey: JSON.stringify([`img-${index}.png`, '', '', '', '', 0]),
   };
@@ -190,5 +193,48 @@ describe('math & geometry', () => {
     const screenAfter = worldToScreen(anchorBefore, vp, ref, pinched.panX, pinched.panY, pinched.zoom);
     expect(screenAfter.x).toBeCloseTo(currentMid.x, 4);
     expect(screenAfter.y).toBeCloseTo(currentMid.y, 4);
+  });
+
+  it('composes fine offset separately from warp matrix3d and supports large-source to tiny-destination warps', () => {
+    // 800x500 with TR X = 999999 + offset X = +10 must keep matrix3d intact (no fallback to stretch)
+    const placement = computeImagePlacement(
+      800,
+      500,
+      { width: 800, height: 500 },
+      'warp',
+      'center',
+      { x: 10, y: 0 },
+      [
+        { x: 0, y: 0 },
+        { x: 999999, y: 0 },
+        { x: 800, y: 500 },
+        { x: 0, y: 500 },
+      ],
+    );
+    expect(placement.matrix3d).toMatch(/^matrix3d\(/);
+    expect(placement.x).toBe(10);
+
+    // 100x100 source warped to tiny 3x3 destination quad with TL at (-1, 0) must succeed
+    const tinyDst = computeImagePlacement(
+      100,
+      100,
+      { width: 3, height: 3 },
+      'warp',
+      'center',
+      { x: 0, y: 0 },
+      [
+        { x: -1, y: 0 },
+        { x: 3, y: 0 },
+        { x: 3, y: 3 },
+        { x: 0, y: 3 },
+      ],
+    );
+    expect(tinyDst.matrix3d).toMatch(/^matrix3d\(/);
+
+    // Order-independent additive Onion Skin All-Layers weights
+    const add = computeOnionAllLayerAdditiveWeights([1, 2], 100);
+    expect(add.baseOpacity).toBeCloseTo(1 / 3, 6);
+    expect(add.overlayOpacities[1]).toBeCloseTo(1 / 3, 6);
+    expect(add.overlayOpacities[2]).toBeCloseTo(1 / 3, 6);
   });
 });

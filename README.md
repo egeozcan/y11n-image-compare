@@ -21,7 +21,17 @@ A zero-runtime-dependency, framework-agnostic, WCAG 2.2 AA+ accessible Web Compo
 ### Declarative HTML
 
 ```html
-<script type="module" src="y11n-image-compare"></script>
+<!-- Serve the built bundle (or map the package specifier via an import map / CDN) -->
+<script type="importmap">
+  {
+    "imports": {
+      "y11n-image-compare": "https://esm.sh/y11n-image-compare"
+    }
+  }
+</script>
+<script type="module">
+  import 'y11n-image-compare';
+</script>
 
 <y11n-image-compare mode="side-by-side" fit="contain" anchor="center">
   <img src="before.png" alt="Homepage before redesign" data-label="Before" />

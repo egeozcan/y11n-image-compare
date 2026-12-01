@@ -33,6 +33,11 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
 
     el.images = [{ src: DATA_IMG_A, alt: 'First' }];
     expect(emptyState.hidden).toBe(false);
+    expect(emptyState.textContent).toContain('1 image loading');
+    const preview = emptyState.querySelector<HTMLImageElement>('.single-preview')!;
+    Object.defineProperty(preview, 'naturalWidth', { value: 400, configurable: true });
+    Object.defineProperty(preview, 'naturalHeight', { value: 300, configurable: true });
+    preview.dispatchEvent(new Event('load'));
     expect(emptyState.textContent).toContain('1 image loaded');
 
     el.images = [
@@ -588,5 +593,80 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
     el3.append(img1, img2);
     await new Promise((r) => setTimeout(r, 20));
     expect(changeEvents).toBe(1);
+  });
+
+  it('recenters on zoomToFit, rebases 3-finger pinch, clears srcset on setSrc retry, guards re-entrant dataset updates, emits selection change on warp retarget, and shows Retry for single failed image', () => {
+    // 1. zoomToFit recenters panX/panY
+    const el = createComponent();
+    el.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+      { src: DATA_IMG_A, alt: 'C', label: 'C' },
+    ];
+    el.zoom = 2;
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-pan="left"]')!.click();
+    let lastPanX = 999;
+    el.addEventListener('y11n-view-change', (e) => {
+      lastPanX = (e as CustomEvent).detail.panX;
+    });
+    shadow.querySelector<HTMLButtonElement>('[data-action="zoom-toggle"]')!.click(); // Fit
+    expect(lastPanX).toBe(0);
+
+    // 2. Selecting warp target in Toggle emits y11n-selection-change
+    el.mode = 'toggle';
+    el.fit = 'warp';
+    let selCount = 0;
+    el.addEventListener('y11n-selection-change', () => selCount++);
+    const warpTarget = shadow.querySelector<HTMLSelectElement>('[data-ref="warp-target-select"]')!;
+    warpTarget.value = '2';
+    warpTarget.dispatchEvent(new Event('change'));
+    expect(el.activeIndex).toBe(2);
+    expect(selCount).toBe(1);
+
+    // 3. Retry setSrc() clears expired srcset candidate
+    el.images = [
+      { src: 'https://broken.invalid/fallback.png', srcset: 'https://broken.invalid/expired-1x.png 1x', alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+    ];
+    el.mode = 'side-by-side';
+    const img0 = shadow.querySelector<HTMLImageElement>('.sbs-pane[data-pane-index="0"] img')!;
+    img0.dispatchEvent(new Event('error'));
+    el.addEventListener('y11n-retry', (e) => {
+      (e as CustomEvent).detail.setSrc(DATA_IMG_A);
+    });
+    shadow.querySelector<HTMLButtonElement>('.sbs-pane[data-pane-index="0"] .error-card button')!.click();
+    expect(el.images[0]!.src).toBe(DATA_IMG_A);
+    expect(el.images[0]!.srcset).toBeUndefined();
+
+    // 4. Re-entrant dataset replacement inside MAX_IMAGES_EXCEEDED suppresses obsolete change event
+    const el2 = createComponent();
+    const events: Array<{ count: number; clamped: boolean; len: number }> = [];
+    el2.addEventListener('y11n-warning', (e) => {
+      if ((e as CustomEvent).detail.code === 'MAX_IMAGES_EXCEEDED') {
+        el2.images = [
+          { src: DATA_IMG_A, alt: '1', label: '1' },
+          { src: DATA_IMG_B, alt: '2', label: '2' },
+        ];
+      }
+    });
+    el2.addEventListener('y11n-images-change', (e) => {
+      const d = (e as CustomEvent).detail;
+      events.push({ count: d.count, clamped: d.clamped, len: d.images.length });
+    });
+    el2.images = Array.from({ length: 7 }, (_, i) => ({ src: DATA_IMG_A, alt: `I${i}` }));
+    expect(events).toEqual([{ count: 2, clamped: false, len: 2 }]);
+
+    // 5. Single failed image shows error heading and working Retry button
+    const el3 = createComponent();
+    el3.images = [{ src: 'https://broken.invalid/only.png', alt: 'Solo', label: 'Solo' }];
+    const s3 = el3.shadowRoot!;
+    const previewImg = s3.querySelector<HTMLImageElement>('.single-preview')!;
+    previewImg.dispatchEvent(new Event('error'));
+    const emptyState = s3.querySelector<HTMLElement>('[data-ref="empty-state"]')!;
+    expect(emptyState.textContent).toContain('Failed to load Solo');
+    expect(emptyState.textContent).not.toContain('1 image loaded');
+    expect(emptyState.querySelector('button')?.textContent).toBe('Retry');
   });
 });

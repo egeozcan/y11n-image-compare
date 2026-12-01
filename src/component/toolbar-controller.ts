@@ -171,6 +171,15 @@ export class ToolbarController {
   private readonly shortcutsDialog: HTMLDialogElement;
   private readonly shortcutsCheckbox: HTMLInputElement;
   private dialogInvoker: HTMLElement | null = null;
+  private suppressDialogRestore = false;
+
+  // Bind in-flight numeric input edits to a stable target image/corner so retargeting never corrupts another image
+  private offsetEditSession: { targetIndex: number; sourceIdentityKey: string } | null = null;
+  private warpEditSession: {
+    targetIndex: number;
+    sourceIdentityKey: string;
+    corner: WarpCornerKey;
+  } | null = null;
 
   private readonly chipButtons: HTMLButtonElement[] = [];
   private readonly onionCheckItems: Array<{
@@ -350,9 +359,60 @@ export class ToolbarController {
       return Number.isFinite(val) ? Math.round(val) : null;
     };
 
+    const captureOffsetSession = () => {
+      const st = this.cb.getState();
+      const idx = st.offsetTargetIndex;
+      this.offsetEditSession = {
+        targetIndex: idx,
+        sourceIdentityKey: st.images[idx]?.sourceIdentityKey ?? '',
+      };
+    };
+
+    const isOffsetSessionCurrent = (): boolean => {
+      if (!this.offsetEditSession) return true;
+      const st = this.cb.getState();
+      const idx = st.offsetTargetIndex;
+      return (
+        this.offsetEditSession.targetIndex === idx &&
+        this.offsetEditSession.sourceIdentityKey === (st.images[idx]?.sourceIdentityKey ?? '')
+      );
+    };
+
+    const captureWarpSession = () => {
+      const st = this.cb.getState();
+      const idx = st.warpTargetIndex;
+      this.warpEditSession = {
+        targetIndex: idx,
+        sourceIdentityKey: st.images[idx]?.sourceIdentityKey ?? '',
+        corner: st.selectedWarpCorner,
+      };
+    };
+
+    const isWarpSessionCurrent = (): boolean => {
+      if (!this.warpEditSession) return true;
+      const st = this.cb.getState();
+      const idx = st.warpTargetIndex;
+      return (
+        this.warpEditSession.targetIndex === idx &&
+        this.warpEditSession.sourceIdentityKey === (st.images[idx]?.sourceIdentityKey ?? '') &&
+        this.warpEditSession.corner === st.selectedWarpCorner
+      );
+    };
+
+    this.offsetXInput.addEventListener('focus', captureOffsetSession, { signal });
+    this.offsetYInput.addEventListener('focus', captureOffsetSession, { signal });
+    this.warpXInput.addEventListener('focus', captureWarpSession, { signal });
+    this.warpYInput.addEventListener('focus', captureWarpSession, { signal });
+
     this.offsetXInput.addEventListener(
       'change',
       () => {
+        if (!isOffsetSessionCurrent()) {
+          this.offsetEditSession = null;
+          const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
+          this.offsetXInput.value = String(Math.round(applied.x));
+          return;
+        }
         const val = parseStrictNumericInput(this.offsetXInput);
         if (val === null) {
           this.cb.onOffsetInvalidInput('x');
@@ -367,6 +427,12 @@ export class ToolbarController {
     this.offsetYInput.addEventListener(
       'change',
       () => {
+        if (!isOffsetSessionCurrent()) {
+          this.offsetEditSession = null;
+          const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
+          this.offsetYInput.value = String(Math.round(applied.y));
+          return;
+        }
         const val = parseStrictNumericInput(this.offsetYInput);
         if (val === null) {
           this.cb.onOffsetInvalidInput('y');
@@ -382,6 +448,7 @@ export class ToolbarController {
     this.warpTargetSelect.addEventListener(
       'change',
       () => {
+        this.warpEditSession = null;
         this.cb.onWarpTargetChange(Number(this.warpTargetSelect.value));
       },
       { signal },
@@ -389,6 +456,11 @@ export class ToolbarController {
     this.warpXInput.addEventListener(
       'change',
       () => {
+        if (!isWarpSessionCurrent()) {
+          this.warpEditSession = null;
+          this.syncWarpNumericInputs(this.cb.getState(), true);
+          return;
+        }
         const val = parseStrictNumericInput(this.warpXInput);
         if (val === null) {
           this.cb.onWarpInvalidInput('x');
@@ -402,6 +474,11 @@ export class ToolbarController {
     this.warpYInput.addEventListener(
       'change',
       () => {
+        if (!isWarpSessionCurrent()) {
+          this.warpEditSession = null;
+          this.syncWarpNumericInputs(this.cb.getState(), true);
+          return;
+        }
         const val = parseStrictNumericInput(this.warpYInput);
         if (val === null) {
           this.cb.onWarpInvalidInput('y');
@@ -418,7 +495,10 @@ export class ToolbarController {
       kind: 'offset' | 'warp',
       axis: 'x' | 'y',
     ) => {
-      if (input.validity?.badInput || input.value.trim() === '') {
+      const sessionOk = kind === 'offset' ? isOffsetSessionCurrent() : isWarpSessionCurrent();
+      if (kind === 'offset') this.offsetEditSession = null;
+      else this.warpEditSession = null;
+      if (sessionOk && (input.validity?.badInput || input.value.trim() === '')) {
         if (kind === 'offset') {
           this.cb.onOffsetInvalidInput(axis);
         } else {
@@ -462,6 +542,11 @@ export class ToolbarController {
     this.shortcutsDialog.addEventListener(
       'close',
       () => {
+        if (this.suppressDialogRestore || !this.dialogInvoker) {
+          this.suppressDialogRestore = false;
+          this.dialogInvoker = null;
+          return;
+        }
         const invoker = this.dialogInvoker;
         this.dialogInvoker = null;
         const isFocusable = (el: HTMLElement): boolean => {
@@ -547,6 +632,7 @@ export class ToolbarController {
   }
 
   public openShortcutsDialog(): void {
+    this.suppressDialogRestore = false;
     const active = this.shadow.activeElement;
     if (active instanceof HTMLElement && !this.shortcutsDialog.contains(active)) {
       this.dialogInvoker = active;
@@ -583,6 +669,7 @@ export class ToolbarController {
 
   public closeShortcutsDialog(restoreFocus = true): void {
     if (!restoreFocus) {
+      this.suppressDialogRestore = true;
       this.dialogInvoker = null;
     }
     if (typeof this.shortcutsDialog.close === 'function' && this.shortcutsDialog.open) {
@@ -671,6 +758,7 @@ export class ToolbarController {
         this.cb.onZoomToggleFitActual();
         break;
       case 'reset-view':
+      case 'zoom-fit-unlock':
         this.cb.onResetView();
         break;
       case 'toggle-labels':
@@ -940,10 +1028,15 @@ export class ToolbarController {
 
     this.offsetTargetSelect.value = String(state.offsetTargetIndex);
     const offset = getImageOffset(state, state.offsetTargetIndex);
-    if (this.shadow.activeElement !== this.offsetXInput) {
+    const offsetSessionMatches =
+      this.offsetEditSession !== null &&
+      this.offsetEditSession.targetIndex === state.offsetTargetIndex &&
+      this.offsetEditSession.sourceIdentityKey ===
+        (state.images[state.offsetTargetIndex]?.sourceIdentityKey ?? '');
+    if (this.shadow.activeElement !== this.offsetXInput || !offsetSessionMatches) {
       this.offsetXInput.value = String(Math.round(offset.x));
     }
-    if (this.shadow.activeElement !== this.offsetYInput) {
+    if (this.shadow.activeElement !== this.offsetYInput || !offsetSessionMatches) {
       this.offsetYInput.value = String(Math.round(offset.y));
     }
     const activeOffsetErr =
@@ -953,14 +1046,22 @@ export class ToolbarController {
     this.offsetErrorEl.hidden = !activeOffsetErr;
     this.offsetErrorEl.textContent = activeOffsetErr?.message ?? '';
     if (activeOffsetErr?.axis === 'x') {
-      this.offsetXInput.setAttribute('aria-invalid', 'true');
+      if (activeOffsetErr.isNotice) {
+        this.offsetXInput.removeAttribute('aria-invalid');
+      } else {
+        this.offsetXInput.setAttribute('aria-invalid', 'true');
+      }
       this.offsetXInput.setAttribute('aria-describedby', 'y11n-offset-error');
     } else {
       this.offsetXInput.removeAttribute('aria-invalid');
       this.offsetXInput.removeAttribute('aria-describedby');
     }
     if (activeOffsetErr?.axis === 'y') {
-      this.offsetYInput.setAttribute('aria-invalid', 'true');
+      if (activeOffsetErr.isNotice) {
+        this.offsetYInput.removeAttribute('aria-invalid');
+      } else {
+        this.offsetYInput.setAttribute('aria-invalid', 'true');
+      }
       this.offsetYInput.setAttribute('aria-describedby', 'y11n-offset-error');
     } else {
       this.offsetYInput.removeAttribute('aria-invalid');
@@ -1021,10 +1122,16 @@ export class ToolbarController {
       );
     }
     const selPt = quad[CORNER_INDEX[state.selectedWarpCorner]];
-    if (forceFocused || this.shadow.activeElement !== this.warpXInput) {
+    const warpSessionMatches =
+      this.warpEditSession !== null &&
+      this.warpEditSession.targetIndex === state.warpTargetIndex &&
+      this.warpEditSession.sourceIdentityKey ===
+        (state.images[state.warpTargetIndex]?.sourceIdentityKey ?? '') &&
+      this.warpEditSession.corner === state.selectedWarpCorner;
+    if (forceFocused || this.shadow.activeElement !== this.warpXInput || !warpSessionMatches) {
       this.warpXInput.value = String(Math.round(selPt.x));
     }
-    if (forceFocused || this.shadow.activeElement !== this.warpYInput) {
+    if (forceFocused || this.shadow.activeElement !== this.warpYInput || !warpSessionMatches) {
       this.warpYInput.value = String(Math.round(selPt.y));
     }
   }
@@ -1050,7 +1157,10 @@ export class ToolbarController {
   }
 
   private syncDiffSummary(state: CompareState): void {
-    if (state.diffPercent !== null) {
+    if (state.diffPercentLabel) {
+      this.diffMetricsBadge.hidden = false;
+      this.diffMetricsBadge.textContent = `${state.diffPercentLabel} changed`;
+    } else if (state.diffPercent !== null) {
       this.diffMetricsBadge.hidden = false;
       this.diffMetricsBadge.textContent = `${state.diffPercent}% changed`;
     } else if (state.diffUnavailableReason) {
@@ -1066,7 +1176,7 @@ export class ToolbarController {
     if (state.diffSpatialSummary) parts.push(state.diffSpatialSummary);
     if (parts.length === 0 && state.diffUnavailableReason) {
       parts.push(
-        'Pixel metrics unavailable for cross-origin images without CORS. Provide crossorigin="anonymous" or set diffDescriptions / diffDescription for a text alternative.',
+        'Difference map requires CORS (crossorigin="anonymous") or an author-provided diffDescription / diffDescriptions text equivalent for cross-origin images.',
       );
     }
     const combinedText = parts.join(' ');
@@ -1080,7 +1190,7 @@ export class ToolbarController {
     this.diffSummaryDetails.hidden = false;
     this.diffSpatialText.textContent = combinedText;
 
-    const sig = state.diffRegions.map((r) => `${r.region}:${r.percentChanged}`).join('|');
+    const sig = state.diffRegions.map((r) => `${r.region}:${r.label}`).join('|');
     if (sig === this.lastDiffRegionsSig) return;
     this.lastDiffRegionsSig = sig;
 
@@ -1098,7 +1208,7 @@ export class ToolbarController {
       tdName.textContent = rowData.region;
       const tdPct = document.createElement('td');
       tdPct.className = 'tabular';
-      tdPct.textContent = `${rowData.percentChanged}%`;
+      tdPct.textContent = rowData.label;
       tr.append(tdName, tdPct);
       this.diffRegionsBody.append(tr);
     }

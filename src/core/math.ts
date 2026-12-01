@@ -327,17 +327,12 @@ export function computeImagePlacement(
 
   if (fit === 'warp') {
     const quad = warpQuad ?? createDefaultQuad(ref.width, ref.height);
-    const shiftedQuad: Quad = [
-      { x: quad[0].x + offset.x, y: quad[0].y + offset.y },
-      { x: quad[1].x + offset.x, y: quad[1].y + offset.y },
-      { x: quad[2].x + offset.x, y: quad[2].y + offset.y },
-      { x: quad[3].x + offset.x, y: quad[3].y + offset.y },
-    ];
-    const matrix3d = computeCssMatrix3d(safeW, safeH, shiftedQuad);
+    // Solve homography in untranslated local coordinates; apply fine offset as separate translation
+    const matrix3d = computeCssMatrix3d(safeW, safeH, quad);
     if (matrix3d) {
       return {
-        x: 0,
-        y: 0,
+        x: offset.x,
+        y: offset.y,
         width: safeW,
         height: safeH,
         scaleX: 1,
@@ -446,6 +441,33 @@ export function computeFadeSequence(
  *   base        w0 = 1 - M * w
  * Exact Porter-Duff source-over opacity for k-th stacked overlay (k = 1..M):
  *   alpha_k = w / (w0 + k * w)
+ */
+/**
+ * Order-independent equal-weight additive opacities for Onion Skin All Layers
+ * paired with `mix-blend-mode: plus-lighter` inside `isolation: isolate`.
+ * Both opaque AND transparent overlays produce identical results regardless of layer order.
+ */
+export function computeOnionAllLayerAdditiveWeights(
+  visibleOverlayIndices: readonly number[],
+  masterOpacityPercent: number,
+): { baseOpacity: number; overlayOpacities: Record<number, number> } {
+  const m = clamp(masterOpacityPercent, 0, 100) / 100;
+  const M = visibleOverlayIndices.length;
+  const overlayOpacities: Record<number, number> = {};
+  if (M === 0) {
+    return { baseOpacity: 1, overlayOpacities };
+  }
+  const w = m / (M + 1);
+  const baseOpacity = 1 - M * w;
+  for (const idx of visibleOverlayIndices) {
+    overlayOpacities[idx] = w;
+  }
+  return { baseOpacity, overlayOpacities };
+}
+
+/**
+ * Computes exact equal-weight Porter-Duff source-over opacities for Onion Skin All Layers
+ * (fallback when `plus-lighter` is unavailable).
  */
 export function computeOnionAllLayerOpacities(
   visibleOverlayIndices: readonly number[],
