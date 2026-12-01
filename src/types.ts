@@ -129,7 +129,12 @@ export interface OffsetFieldError {
 }
 
 export interface CompareWarningDetail {
-  code: 'MAX_IMAGES_EXCEEDED' | 'INVALID_WARP_QUAD' | 'IMAGE_LOAD_ERROR' | 'INVALID_IMAGE_INPUT';
+  code:
+    | 'MAX_IMAGES_EXCEEDED'
+    | 'INVALID_WARP_QUAD'
+    | 'IMAGE_LOAD_ERROR'
+    | 'INVALID_IMAGE_INPUT'
+    | 'CROSS_REALM_ADOPTION';
   message: string;
   totalCount?: number;
   activeCount?: number;

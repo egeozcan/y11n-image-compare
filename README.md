@@ -99,7 +99,8 @@ In **Difference** mode animations are always frozen so the map and its text alte
 - `y11n-selection-change` (`{ activeIndex, compareIndex }`)
 - `y11n-transform-change` (`{ fit, fitReference, anchor, offsets, warps }`)
 - `y11n-images-change` (`{ count, clamped, images }`)
-- `y11n-warning` (`{ code, message, ... }`)
+- `y11n-warning` (`{ code, message, ... }`) — codes include `MAX_IMAGES_EXCEEDED`, `INVALID_WARP_QUAD`, `IMAGE_LOAD_ERROR`, `INVALID_IMAGE_INPUT`, `CROSS_REALM_ADOPTION`
+- `y11n-migrate` (`{ replacement }`) — fired when the element is moved into a document from another window (e.g. out of an `<iframe>`) whose window also defines `<y11n-image-compare>`. Event listeners, observers and timers stop running once their original frame is removed, so the component hands its full state to a fresh instance from the destination window and replaces itself; update any stored element references to `detail.replacement`. If the destination window does not define the element, a `CROSS_REALM_ADOPTION` warning is fired instead.
 
 ### Theming
 

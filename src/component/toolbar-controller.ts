@@ -693,19 +693,36 @@ export class ToolbarController {
     if (!dialog.hasAttribute('role')) dialog.setAttribute('role', 'dialog');
     dialog.classList.add('is-fallback-modal');
 
-    // Make everything outside the dialog (within this shadow tree) inert
+    // Make everything outside the dialog inert: first within this shadow tree, then continue from the
+    // host up through the owning document so page content behind the modal cannot be activated
     const inerted: Element[] = [];
     let node: Element | null = dialog;
     while (node && node.parentNode) {
       const parent: ParentNode = node.parentNode;
       for (const sibling of Array.from(parent.children)) {
-        if (sibling === node || sibling.localName === 'style' || sibling.localName === 'link') continue;
+        if (
+          sibling === node ||
+          sibling.localName === 'style' ||
+          sibling.localName === 'link' ||
+          sibling.localName === 'script' ||
+          sibling.localName === 'head'
+        ) {
+          continue;
+        }
         if (!sibling.hasAttribute('inert')) {
           sibling.setAttribute('inert', '');
           inerted.push(sibling);
         }
       }
-      node = parent === this.shadow ? null : (parent as Element);
+      if (parent === this.shadow) {
+        node = this.shadow.host;
+      } else if (parent.nodeType === 11 /* DocumentFragment / nested ShadowRoot */) {
+        node = (parent as ShadowRoot).host ?? null;
+      } else if (parent.nodeType === 9 /* Document */) {
+        node = null;
+      } else {
+        node = parent as Element;
+      }
     }
 
     const getFocusables = (): HTMLElement[] =>

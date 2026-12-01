@@ -9,7 +9,7 @@ import {
   computeReferenceDimensions,
   worldToScreen,
 } from '../core/math';
-import { canCompare, getImageOffset, getImageWarp, hasDimensionMismatch } from '../core/state';
+import { canCompare, getImageOffset, getImageWarp, hasDimensionMismatch, isAnimationFrozen } from '../core/state';
 import type {
   CompareState,
   Dimensions,
@@ -312,10 +312,7 @@ export class StageRenderer {
     image: ResolvedImage,
     state: CompareState,
   ): void {
-    // Unverified (pending) sources stay frozen until classified (WCAG 2.2.2), and Difference always
-    // compares frozen frames so the map and its text alternative describe the same pixels (WCAG 1.1.1)
-    const maybeAnimated = image.animated !== false;
-    const shouldPause = maybeAnimated && (!state.animationsPlaying || state.mode === 'difference');
+    const shouldPause = isAnimationFrozen(image, state);
     if (!shouldPause) {
       record.img.hidden = false;
       record.img.style.visibility = '';
@@ -520,7 +517,7 @@ export class StageRenderer {
     const count = state.images.length;
     const single = state.images[0];
 
-    const key = `${count}:${single?.requestKey ?? ''}:${single?.label ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}:${single?.animated ? (state.animationsPlaying ? 'play' : 'paused') : 'static'}`;
+    const key = `${count}:${single?.requestKey ?? ''}:${single?.label ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}:${single ? (isAnimationFrozen(single, state) ? 'frozen' : 'live') : ''}`;
     if (this.emptyState.dataset['renderKey'] === key) {
       return;
     }
@@ -564,7 +561,7 @@ export class StageRenderer {
         const preview = document.createElement('img');
         preview.className = 'single-preview';
         const reqKey = single.requestKey;
-        const pauseSingle = single.animated !== false && !state.animationsPlaying;
+        const pauseSingle = isAnimationFrozen(single, state);
         preview.addEventListener('load', () => {
           if (preview.naturalWidth > 0 && preview.naturalHeight > 0) {
             this.callbacks.onImageLoad(

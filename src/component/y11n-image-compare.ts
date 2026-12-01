@@ -171,6 +171,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #lastContributingErrorSig = '';
   #pendingDatasetAnnouncement = false;
   #flashTransitionTimestamps: number[] = [];
+  readonly #continuousDirections = new Map<string, { dir: number; t: number }>();
   readonly #recentModeVisits = new Map<CompareMode, number>();
 
   #warpDragSnapshot: {
@@ -264,11 +265,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onFadeChange: (val) => {
         const next = Math.round(clamp(val, 0, 100));
         if (next === this.#state.fade) return;
-        // Apply WCAG 2.3.1 flash limiter to large instant jumps (e.g. Home/End or rapid full-range flips)
-        if (Math.abs(next - this.#state.fade) >= 40 && !this.#canExecuteHighContrastTransition()) {
-          this.#toolbar.sync(this.#state);
-          return;
-        }
+        // WCAG 2.3.1: large jumps AND direction reversals (back-and-forth flicker) share the flash budget
+        if (!this.#guardContinuousChange('fade', this.#state.fade, next, 40)) return;
         this.#state.fade = next;
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
@@ -290,10 +288,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onOnionOpacityChange: (val) => {
         const next = Math.round(clamp(val, 0, 100));
         if (next === this.#state.onionOpacity) return;
-        if (Math.abs(next - this.#state.onionOpacity) >= 40 && !this.#canExecuteHighContrastTransition()) {
-          this.#toolbar.sync(this.#state);
-          return;
-        }
+        if (!this.#guardContinuousChange('onion', this.#state.onionOpacity, next, 40)) return;
         this.#state.onionOpacity = next;
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
@@ -329,11 +324,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onDiffGainChange: (val) => {
         const next = Math.round(clamp(val, 1, 10));
         if (next === this.#state.diffGain) return;
-        // Guard large instant luminance jumps (e.g. Home/End 1x <-> 10x) under shared WCAG 2.3.1 flash budget
-        if (Math.abs(next - this.#state.diffGain) >= 3 && !this.#canExecuteHighContrastTransition()) {
-          this.#toolbar.sync(this.#state);
-          return;
-        }
+        // Guard large luminance jumps (Home/End 1x <-> 10x) AND single-step Right/Left alternation
+        if (!this.#guardContinuousChange('gain', this.#state.diffGain, next, 3)) return;
         this.#state.diffGain = next;
         this.#reflectAttribute('diff-gain', String(this.#state.diffGain));
         this.#invalidateAndScheduleDiffMetrics();
@@ -624,7 +616,121 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   public adoptedCallback(): void {
+    if (this.#migrateToOwnerRealm()) return;
     attachComponentStyles(this.#shadow, this);
+    this.#render();
+  }
+
+  /**
+   * Listeners, observers and timers created in one realm stop running once that realm's document
+   * is no longer fully active (e.g. its <iframe> is removed). When adopted into a document whose
+   * window defines its own <y11n-image-compare>, hand the complete comparison state to a fresh
+   * destination-realm instance and replace this element with it. Consumers holding a reference
+   * receive `y11n-migrate` with `detail.replacement`.
+   */
+  #migrateToOwnerRealm(): boolean {
+    const doc = this.ownerDocument;
+    const destWin = doc.defaultView;
+    const ownGlobal = globalThis as unknown;
+    if (!destWin || (destWin as unknown) === ownGlobal) return false;
+    const DestCtor = destWin.customElements?.get(this.localName);
+    if (!DestCtor || DestCtor === this.constructor) {
+      this.#dispatch('y11n-warning', {
+        code: 'CROSS_REALM_ADOPTION',
+        message:
+          'Moved into a document from another window. Define <y11n-image-compare> in that window so the component keeps working if its original frame is removed.',
+      } satisfies CompareWarningDetail);
+      return false;
+    }
+    const parent = this.parentNode;
+    if (!parent) return false;
+
+    const fresh = doc.createElement(this.localName) as HTMLElement & {
+      importMigrationState?: (snapshot: string) => void;
+    };
+    for (const attr of Array.from(this.attributes)) {
+      fresh.setAttribute(attr.name, attr.value);
+    }
+    const snapshot = this.exportMigrationState();
+    const hadFocus = doc.activeElement === this;
+    while (this.firstChild) fresh.appendChild(this.firstChild);
+
+    this.#dispatch('y11n-migrate', { replacement: fresh });
+    if (this.parentNode !== parent) return true;
+    parent.replaceChild(fresh, this);
+    fresh.importMigrationState?.(snapshot);
+    if (hadFocus) fresh.focus();
+    return true;
+  }
+
+  /** @internal Serializes user-visible comparison state for cross-realm migration. */
+  public exportMigrationState(): string {
+    const st = this.#state;
+    return JSON.stringify({
+      v: 1,
+      programmaticImages: this.#programmaticImages,
+      state: {
+        mode: st.mode,
+        fit: st.fit,
+        fitReference: st.fitReference,
+        anchor: st.anchor,
+        theme: st.theme,
+        accessibleLabel: st.accessibleLabel,
+        diffDescription: st.diffDescription,
+        diffDescriptions: st.diffDescriptions,
+        zoom: st.zoom,
+        isFit: st.isFit,
+        panX: st.panX,
+        panY: st.panY,
+        activeIndex: st.activeIndex,
+        compareIndex: st.compareIndex,
+        referenceIndex: st.referenceIndex,
+        toggleScope: st.toggleScope,
+        fade: st.fade,
+        fadeScope: st.fadeScope,
+        onionOpacity: st.onionOpacity,
+        onionScope: st.onionScope,
+        onionTint: st.onionTint,
+        onionLayerVisibility: st.onionLayerVisibility,
+        diffGain: st.diffGain,
+        diffInvert: st.diffInvert,
+        syncCrosshair: st.syncCrosshair,
+        crispPixels: st.crispPixels,
+        showLabels: st.showLabels,
+        wheelToZoom: st.wheelToZoom,
+        shortcutsEnabled: st.shortcutsEnabled,
+        inspectorOpen: st.inspectorOpen,
+        animationsPlaying: st.animationsPlaying,
+        offsetTargetIndex: st.offsetTargetIndex,
+        offsets: st.offsets,
+        warpTargetIndex: st.warpTargetIndex,
+        selectedWarpCorner: st.selectedWarpCorner,
+        warps: st.warps,
+      },
+    });
+  }
+
+  /** @internal Restores state produced by `exportMigrationState()` from another realm. */
+  public importMigrationState(snapshot: string): void {
+    let parsed: { v?: number; programmaticImages?: CompareImageInput[] | null; state?: Partial<CompareState> };
+    try {
+      parsed = JSON.parse(snapshot) as typeof parsed;
+    } catch {
+      return;
+    }
+    if (parsed.v !== 1 || !parsed.state) return;
+    if (Array.isArray(parsed.programmaticImages)) {
+      this.images = parsed.programmaticImages;
+    }
+    const target = this.#state as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(parsed.state)) {
+      if (key in target && value !== undefined && typeof value === typeof target[key]) {
+        target[key] = value;
+      }
+    }
+    reconcileSelection(this.#state);
+    this.#reclampPan();
+    this.#invalidateAndScheduleDiffMetrics();
     this.#render();
   }
 
@@ -1357,7 +1463,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#state.images = resolved.images;
     this.#state.totalSuppliedCount = resolved.totalSuppliedCount;
     this.#state.clampedCount = resolved.clampedCount;
-    this.#inspectAnimationsForDataset(version);
+    this.#inspectAnimationsForDataset();
 
     // Prune stale per-image offsets, warps, undo snapshots, and onion visibility when source identity changes
     for (let i = 0; i < resolved.images.length; i++) {
@@ -1538,11 +1644,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
   }
 
-  #inspectAnimationsForDataset(version: number): void {
+  #inspectAnimationsForDataset(): void {
     for (let i = 0; i < this.#state.images.length; i++) {
       const img = this.#state.images[i]!;
-      // srcset-only inputs have no URL until the browser selects a candidate; wait for load
-      this.#detectAnimationFor(i, img.currentSrc || img.src, version);
+      // Responsive inputs: the browser may select a different candidate than `src`, so wait for
+      // the effective `currentSrc` (image stays frozen as pending until then)
+      const url = img.currentSrc || (img.srcset ? '' : img.src);
+      this.#detectAnimationFor(i, url);
     }
     this.#syncHasAnimatedImages();
   }
@@ -1552,7 +1660,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
    * responsive candidate (`currentSrc`) changes, honors an author-supplied `animated`
    * override, and drops stale async results for superseded requests or URLs.
    */
-  #detectAnimationFor(index: number, url: string, version = this.#datasetVersion): void {
+  #detectAnimationFor(index: number, url: string): void {
     const img = this.#state.images[index];
     if (!img || !url) return;
     if (typeof img.authorAnimated === 'boolean') {
@@ -1566,11 +1674,22 @@ export class Y11nImageCompare extends BaseHTMLElement {
       img.animated = syncResult;
       return;
     }
-    const expectedKey = img.requestKey;
-    void detectImageAnimationAsync(url, img.crossorigin).then((isAnim) => {
-      if (this.#datasetVersion !== version) return;
+    // A new effective candidate is unverified until classified: freeze it (WCAG 2.2.2)
+    img.animated = undefined;
+    // Key the in-flight check to the SOURCE + candidate URL (not metadata/dataset revisions), so
+    // alt/label edits never strand a pending result
+    const expectedIdentity = img.sourceIdentityKey;
+    const win = this.ownerDocument.defaultView;
+    const doc = this.ownerDocument;
+    void detectImageAnimationAsync(url, {
+      crossorigin: img.crossorigin,
+      referrerpolicy: img.referrerpolicy,
+      fetchImpl: win?.fetch ? win.fetch.bind(win) : undefined,
+      baseHref: doc.baseURI,
+      origin: win?.location?.origin,
+    }).then((isAnim) => {
       const cur = this.#state.images[index];
-      if (!cur || cur.requestKey !== expectedKey || cur.animatedCheckedSrc !== url) return;
+      if (!cur || cur.sourceIdentityKey !== expectedIdentity || cur.animatedCheckedSrc !== url) return;
       if (cur.animated === isAnim) return;
       cur.animated = isAnim;
       this.#syncHasAnimatedImages();
@@ -1719,7 +1838,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     img.currentSrc = '';
     img.retryToken += 1;
     img.requestKey = buildImageRequestKey(img, img.retryToken);
-    this.#inspectAnimationsForDataset(this.#datasetVersion);
+    this.#inspectAnimationsForDataset();
     this.#announce(`Retrying ${img.label}`);
     this.#render();
   }
@@ -1743,6 +1862,31 @@ export class Y11nImageCompare extends BaseHTMLElement {
    * part of the frame (scope switches, layer visibility, tint, invert). A rejected activation
    * restores the control to the current state and tells assistive tech why nothing changed.
    */
+  /**
+   * WCAG 2.3.1 policy for continuous controls (sliders). A flash is a PAIR of opposing luminance
+   * changes, so a monotonic scrub is free, but any large jump or any direction reversal within the
+   * flash window consumes the shared transition budget, regardless of step size.
+   */
+  #guardContinuousChange(key: string, prev: number, next: number, largeJump: number): boolean {
+    const now = Date.now();
+    const dir = Math.sign(next - prev);
+    const last = this.#continuousDirections.get(key);
+    const reversal =
+      last !== undefined && last.dir !== 0 && dir !== 0 && dir !== last.dir && now - last.t < FLASH_WINDOW_MS;
+    if (Math.abs(next - prev) >= largeJump || reversal) {
+      if (!this.#canExecuteHighContrastTransition()) {
+        this.#toolbar.sync(this.#state);
+        return false;
+      }
+    } else {
+      // Monotonic steps are never blocked but still count, so a scrub followed by a reversal
+      // cannot exceed the per-second transition budget
+      this.#flashTransitionTimestamps.push(now);
+    }
+    this.#continuousDirections.set(key, { dir, t: now });
+    return true;
+  }
+
   #guardFrameReplacement(): boolean {
     if (this.#canExecuteHighContrastTransition()) return true;
     this.#toolbar.sync(this.#state);
@@ -1780,16 +1924,21 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#recentModeVisits.set(mode, now);
 
     this.#cancelActiveWarpDrag();
+    const prevActive = this.#state.activeIndex;
+    const prevCompare = this.#state.compareIndex;
     this.#state.mode = mode;
     this.#state.crosshairWorld = null;
     this.#state.keyboardCrosshairActive = false;
     this.#reconcileOnLeaveToggle(prevMode, mode);
+    const selectionChanged =
+      prevActive !== this.#state.activeIndex || prevCompare !== this.#state.compareIndex;
     this.#ensureVisibleWarpTarget();
     this.#reclampPan();
     this.#reflectAttribute('mode', mode);
     this.#invalidateAndScheduleDiffMetrics();
     this.#render();
     this.#dispatch('y11n-mode-change', { mode });
+    if (selectionChanged) this.#emitSelectionChange();
     this.#announce(`Mode switched to ${mode.replace('-', ' ')}`);
   }
 
@@ -1847,8 +1996,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
         return;
       }
       this.#state.fade = targetFade;
+      // Sequence navigation (slider, shortcut, stepping, warp-target jump) never changes the
+      // alignment reference, so the same stop always renders with the same geometry
       this.#state.activeIndex = index;
-      this.#state.referenceIndex = index;
       if (this.#state.compareIndex === index) {
         this.#state.compareIndex = (index + 1) % count;
       }
@@ -2279,6 +2429,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #selectWarpTargetFromUser(idx: number): void {
     const target = clamp(idx, 0, Math.max(0, this.#state.images.length - 1));
+    // Retargeting to a currently invisible layer replaces the painted frame: share the flash budget
+    if (
+      target !== this.#state.warpTargetIndex &&
+      this.#state.mode !== 'side-by-side' &&
+      !getVisibleImageIndices(this.#state).includes(target) &&
+      !this.#guardFrameReplacement()
+    ) {
+      return;
+    }
     if (target !== this.#state.warpTargetIndex) {
       this.#cancelActiveWarpDrag();
     }

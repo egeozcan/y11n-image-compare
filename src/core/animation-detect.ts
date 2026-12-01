@@ -131,17 +131,40 @@ function decodeDataUrl(url: string): { mime: string; bytes?: Uint8Array; text?: 
       return { mime, text };
     }
     if (isBase64) {
-      const bin = atob(payload);
+      const bin = atob(payload.replace(/%([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))).replace(/\s+/g, ''));
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) {
         bytes[i] = bin.charCodeAt(i);
       }
       return { mime, bytes };
     }
+    // Percent-encoded (non-base64) binary payload: %XX escapes are raw bytes, other chars are UTF-8
+    return { mime, bytes: percentDecodeToBytes(payload) };
   } catch {
     return { mime };
   }
-  return { mime };
+}
+
+function percentDecodeToBytes(payload: string): Uint8Array {
+  const out: number[] = [];
+  const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+  for (let i = 0; i < payload.length; i++) {
+    const ch = payload.charCodeAt(i);
+    if (ch === 0x25 /* % */ && /^[0-9a-f]{2}$/i.test(payload.slice(i + 1, i + 3))) {
+      out.push(parseInt(payload.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else if (ch < 0x80) {
+      out.push(ch);
+    } else if (encoder) {
+      const cp = payload.codePointAt(i)!;
+      const chunk = String.fromCodePoint(cp);
+      for (const b of encoder.encode(chunk)) out.push(b);
+      if (cp > 0xffff) i++;
+    } else {
+      out.push(ch & 0xff);
+    }
+  }
+  return Uint8Array.from(out);
 }
 
 /**
@@ -158,9 +181,15 @@ export function detectImageAnimationSync(url: string): boolean | null {
       return isAnimatedSvgText(decoded.text);
     }
     if (decoded.bytes) {
-      return isAnimatedImageBytes(decoded.bytes);
+      if (isAnimatedImageBytes(decoded.bytes)) return true;
+      const head = asciiAt(decoded.bytes, 0, Math.min(256, decoded.bytes.length));
+      if (/<svg[\s>]|<\?xml/i.test(head)) {
+        return isAnimatedSvgText(new TextDecoder().decode(decoded.bytes));
+      }
+      return false;
     }
-    return decoded.mime === 'image/gif' || decoded.mime === 'image/apng';
+    // Payload could not be decoded: unverified, never assume static (WCAG 2.2.2)
+    return true;
   }
   return null;
 }
@@ -169,10 +198,33 @@ export function detectImageAnimationSync(url: string): boolean | null {
  * Asynchronous binary/text inspection for blob:, same-origin, and CORS-readable
  * cross-origin http(s): image URLs, with a conservative extension fallback for opaque URLs.
  */
+const VALID_REFERRER_POLICIES = new Set([
+  'no-referrer',
+  'no-referrer-when-downgrade',
+  'origin',
+  'origin-when-cross-origin',
+  'same-origin',
+  'strict-origin',
+  'strict-origin-when-cross-origin',
+  'unsafe-url',
+]);
+
+export interface AnimationFetchContext {
+  crossorigin?: string;
+  referrerpolicy?: string;
+  /** Fetch bound to the owning document's realm (so adoption into another document keeps working). */
+  fetchImpl?: typeof fetch;
+  /** The owning document's base URL / origin for same-origin decisions. */
+  baseHref?: string;
+  origin?: string;
+}
+
 export async function detectImageAnimationAsync(
   url: string,
-  crossorigin?: string,
+  ctx: AnimationFetchContext = {},
 ): Promise<boolean> {
+  const { crossorigin, referrerpolicy } = ctx;
+  const fetchFn = ctx.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   if (!url) return false;
   const sync = detectImageAnimationSync(url);
   if (sync !== null) return sync;
@@ -181,27 +233,32 @@ export async function detectImageAnimationAsync(
   // URL names a format that cannot animate. Authors can override with `animated: false`.
   const fallbackMaybeAnimated = !/\.(jpe?g|bmp|ico|tiff?)(\?|#|$)/i.test(url);
 
-  if (typeof fetch !== 'function') {
+  if (!fetchFn) {
     return fallbackMaybeAnimated;
   }
 
   try {
     const isBlob = url.startsWith('blob:');
     let sameOrigin = isBlob;
-    if (!isBlob && typeof location !== 'undefined') {
+    const baseHref = ctx.baseHref ?? (typeof location !== 'undefined' ? location.href : undefined);
+    const origin = ctx.origin ?? (typeof location !== 'undefined' ? location.origin : undefined);
+    if (!isBlob && baseHref && origin) {
       try {
-        sameOrigin = new URL(url, location.href).origin === location.origin;
+        sameOrigin = new URL(url, baseHref).origin === origin;
       } catch {
         sameOrigin = false;
       }
     }
 
-    const res = sameOrigin
-      ? await fetch(url)
-      : await fetch(url, {
-          mode: 'cors',
-          credentials: crossorigin === 'use-credentials' ? 'include' : 'omit',
-        });
+    // Mirror the <img> request's privacy settings: never disclose more referrer than the image did
+    const init: RequestInit = {};
+    const policy = (referrerpolicy ?? '').trim().toLowerCase();
+    if (VALID_REFERRER_POLICIES.has(policy)) init.referrerPolicy = policy as ReferrerPolicy;
+    if (!sameOrigin) {
+      init.mode = 'cors';
+      init.credentials = crossorigin === 'use-credentials' ? 'include' : 'omit';
+    }
+    const res = await fetchFn(url, init);
     if (!res.ok) return fallbackMaybeAnimated;
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     if (contentType.includes('svg') || /\.svg(\?|#|$)/i.test(url)) {

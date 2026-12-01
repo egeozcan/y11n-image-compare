@@ -3,7 +3,7 @@ import { invertHomography3x3, parseCssMatrix3d } from './homography';
 
 const TILE_SIZE = 512;
 const MAX_EXACT_PIXELS = 4_194_304; // 2048x2048 exact full-res pixel comparison before any downsampling
-const MAX_WARP_DIFF_EDGE = 256;
+const MAX_WARP_DIFF_EDGE = 1024;
 
 const REGION_NAMES = [
   'top-left',
@@ -54,6 +54,23 @@ function formatRegionPercent(changed: number, total: number): { value: number; l
 
 type DiffImageSource = HTMLImageElement | HTMLCanvasElement;
 
+/**
+ * Returns the canvas 2D affine transform [a, b, c, d, e, f] equivalent to a warp homography when
+ * it has no perspective component (e.g. the default identity 4-corner warp), else null.
+ */
+function affineFromMatrix3d(css: string): [number, number, number, number, number, number] | null {
+  const h = parseCssMatrix3d(css);
+  if (!h) return null;
+  const h8 = h[8];
+  if (Math.abs(h8) < 1e-12) return null;
+  if (Math.abs(h[6] / h8) > 1e-9 || Math.abs(h[7] / h8) > 1e-9) return null;
+  return [h[0] / h8, h[3] / h8, h[1] / h8, h[4] / h8, h[2] / h8, h[5] / h8];
+}
+
+function isProjectivePlacement(placement?: ImagePlacement): boolean {
+  return Boolean(placement?.matrix3d) && affineFromMatrix3d(placement!.matrix3d!) === null;
+}
+
 function getSourceDimensions(src: DiffImageSource): { width: number; height: number; ready: boolean } {
   if ('naturalWidth' in src) {
     return {
@@ -101,7 +118,7 @@ function renderMattedLayer(
     if (!invH) return null;
 
     const srcCanvas = document.createElement('canvas');
-    const srcMaxEdge = 1024;
+    const srcMaxEdge = 2048;
     const srcScale = Math.min(1, srcMaxEdge / Math.max(1, placement.width, placement.height));
     const srcW = Math.max(1, Math.round(placement.width * srcScale));
     const srcH = Math.max(1, Math.round(placement.height * srcScale));
@@ -192,11 +209,46 @@ function renderMattedLayer(
       return [r, g, b];
     };
 
+    const mapToSource = (px: number, py: number): [number, number] | null => {
+      const wx = px * invScale - placement.x;
+      const wy = py * invScale - placement.y;
+      const w = invH[6] * wx + invH[7] * wy + invH[8];
+      if (Math.abs(w) < 1e-9) return null;
+      return [
+        ((invH[0] * wx + invH[1] * wy + invH[2]) / w) * srcScale,
+        ((invH[3] * wx + invH[4] * wy + invH[5]) / w) * srcScale,
+      ];
+    };
+
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         let sumR = 0;
         let sumG = 0;
         let sumB = 0;
+
+        // Adaptive sampling: where one destination pixel covers <= ~1 source texel (identity or
+        // magnification) take ONE bilinear sample at the exact pixel centre, matching the browser's
+        // compositing and preserving single-texel differences; supersample only when minifying.
+        const c0 = mapToSource(x + 0.5, y + 0.5);
+        const cx1 = mapToSource(x + 1.5, y + 0.5);
+        const cy1 = mapToSource(x + 0.5, y + 1.5);
+        const footprint =
+          c0 && cx1 && cy1
+            ? Math.max(Math.hypot(cx1[0] - c0[0], cx1[1] - c0[1]), Math.hypot(cy1[0] - c0[0], cy1[1] - c0[1]))
+            : 2;
+        if (footprint <= 1.01) {
+          const di = (y * width + x) * 4;
+          dst[di + 3] = 255;
+          if (!c0) continue;
+          const sxw = c0[0] / srcScale;
+          const syw = c0[1] / srcScale;
+          if (sxw < 0 || sxw >= placement.width || syw < 0 || syw >= placement.height) continue;
+          const [r, g, b] = sampleBilinear(c0[0], c0[1]);
+          dst[di] = Math.round(r);
+          dst[di + 1] = Math.round(g);
+          dst[di + 2] = Math.round(b);
+          continue;
+        }
 
         for (let syi = 0; syi < 2; syi++) {
           const wy = (y + sampleOffsets[syi]!) * invScale - placement.y;
@@ -258,7 +310,14 @@ function renderMattedTile(
 
   ctx.save();
   ctx.translate(-tileX, -tileY);
-  if (placement) {
+  const affine = placement?.matrix3d ? affineFromMatrix3d(placement.matrix3d) : null;
+  if (placement && affine) {
+    // Affine (incl. identity) warp: let the browser resample exactly as the CSS map does
+    ctx.scale(scale, scale);
+    ctx.translate(placement.x, placement.y);
+    ctx.transform(...affine);
+    ctx.drawImage(img, 0, 0, placement.width, placement.height);
+  } else if (placement) {
     ctx.translate(placement.x * scale, placement.y * scale);
     ctx.scale(placement.scaleX * scale, placement.scaleY * scale);
     ctx.drawImage(img, 0, 0, placement.width, placement.height);
@@ -320,7 +379,8 @@ export function computePixelDiffMetrics(
   }
 
   try {
-    const hasWarp = Boolean(placementA?.matrix3d || placementB?.matrix3d);
+    // Only true perspective warps need the per-pixel sampler; affine warps use the exact tiled path
+    const hasWarp = isProjectivePlacement(placementA) || isProjectivePlacement(placementB);
     const baseW = ref ? Math.max(1, ref.width) : Math.max(dimsA.width, dimsB.width);
     const baseH = ref ? Math.max(1, ref.height) : Math.max(dimsA.height, dimsB.height);
 

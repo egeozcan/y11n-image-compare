@@ -20,6 +20,15 @@ import {
 } from '../types';
 import { clamp } from './math';
 
+/**
+ * Normalizes a CORS settings attribute value per HTML: absent = No CORS (undefined);
+ * "use-credentials" = Use Credentials; empty string, "anonymous", or any invalid value = Anonymous.
+ */
+export function normalizeCrossOrigin(value: unknown): 'anonymous' | 'use-credentials' | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.trim().toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
+}
+
 export function buildImageSourceIdentity(
   item: Pick<
     CompareImageInput,
@@ -30,7 +39,7 @@ export function buildImageSourceIdentity(
     item.src ?? '',
     item.srcset ?? '',
     item.sizes ?? '',
-    item.crossorigin ?? '',
+    normalizeCrossOrigin(item.crossorigin) ?? '',
     item.referrerpolicy ?? '',
   ]);
 }
@@ -46,7 +55,7 @@ export function buildImageRequestKey(
     item.src ?? '',
     item.srcset ?? '',
     item.sizes ?? '',
-    item.crossorigin ?? '',
+    normalizeCrossOrigin(item.crossorigin) ?? '',
     item.referrerpolicy ?? '',
     retryToken,
   ]);
@@ -224,7 +233,7 @@ export function resolveImages(
       label,
       srcset: typeof item.srcset === 'string' ? item.srcset : undefined,
       sizes: typeof item.sizes === 'string' ? item.sizes : undefined,
-      crossorigin: typeof item.crossorigin === 'string' ? item.crossorigin : undefined,
+      crossorigin: normalizeCrossOrigin(item.crossorigin),
       referrerpolicy: typeof item.referrerpolicy === 'string' ? item.referrerpolicy : undefined,
       status: existing ? existing.status : 'loading',
       naturalWidth: existing ? existing.naturalWidth : 0,
@@ -355,4 +364,19 @@ export function getImageOffset(state: CompareState, index: number): { x: number;
 
 export function getImageWarp(state: CompareState, index: number): Quad | undefined {
   return state.warps[index];
+}
+
+/**
+ * Single source of truth for whether an image must be shown as a frozen still frame (WCAG 2.2.2):
+ * - unverified (pending) sources are always frozen until classified;
+ * - animated sources are frozen unless the user pressed Play, and ALWAYS in Difference so the
+ *   map and its text alternative describe the same frame (WCAG 1.1.1).
+ */
+export function isAnimationFrozen(
+  image: Pick<ResolvedImage, 'animated'>,
+  state: Pick<CompareState, 'animationsPlaying' | 'mode'>,
+): boolean {
+  if (image.animated === false) return false;
+  if (image.animated === undefined) return true;
+  return !state.animationsPlaying || state.mode === 'difference';
 }

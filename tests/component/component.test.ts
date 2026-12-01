@@ -895,4 +895,24 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
       expect(elCss.shadowRoot!.adoptedStyleSheets).toContain(customSheet);
     }
   });
+  it('emits y11n-selection-change when leaving Toggle Pair changes the public selection (Round 7 P2)', () => {
+    const el = document.createElement('y11n-image-compare') as Y11nImageCompare;
+    el.images = ['teal', 'purple', 'gold'].map((fill, i) => ({
+      src: `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="${fill}"/></svg>`,
+      alt: `S${i + 1}`,
+      label: `S${i + 1}`,
+    }));
+    document.body.append(el);
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-mode="toggle"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-scope"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-action="next-image"]')!.click();
+    expect(el.activeIndex).toBe(1);
+    const events: unknown[] = [];
+    el.addEventListener('y11n-selection-change', (e) => events.push((e as CustomEvent).detail));
+    shadow.querySelector<HTMLButtonElement>('[data-mode="fade"]')!.click();
+    expect(el.mode).toBe('fade');
+    expect(el.activeIndex).toBe(0);
+    expect(events).toHaveLength(1);
+  });
 });
