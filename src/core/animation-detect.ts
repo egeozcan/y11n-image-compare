@@ -145,11 +145,12 @@ function decodeDataUrl(url: string): { mime: string; bytes?: Uint8Array; text?: 
 }
 
 /**
- * Synchronous fast-path check for data: URLs and obvious cross-origin animated URLs.
- * Returns `boolean` if known synchronously, or `null` if async byte inspection is needed.
+ * Synchronous fast-path check for data: URLs.
+ * Returns `boolean` if known synchronously, or `null` if async byte inspection is needed
+ * (including empty/srcset-only inputs whose `currentSrc` is not yet selected).
  */
 export function detectImageAnimationSync(url: string): boolean | null {
-  if (!url) return false;
+  if (!url) return null;
   if (url.startsWith('data:')) {
     const decoded = decodeDataUrl(url);
     if (!decoded) return false;
@@ -161,26 +162,30 @@ export function detectImageAnimationSync(url: string): boolean | null {
     }
     return decoded.mime === 'image/gif' || decoded.mime === 'image/apng';
   }
-  // Static-looking blob or http(s) URLs need async byte inspection (fast for blob:/same-origin)
   return null;
 }
 
 /**
- * Asynchronous binary/text inspection for blob: and same-origin http(s): image URLs,
- * with a conservative extension fallback for opaque cross-origin `.gif`/`.apng` URLs.
+ * Asynchronous binary/text inspection for blob:, same-origin, and CORS-readable
+ * cross-origin http(s): image URLs, with a conservative extension fallback for opaque URLs.
  */
-export async function detectImageAnimationAsync(url: string): Promise<boolean> {
+export async function detectImageAnimationAsync(
+  url: string,
+  crossorigin?: string,
+): Promise<boolean> {
+  if (!url) return false;
   const sync = detectImageAnimationSync(url);
   if (sync !== null) return sync;
 
-  const isGifOrApngPath = /\.(gif|apng)(\?|#|$)/i.test(url);
+  // Bytes we cannot read are unverified: stay conservative (paused + Play control) unless the
+  // URL names a format that cannot animate. Authors can override with `animated: false`.
+  const fallbackMaybeAnimated = !/\.(jpe?g|bmp|ico|tiff?)(\?|#|$)/i.test(url);
 
   if (typeof fetch !== 'function') {
-    return isGifOrApngPath;
+    return fallbackMaybeAnimated;
   }
 
   try {
-    // Only fetch blob: or same-origin URLs to avoid noisy cross-origin CORS console errors
     const isBlob = url.startsWith('blob:');
     let sameOrigin = isBlob;
     if (!isBlob && typeof location !== 'undefined') {
@@ -190,50 +195,30 @@ export async function detectImageAnimationAsync(url: string): Promise<boolean> {
         sameOrigin = false;
       }
     }
-    if (!sameOrigin) {
-      return isGifOrApngPath;
-    }
 
-    const res = await fetch(url);
-    if (!res.ok) return isGifOrApngPath;
+    const res = sameOrigin
+      ? await fetch(url)
+      : await fetch(url, {
+          mode: 'cors',
+          credentials: crossorigin === 'use-credentials' ? 'include' : 'omit',
+        });
+    if (!res.ok) return fallbackMaybeAnimated;
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-    if (contentType.includes('svg')) {
+    if (contentType.includes('svg') || /\.svg(\?|#|$)/i.test(url)) {
       const text = await res.text();
       return isAnimatedSvgText(text);
     }
     const buf = await res.arrayBuffer();
-    return isAnimatedImageBytes(new Uint8Array(buf));
+    const bytes = new Uint8Array(buf);
+    if (isAnimatedImageBytes(bytes)) return true;
+    // Also detect SVG delivered with a generic MIME type (e.g. text/plain or application/octet-stream)
+    const head = asciiAt(bytes, 0, Math.min(256, bytes.length));
+    if (/<svg[\s>]|<\?xml/i.test(head)) {
+      const text = new TextDecoder().decode(bytes);
+      return isAnimatedSvgText(text);
+    }
+    return false;
   } catch {
-    return isGifOrApngPath;
-  }
-}
-
-/**
- * Captures a static first/current frame of an HTMLImageElement as a PNG data URL.
- * Returns null if the image is cross-origin tainted or canvas 2D is unavailable.
- */
-export function captureStillFrameDataUrl(img: HTMLImageElement): string | null {
-  if (
-    typeof document === 'undefined' ||
-    !img.complete ||
-    img.naturalWidth === 0 ||
-    img.naturalHeight === 0
-  ) {
-    return null;
-  }
-  try {
-    const maxEdge = 2048;
-    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.max(1, Math.round(img.naturalWidth * scale));
-    const h = Math.max(1, Math.round(img.naturalHeight * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(img, 0, 0, w, h);
-    return canvas.toDataURL('image/png');
-  } catch {
-    return null;
+    return fallbackMaybeAnimated;
   }
 }

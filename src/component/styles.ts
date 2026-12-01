@@ -740,7 +740,8 @@ input[type="range"]:focus-visible {
   font-size: 1rem;
 }
 
-.single-preview {
+.single-preview,
+.single-preview-still {
   max-width: min(100%, 420px);
   max-height: 260px;
   object-fit: contain;
@@ -859,10 +860,11 @@ input[type="range"]:focus-visible {
   filter: sepia(1) saturate(3) hue-rotate(150deg);
 }
 
-/* Sticky touch-reachable bar above stage when zoomed so mobile users can exit pan & unlock scroll without covering pane controls */
+/* Sticky touch-reachable bar BELOW stage when zoomed so mobile users can exit pan & unlock scroll
+   without overlapping Set Base OR shifting stage-viewport top on first cursor-anchored zoom from Fit */
 .stage-floating-controls {
   position: sticky;
-  top: 0;
+  bottom: 0;
   z-index: 12;
   display: flex;
   flex-wrap: wrap;
@@ -871,7 +873,7 @@ input[type="range"]:focus-visible {
   gap: 0.375rem;
   padding: 0.375rem 0.5rem;
   background: var(--_surface-elevated);
-  border-bottom: 1px solid var(--_border-subtle);
+  border-top: 1px solid var(--_border-subtle);
 }
 
 .stage-unlock-btn {
@@ -1353,6 +1355,15 @@ dialog.shortcuts-dialog {
   box-shadow: 0 20px 50px rgb(0 0 0 / 0.35);
 }
 
+dialog.shortcuts-dialog.is-fallback-modal {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1000;
+  margin: 0;
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.55), 0 20px 50px rgb(0 0 0 / 0.35);
+}
+
 dialog.shortcuts-dialog::backdrop {
   background: rgb(0 0 0 / 0.55);
 }
@@ -1704,6 +1715,9 @@ export function attachComponentStyles(shadowRoot: ShadowRoot, host?: Element): v
         ownedSheets.add(sheet);
       }
       const existing = [...shadowRoot.adoptedStyleSheets];
+      // Clean up any obsolete fallback <style>/<link> nodes when constructed stylesheet is active
+      shadowRoot.querySelector('style[data-y11n-styles]')?.remove();
+      shadowRoot.querySelector('link[data-y11n-styles]')?.remove();
       if (existing.includes(sheet)) {
         return;
       }
@@ -1736,6 +1750,9 @@ export function attachComponentStyles(shadowRoot: ShadowRoot, host?: Element): v
     }
     return;
   }
+
+  // Remove any stale external stylesheet link when style-href is removed
+  shadowRoot.querySelector('link[data-y11n-styles]')?.remove();
 
   const nonce =
     (targetHost as (Element & { nonce?: string }) | null)?.nonce ||

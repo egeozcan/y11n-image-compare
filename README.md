@@ -61,6 +61,20 @@ el.fit = 'stretch';
 el.anchor = 'top-left';
 ```
 
+#### Animated sources (WCAG 2.2.2)
+
+Animated GIF/APNG/WebP/SVG inputs start paused on a still frame with a **Play Animation** control. The component classifies the browser-selected `currentSrc` (re-checked whenever a responsive `srcset` candidate changes) by reading its bytes when same-origin, `blob:`, or CORS-readable. Sources whose bytes cannot be read stay paused (Play available) unless their URL is a format that cannot animate (`.jpg`, `.jpeg`, `.bmp`, `.ico`, `.tif`). Supply the answer explicitly when you know it:
+
+```ts
+el.images = [{ src: 'https://cdn.example/hero.webp', alt: 'Hero', animated: false }];
+```
+
+```html
+<img src="https://cdn.example/loop.png" alt="Loading spinner" data-animated="true" />
+```
+
+In **Difference** mode animations are always frozen so the map and its text alternative describe the same frame.
+
 ### Attributes & Properties
 
 | Attribute | Property | Values | Default |

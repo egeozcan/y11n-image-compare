@@ -1,3 +1,4 @@
+import { closestInShadow, isElementNode } from '../core/dom-utils';
 import { createDefaultQuad } from '../core/homography';
 import {
   clampPan,
@@ -186,13 +187,12 @@ export class PointerController {
   }
 
   private isInteractiveTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof Element)) return false;
+    if (!isElementNode(target)) return false;
     return target.closest('button, input, select, textarea, a, label, summary, .sbs-pane-header, .error-banner, .error-card') !== null;
   }
 
   private findPaneIndex(target: EventTarget | null): number | undefined {
-    if (!(target instanceof Element)) return undefined;
-    const paneEl = target.closest<HTMLElement>('[data-pane-index]');
+    const paneEl = closestInShadow<HTMLElement>(this.shadow, target, '[data-pane-index]');
     if (!paneEl) return undefined;
     const parsed = Number(paneEl.dataset['paneIndex']);
     return Number.isFinite(parsed) ? parsed : undefined;
@@ -381,7 +381,7 @@ export class PointerController {
         bounds,
         MIN_ZOOM,
       );
-      this.cb.onZoom(result.zoom, result.panX, result.panY);
+      this.applyAnchoredZoom(result, midClientX, midClientY, this.pinchStart.paneIndex, currentLocal, ref);
       return;
     }
 
@@ -551,8 +551,42 @@ export class PointerController {
       bounds,
       MIN_ZOOM,
     );
-    this.cb.onZoom(result.zoom, result.panX, result.panY);
+    this.applyAnchoredZoom(result, e.clientX, e.clientY, paneIndex, { point, viewport }, ref);
   };
+
+  /**
+   * Applies a cursor/pinch-anchored zoom, then re-measures the viewport after layout. If the
+   * zoom changed the viewport's geometry (e.g. revealing the sticky unlock bar on the first
+   * zoom from Fit), corrects pan so the same world point stays under the pointer.
+   */
+  private applyAnchoredZoom(
+    result: { zoom: number; panX: number; panY: number },
+    clientX: number,
+    clientY: number,
+    paneIndex: number | undefined,
+    before: { point: Point2D; viewport: { width: number; height: number } },
+    ref: { width: number; height: number },
+  ): void {
+    const worldAnchor = screenToWorld(before.point, before.viewport, ref, result.panX, result.panY, result.zoom);
+    this.cb.onZoom(result.zoom, result.panX, result.panY);
+    const st = this.cb.getState();
+    if (st.isFit) return;
+    const after = this.getLocalPoint(clientX, clientY, st, paneIndex);
+    if (
+      Math.abs(after.point.x - before.point.x) < 0.5 &&
+      Math.abs(after.point.y - before.point.y) < 0.5 &&
+      after.viewport.width === before.viewport.width &&
+      after.viewport.height === before.viewport.height
+    ) {
+      return;
+    }
+    const scale = this.renderer.getEffectiveScale(st, paneIndex);
+    const worldNow = screenToWorld(after.point, after.viewport, ref, st.panX, st.panY, scale);
+    const dx = worldNow.x - worldAnchor.x;
+    const dy = worldNow.y - worldAnchor.y;
+    if (Math.abs(dx * scale) < 0.5 && Math.abs(dy * scale) < 0.5) return;
+    this.cb.onZoom(st.zoom, st.panX + dx, st.panY + dy);
+  }
 
   /**
    * WCAG 2.1.4 Character Key Shortcuts & WCAG 2.3.1 Three Flashes:
@@ -655,7 +689,7 @@ export class PointerController {
   // ---------- Sibling Warp Handle Click, Drag (Grab-Offset & Cancel), & Keyboard ----------
 
   private readonly handleWarpClick = (e: MouseEvent): void => {
-    const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
+    const target = closestInShadow<HTMLButtonElement>(this.shadow, e.target, '.warp-handle');
     if (!target) return;
     const corner = target.dataset['corner'] as WarpCornerKey | undefined;
     if (!corner) return;
@@ -674,7 +708,7 @@ export class PointerController {
       e.stopPropagation();
       return;
     }
-    const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
+    const target = closestInShadow<HTMLButtonElement>(this.shadow, e.target, '.warp-handle');
     if (!target) return;
 
     const corner = target.dataset['corner'] as WarpCornerKey | undefined;
@@ -810,7 +844,7 @@ export class PointerController {
 
   private readonly handleWarpFocusIn = (e: FocusEvent): void => {
     if (this.warpDrag) return;
-    const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
+    const target = closestInShadow<HTMLButtonElement>(this.shadow, e.target, '.warp-handle');
     if (!target) return;
     const corner = target.dataset['corner'] as WarpCornerKey | undefined;
     if (!corner) return;
@@ -835,7 +869,7 @@ export class PointerController {
       return;
     }
 
-    const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
+    const target = closestInShadow<HTMLButtonElement>(this.shadow, e.target, '.warp-handle');
     if (!target) return;
     const corner = target.dataset['corner'] as WarpCornerKey | undefined;
     if (!corner) return;

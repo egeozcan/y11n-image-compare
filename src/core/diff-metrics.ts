@@ -52,17 +52,38 @@ function formatRegionPercent(changed: number, total: number): { value: number; l
   return { value: rounded, label: `${rounded}%` };
 }
 
+type DiffImageSource = HTMLImageElement | HTMLCanvasElement;
+
+function getSourceDimensions(src: DiffImageSource): { width: number; height: number; ready: boolean } {
+  if ('naturalWidth' in src) {
+    return {
+      width: src.naturalWidth,
+      height: src.naturalHeight,
+      ready: src.complete && src.naturalWidth > 0 && src.naturalHeight > 0,
+    };
+  }
+  // Still-frame canvases may be downscaled; report the source image's natural size so placement math matches
+  const naturalW = Number(src.dataset?.['naturalWidth']) || src.width;
+  const naturalH = Number(src.dataset?.['naturalHeight']) || src.height;
+  return {
+    width: naturalW,
+    height: naturalH,
+    ready: src.width > 0 && src.height > 0 && naturalW > 0 && naturalH > 0,
+  };
+}
+
 /**
  * Renders a source image onto an opaque black-matted sample buffer, supporting
  * both affine (translate/scale) and 4-corner projective homography (`matrix3d`) warps
  * composed with separate world-space fine offsets (`placement.x, placement.y`).
  */
 function renderMattedLayer(
-  img: HTMLImageElement,
+  img: DiffImageSource,
   width: number,
   height: number,
   scale: number,
   placement?: ImagePlacement,
+  crispPixels = false,
 ): Uint8ClampedArray | null {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -70,6 +91,7 @@ function renderMattedLayer(
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
 
+  ctx.imageSmoothingEnabled = !crispPixels;
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, width, height);
 
@@ -88,6 +110,7 @@ function renderMattedLayer(
     const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
     if (!srcCtx) return null;
 
+    srcCtx.imageSmoothingEnabled = !crispPixels;
     srcCtx.clearRect(0, 0, srcW, srcH);
     srcCtx.drawImage(img, 0, 0, srcW, srcH);
     const srcData = srcCtx.getImageData(0, 0, srcW, srcH).data;
@@ -95,6 +118,31 @@ function renderMattedLayer(
     const dstImageData = ctx.getImageData(0, 0, width, height);
     const dst = dstImageData.data;
     const invScale = 1 / scale;
+
+    if (crispPixels) {
+      for (let y = 0; y < height; y++) {
+        const wy = (y + 0.5) * invScale - placement.y;
+        for (let x = 0; x < width; x++) {
+          const wx = (x + 0.5) * invScale - placement.x;
+          const w = invH[6] * wx + invH[7] * wy + invH[8];
+          if (Math.abs(w) < 1e-9) continue;
+          const sx = (invH[0] * wx + invH[1] * wy + invH[2]) / w;
+          const sy = (invH[3] * wx + invH[4] * wy + invH[5]) / w;
+          if (sx < 0 || sx >= placement.width || sy < 0 || sy >= placement.height) continue;
+
+          const ix = Math.min(srcW - 1, Math.max(0, Math.floor(sx * srcScale)));
+          const iy = Math.min(srcH - 1, Math.max(0, Math.floor(sy * srcScale)));
+          const si = (iy * srcW + ix) * 4;
+          const alpha = srcData[si + 3]! / 255;
+          const di = (y * width + x) * 4;
+          dst[di] = Math.round(srcData[si]! * alpha);
+          dst[di + 1] = Math.round(srcData[si + 1]! * alpha);
+          dst[di + 2] = Math.round(srcData[si + 2]! * alpha);
+          dst[di + 3] = 255;
+        }
+      }
+      return dst;
+    }
 
     // 2x2 stratified bilinear supersampling per destination pixel so minified warps
     // (e.g. 128x64 alternating 1px stripes warped to 64x64) match browser area/bilinear resampling
@@ -193,16 +241,18 @@ function renderMattedLayer(
 function renderMattedTile(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: DiffImageSource,
   tileX: number,
   tileY: number,
   tileW: number,
   tileH: number,
   scale: number,
   placement?: ImagePlacement,
+  crispPixels = false,
 ): Uint8ClampedArray {
   if (canvas.width !== tileW) canvas.width = tileW;
   if (canvas.height !== tileH) canvas.height = tileH;
+  ctx.imageSmoothingEnabled = !crispPixels;
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, tileW, tileH);
 
@@ -213,7 +263,8 @@ function renderMattedTile(
     ctx.scale(placement.scaleX * scale, placement.scaleY * scale);
     ctx.drawImage(img, 0, 0, placement.width, placement.height);
   } else {
-    ctx.drawImage(img, 0, 0, Math.round(img.naturalWidth * scale), Math.round(img.naturalHeight * scale));
+    const dims = getSourceDimensions(img);
+    ctx.drawImage(img, 0, 0, Math.round(dims.width * scale), Math.round(dims.height * scale));
   }
   ctx.restore();
 
@@ -223,16 +274,17 @@ function renderMattedTile(
 /**
  * Computes an offscreen pixel-difference summary AND a 3x3 spatial region breakdown
  * (WCAG 1.1.1 text alternative for the visual difference map) between two loaded
- * HTMLImageElements — including full-resolution tiled comparison up to 2048×2048,
- * 4-corner projective warps, and single-pixel diffs.
+ * image/canvas sources — including full-resolution tiled comparison up to 2048×2048,
+ * Crisp Pixels nearest-neighbor parity, 4-corner projective warps, and single-pixel diffs.
  */
 export function computePixelDiffMetrics(
-  imgA: HTMLImageElement | null,
-  imgB: HTMLImageElement | null,
+  imgA: DiffImageSource | null,
+  imgB: DiffImageSource | null,
   ref?: Dimensions,
   placementA?: ImagePlacement,
   placementB?: ImagePlacement,
   diffGain = 1,
+  crispPixels = false,
 ): DiffMetricsResult {
   const empty: DiffMetricsResult = {
     percentChanged: null,
@@ -257,14 +309,9 @@ export function computePixelDiffMetrics(
   });
 
   if (!imgA || !imgB) return empty;
-  if (
-    !imgA.complete ||
-    !imgB.complete ||
-    imgA.naturalWidth === 0 ||
-    imgA.naturalHeight === 0 ||
-    imgB.naturalWidth === 0 ||
-    imgB.naturalHeight === 0
-  ) {
+  const dimsA = getSourceDimensions(imgA);
+  const dimsB = getSourceDimensions(imgB);
+  if (!dimsA.ready || !dimsB.ready) {
     return empty;
   }
 
@@ -274,8 +321,8 @@ export function computePixelDiffMetrics(
 
   try {
     const hasWarp = Boolean(placementA?.matrix3d || placementB?.matrix3d);
-    const baseW = ref ? Math.max(1, ref.width) : Math.max(imgA.naturalWidth, imgB.naturalWidth);
-    const baseH = ref ? Math.max(1, ref.height) : Math.max(imgA.naturalHeight, imgB.naturalHeight);
+    const baseW = ref ? Math.max(1, ref.width) : Math.max(dimsA.width, dimsB.width);
+    const baseH = ref ? Math.max(1, ref.height) : Math.max(dimsA.height, dimsB.height);
 
     let scale: number;
     if (hasWarp) {
@@ -296,8 +343,8 @@ export function computePixelDiffMetrics(
     const regionTotal = new Uint32Array(9);
 
     if (hasWarp) {
-      const dataA = renderMattedLayer(imgA, width, height, scale, placementA);
-      const dataB = renderMattedLayer(imgB, width, height, scale, placementB);
+      const dataA = renderMattedLayer(imgA, width, height, scale, placementA, crispPixels);
+      const dataB = renderMattedLayer(imgB, width, height, scale, placementB, crispPixels);
       if (!dataA || !dataB) {
         return blocked('Canvas 2D readback unavailable (diff-description required)');
       }
@@ -333,8 +380,8 @@ export function computePixelDiffMetrics(
         const tileH = Math.min(TILE_SIZE, height - ty);
         for (let tx = 0; tx < width; tx += TILE_SIZE) {
           const tileW = Math.min(TILE_SIZE, width - tx);
-          const dataA = renderMattedTile(canvasA, ctxA, imgA, tx, ty, tileW, tileH, scale, placementA);
-          const dataB = renderMattedTile(canvasB, ctxB, imgB, tx, ty, tileW, tileH, scale, placementB);
+          const dataA = renderMattedTile(canvasA, ctxA, imgA, tx, ty, tileW, tileH, scale, placementA, crispPixels);
+          const dataB = renderMattedTile(canvasB, ctxB, imgB, tx, ty, tileW, tileH, scale, placementB, crispPixels);
 
           for (let ly = 0; ly < tileH; ly++) {
             const gy = ty + ly;

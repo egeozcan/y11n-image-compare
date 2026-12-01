@@ -219,6 +219,23 @@ export class StageRenderer {
   }
 
   /**
+   * Returns the pixel source the user actually sees for an image: the paused still-frame
+   * canvas when an animated image is frozen, otherwise the live <img>. Difference metrics
+   * use this so the announced percentage matches the visible (paused) frame.
+   */
+  public getDiffSourceElement(
+    index: number,
+    mode: CompareState['mode'],
+  ): HTMLImageElement | HTMLCanvasElement | null {
+    const record = mode === 'side-by-side' ? this.sbsPanes[index] : this.overlayLayers[index];
+    if (!record) return null;
+    if (record.stillCanvas && !record.stillCanvas.hidden && record.img.hidden) {
+      return record.stillCanvas;
+    }
+    return record.img;
+  }
+
+  /**
    * Measures unscaled local CSS layout dimensions (clientWidth / clientHeight)
    * so ancestors with `transform: scale(...)` never corrupt layout math.
    */
@@ -295,7 +312,10 @@ export class StageRenderer {
     image: ResolvedImage,
     state: CompareState,
   ): void {
-    const shouldPause = Boolean(image.animated) && !state.animationsPlaying;
+    // Unverified (pending) sources stay frozen until classified (WCAG 2.2.2), and Difference always
+    // compares frozen frames so the map and its text alternative describe the same pixels (WCAG 1.1.1)
+    const maybeAnimated = image.animated !== false;
+    const shouldPause = maybeAnimated && (!state.animationsPlaying || state.mode === 'difference');
     if (!shouldPause) {
       record.img.hidden = false;
       record.img.style.visibility = '';
@@ -327,6 +347,8 @@ export class StageRenderer {
         const h = Math.max(1, Math.round(record.img.naturalHeight * scale));
         record.stillCanvas.width = w;
         record.stillCanvas.height = h;
+        record.stillCanvas.dataset['naturalWidth'] = String(record.img.naturalWidth);
+        record.stillCanvas.dataset['naturalHeight'] = String(record.img.naturalHeight);
         const ctx = record.stillCanvas.getContext('2d');
         if (ctx) {
           ctx.clearRect(0, 0, w, h);
@@ -498,7 +520,7 @@ export class StageRenderer {
     const count = state.images.length;
     const single = state.images[0];
 
-    const key = `${count}:${single?.requestKey ?? ''}:${single?.label ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}:${single?.animated ? (state.animationsPlaying ? 'play' : single.stillFrameUrl ? 'still' : 'paused') : 'static'}`;
+    const key = `${count}:${single?.requestKey ?? ''}:${single?.label ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}:${single?.animated ? (state.animationsPlaying ? 'play' : 'paused') : 'static'}`;
     if (this.emptyState.dataset['renderKey'] === key) {
       return;
     }
@@ -542,7 +564,7 @@ export class StageRenderer {
         const preview = document.createElement('img');
         preview.className = 'single-preview';
         const reqKey = single.requestKey;
-        const pauseSingle = Boolean(single.animated) && !state.animationsPlaying;
+        const pauseSingle = single.animated !== false && !state.animationsPlaying;
         preview.addEventListener('load', () => {
           if (preview.naturalWidth > 0 && preview.naturalHeight > 0) {
             this.callbacks.onImageLoad(
@@ -566,17 +588,30 @@ export class StageRenderer {
           single.requestKey,
         );
         if (pauseSingle) {
-          if (single.stillFrameUrl) {
-            const stillPreview = document.createElement('img');
-            stillPreview.className = 'single-preview';
-            stillPreview.src = single.stillFrameUrl;
-            stillPreview.alt = single.alt;
+          // Paint the first decoded frame onto a canvas (works for opaque cross-origin images too,
+          // since drawImage needs no readback) and keep the animated <img> invisible (WCAG 2.2.2)
+          const stillPreview = document.createElement('canvas');
+          stillPreview.className = 'single-preview-still still-canvas';
+          stillPreview.setAttribute('role', 'img');
+          stillPreview.setAttribute('aria-label', `${single.alt} (animation paused)`);
+          stillPreview.hidden = true;
+          preview.style.visibility = 'hidden';
+          const paintStill = (): void => {
+            if (!preview.complete || preview.naturalWidth === 0 || preview.naturalHeight === 0) return;
+            const maxEdge = 2048;
+            const scale = Math.min(1, maxEdge / Math.max(preview.naturalWidth, preview.naturalHeight));
+            stillPreview.width = Math.max(1, Math.round(preview.naturalWidth * scale));
+            stillPreview.height = Math.max(1, Math.round(preview.naturalHeight * scale));
+            const ctx = stillPreview.getContext('2d');
+            if (!ctx) return;
+            ctx.drawImage(preview, 0, 0, stillPreview.width, stillPreview.height);
+            stillPreview.hidden = false;
             preview.hidden = true;
-            this.emptyState.append(heading, detail, stillPreview, preview);
-          } else {
-            preview.style.visibility = 'hidden';
-            this.emptyState.append(heading, detail, preview);
-          }
+            preview.style.visibility = '';
+          };
+          preview.addEventListener('load', paintStill);
+          paintStill();
+          this.emptyState.append(heading, detail, stillPreview, preview);
         } else {
           this.emptyState.append(heading, detail, preview);
         }

@@ -283,7 +283,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', { type: 'button', class: 'warp-handle', 'data-corner': 'bl', 'aria-pressed': 'false', 'aria-label': 'BL — Bottom-left warp handle' }, ['BL']),
   ]);
 
-  // Sticky floating unlock button (sibling of stage-viewport) so zoomed mobile users can always exit pan and restore page scroll
+  // Sticky floating unlock button (sibling after stage-viewport) so zoomed mobile users can always exit pan and restore page scroll
   const stageFloatingBar = h(doc, 'div', { class: 'stage-floating-controls', 'data-ref': 'stage-floating-controls', hidden: true }, [
     h(doc, 'button', {
       type: 'button',
@@ -298,7 +298,6 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'p', { id: 'y11n-stage-instructions', class: 'visually-hidden' }, [
       'Interactive comparison viewport. When focused, use arrow keys to pan (or press C in Side-by-Side mode to enter keyboard crosshair cursor mode, move with arrows, and Escape to exit), plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.',
     ]),
-    stageFloatingBar,
     h(doc, 'div', {
       class: 'stage-viewport',
       role: 'group',
@@ -314,6 +313,9 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'div', { class: 'stage-badge tabular', part: 'image-label', 'data-ref': 'stage-badge', hidden: true }),
     ]),
     warpOverlay,
+    // Placed AFTER the viewport so revealing it never shifts the viewport's layout origin
+    // (keeps the first cursor-anchored zoom from Fit pinned under the cursor)
+    stageFloatingBar,
   ]);
 
   // Inspector

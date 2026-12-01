@@ -234,8 +234,19 @@ export function resolveImages(
       loadRevision: existing ? existing.loadRevision : 0,
       sourceIdentityKey,
       requestKey: buildImageRequestKey({ ...item, src: normalizedSrc }, retryToken),
-      animated: existing ? existing.animated : undefined,
-      stillFrameUrl: existing ? existing.stillFrameUrl : undefined,
+      authorAnimated: typeof item.animated === 'boolean' ? item.animated : undefined,
+      animated:
+        typeof item.animated === 'boolean'
+          ? item.animated
+          : existing
+            ? existing.animated
+            : undefined,
+      animatedCheckedSrc:
+        typeof item.animated === 'boolean'
+          ? '__author__'
+          : existing
+            ? existing.animatedCheckedSrc
+            : undefined,
     };
   });
 

@@ -845,4 +845,24 @@ describe('<y11n-image-compare> accessibility invariants', () => {
     expect(animImg.hidden).toBe(false);
     expect(animImg.style.visibility).toBe('');
   });
+  it('re-binds a focused warp/offset coordinate field when its target changes so the next valid edit applies (Round 6 P0-8)', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    el.mode = 'toggle';
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    const warpX = shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+    warpX.focus();
+    warpX.dispatchEvent(new FocusEvent('focus'));
+    expect(shadow.activeElement).toBe(warpX);
+
+    // Target changes programmatically while the field stays focused
+    el.activeIndex = 1;
+    expect(warpX.value).toBe('0');
+
+    warpX.value = '22';
+    warpX.dispatchEvent(new Event('change'));
+    expect(warpX.value).toBe('22');
+    expect(warpX.hasAttribute('aria-invalid')).toBe(false);
+  });
 });

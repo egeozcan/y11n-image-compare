@@ -1,3 +1,4 @@
+import { closestInShadow, isElementNode } from '../core/dom-utils';
 import { createDefaultQuad } from '../core/homography';
 import { computeFadeSequence, computeReferenceDimensions } from '../core/math';
 import {
@@ -71,6 +72,8 @@ export interface ToolbarCallbacks {
   onKeyboardCrosshairToggle: () => void;
   onCrispToggle: () => void;
   onWheelZoomToggle: () => void;
+  /** Politely announces a status message (e.g. a focused field re-bound to a new target). */
+  onAnnounce?: (message: string) => void;
   onFitChange: (fit: FitMode) => void;
   onFitReferenceChange: (ref: FitReference) => void;
   onAnchorChange: (anchor: AnchorPoint) => void;
@@ -173,6 +176,7 @@ export class ToolbarController {
   private readonly shortcutsDialog: HTMLDialogElement;
   private readonly shortcutsCheckbox: HTMLInputElement;
   private dialogInvoker: HTMLElement | null = null;
+  private fallbackModalCleanup: (() => void) | null = null;
   private suppressDialogRestore = false;
 
   // Bind in-flight numeric input edits to a stable target image/corner so retargeting never corrupts another image
@@ -579,6 +583,7 @@ export class ToolbarController {
   }
 
   public dispose(): void {
+    this.fallbackModalCleanup?.();
     this.abortController.abort();
   }
 
@@ -637,8 +642,8 @@ export class ToolbarController {
   public openShortcutsDialog(): void {
     this.suppressDialogRestore = false;
     const active = this.shadow.activeElement;
-    if (active instanceof HTMLElement && !this.shortcutsDialog.contains(active)) {
-      this.dialogInvoker = active;
+    if (isElementNode(active) && !this.shortcutsDialog.contains(active)) {
+      this.dialogInvoker = active as HTMLElement;
     } else if (!this.dialogInvoker) {
       this.dialogInvoker = this.helpBtn;
     }
@@ -650,9 +655,16 @@ export class ToolbarController {
       isModal = false;
     }
 
+    if (this.fallbackModalCleanup) {
+      return;
+    }
+
     // If dialog has a stale non-modal `open` attribute (e.g. after DOM reconnect), normalize before showModal()
     if (this.shortcutsDialog.open && !isModal) {
+      const invoker = this.dialogInvoker;
       this.closeShortcutsDialog(false);
+      this.suppressDialogRestore = false;
+      this.dialogInvoker = invoker;
     }
 
     if (typeof this.shortcutsDialog.showModal === 'function') {
@@ -667,13 +679,102 @@ export class ToolbarController {
         return;
       }
     }
-    this.shortcutsDialog.setAttribute('open', '');
+    this.openFallbackModal();
+  }
+
+  /**
+   * Scripted modal used only when native showModal() is unavailable or throws: initial focus
+   * inside the dialog, inert background, Tab containment, Escape dismissal, and focus restoration.
+   */
+  private openFallbackModal(): void {
+    const dialog = this.shortcutsDialog;
+    dialog.setAttribute('open', '');
+    dialog.setAttribute('aria-modal', 'true');
+    if (!dialog.hasAttribute('role')) dialog.setAttribute('role', 'dialog');
+    dialog.classList.add('is-fallback-modal');
+
+    // Make everything outside the dialog (within this shadow tree) inert
+    const inerted: Element[] = [];
+    let node: Element | null = dialog;
+    while (node && node.parentNode) {
+      const parent: ParentNode = node.parentNode;
+      for (const sibling of Array.from(parent.children)) {
+        if (sibling === node || sibling.localName === 'style' || sibling.localName === 'link') continue;
+        if (!sibling.hasAttribute('inert')) {
+          sibling.setAttribute('inert', '');
+          inerted.push(sibling);
+        }
+      }
+      node = parent === this.shadow ? null : (parent as Element);
+    }
+
+    const getFocusables = (): HTMLElement[] =>
+      Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hidden && el.closest('[hidden]') === null);
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.cb.onCloseHelp();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = getFocusables();
+      if (items.length === 0) {
+        e.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      const active = this.shadow.activeElement;
+      if (e.shiftKey && (active === first || !dialog.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    dialog.addEventListener('keydown', onKeyDown);
+
+    this.fallbackModalCleanup = () => {
+      dialog.removeEventListener('keydown', onKeyDown);
+      dialog.classList.remove('is-fallback-modal');
+      dialog.removeAttribute('aria-modal');
+      for (const el of inerted) el.removeAttribute('inert');
+      this.fallbackModalCleanup = null;
+    };
+
+    const initial = getFocusables()[0];
+    if (initial) {
+      initial.focus();
+    } else {
+      if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1');
+      dialog.focus();
+    }
   }
 
   public closeShortcutsDialog(restoreFocus = true): void {
     if (!restoreFocus) {
       this.suppressDialogRestore = true;
       this.dialogInvoker = null;
+    }
+    if (this.fallbackModalCleanup) {
+      this.fallbackModalCleanup();
+      const invoker = restoreFocus ? this.dialogInvoker : null;
+      this.dialogInvoker = null;
+      this.suppressDialogRestore = false;
+      this.shortcutsDialog.removeAttribute('open');
+      if (restoreFocus) {
+        const target = invoker && invoker.isConnected && !invoker.hidden ? invoker : this.helpBtn;
+        if (target.isConnected) target.focus();
+      }
+      return;
     }
     if (typeof this.shortcutsDialog.close === 'function' && this.shortcutsDialog.open) {
       try {
@@ -690,7 +791,7 @@ export class ToolbarController {
   }
 
   private readonly handleClick = (e: Event): void => {
-    const target = e.target instanceof Element ? e.target.closest<HTMLElement>('button') : null;
+    const target = closestInShadow<HTMLElement>(this.shadow, e.target, 'button');
     if (!target) return;
 
     const mode = target.dataset['mode'] as CompareMode | undefined;
@@ -937,9 +1038,15 @@ export class ToolbarController {
     if (hideAnimBtn) this.preserveFocusBeforeHide(this.animationToggleBtn);
     this.animationToggleBtn.hidden = hideAnimBtn;
     this.animationToggleBtn.textContent = state.animationsPlaying ? 'Pause Animation' : 'Play Animation';
-    this.animationToggleBtn.title = state.animationsPlaying
-      ? 'Pause animated images'
-      : 'Play animated images';
+    const freezeForDiff = state.mode === 'difference';
+    if (freezeForDiff) this.preserveFocusBeforeDisable(this.animationToggleBtn);
+    this.animationToggleBtn.disabled = freezeForDiff;
+    this.animationToggleBtn.title = freezeForDiff
+      ? 'Animations are frozen in Difference mode so the map and its description match'
+      : state.animationsPlaying
+        ? 'Pause animated images'
+        : 'Play animated images';
+    if (freezeForDiff) this.animationToggleBtn.textContent = 'Animation Frozen';
 
     this.labelsBtn.setAttribute('aria-pressed', String(state.showLabels));
     this.inspectorBtn.setAttribute('aria-expanded', String(enabled && state.inspectorOpen));
@@ -1047,6 +1154,20 @@ export class ToolbarController {
       this.offsetEditSession.targetIndex === state.offsetTargetIndex &&
       this.offsetEditSession.sourceIdentityKey ===
         (state.images[state.offsetTargetIndex]?.sourceIdentityKey ?? '');
+    const offsetFieldFocused =
+      this.shadow.activeElement === this.offsetXInput || this.shadow.activeElement === this.offsetYInput;
+    if (this.offsetEditSession !== null && !offsetSessionMatches && offsetFieldFocused) {
+      // Target changed under a focused field: discard the stale draft and bind the
+      // still-focused field to the NEW target so the next valid edit applies (not silently reverted)
+      this.offsetEditSession = {
+        targetIndex: state.offsetTargetIndex,
+        sourceIdentityKey: state.images[state.offsetTargetIndex]?.sourceIdentityKey ?? '',
+      };
+      const label = state.images[state.offsetTargetIndex]?.label ?? `image ${state.offsetTargetIndex + 1}`;
+      this.cb.onAnnounce?.(`Offset target changed to ${label}; unsaved offset edit discarded`);
+      this.offsetXInput.value = String(Math.round(offset.x));
+      this.offsetYInput.value = String(Math.round(offset.y));
+    }
     if (this.shadow.activeElement !== this.offsetXInput || !offsetSessionMatches) {
       this.offsetXInput.value = String(Math.round(offset.x));
     }
@@ -1142,6 +1263,22 @@ export class ToolbarController {
       this.warpEditSession.sourceIdentityKey ===
         (state.images[state.warpTargetIndex]?.sourceIdentityKey ?? '') &&
       this.warpEditSession.corner === state.selectedWarpCorner;
+    const warpFieldFocused =
+      this.shadow.activeElement === this.warpXInput || this.shadow.activeElement === this.warpYInput;
+    if (this.warpEditSession !== null && !warpSessionMatches && warpFieldFocused) {
+      // Target/corner changed under a focused field: discard the stale draft and re-bind to the new target
+      this.warpEditSession = {
+        targetIndex: state.warpTargetIndex,
+        sourceIdentityKey: state.images[state.warpTargetIndex]?.sourceIdentityKey ?? '',
+        corner: state.selectedWarpCorner,
+      };
+      const label = state.images[state.warpTargetIndex]?.label ?? `image ${state.warpTargetIndex + 1}`;
+      this.cb.onAnnounce?.(
+        `Warp target changed to ${label}, ${state.selectedWarpCorner.toUpperCase()} corner; unsaved coordinate edit discarded`,
+      );
+      this.warpXInput.value = String(Math.round(selPt.x));
+      this.warpYInput.value = String(Math.round(selPt.y));
+    }
     if (forceFocused || this.shadow.activeElement !== this.warpXInput || !warpSessionMatches) {
       this.warpXInput.value = String(Math.round(selPt.x));
     }

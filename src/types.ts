@@ -56,6 +56,7 @@ export interface CompareImageInput {
   sizes?: string;
   crossorigin?: string;
   referrerpolicy?: string;
+  animated?: boolean;
 }
 
 export type ImageLoadStatus = 'loading' | 'loaded' | 'error';
@@ -78,8 +79,9 @@ export interface ResolvedImage {
   loadRevision: number;
   sourceIdentityKey: string;
   requestKey: string;
+  authorAnimated?: boolean;
   animated?: boolean;
-  stillFrameUrl?: string | null;
+  animatedCheckedSrc?: string;
 }
 
 export interface Dimensions {

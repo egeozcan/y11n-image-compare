@@ -258,6 +258,8 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     await compare.locator('[data-action="toggle-scope"]').click();
     await expect(compare.locator('[data-ref="pair-pickers"]')).toBeVisible();
     await compare.locator('[data-ref="select-compare"]').selectOption('4');
+    // Fade-scope + mode switches above consumed the shared WCAG 2.3.1 flash budget; let the 1s window elapse
+    await page.waitForTimeout(1100);
     await compare.locator('[data-action="next-image"]').click();
     await expect(compare).toHaveAttribute('active-index', '4');
 
