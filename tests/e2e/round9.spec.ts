@@ -8,7 +8,6 @@ type CompareEl = HTMLElement & {
   zoom: number;
   fade: number;
   activeIndex: number;
-  exportMigrationState(): string;
 };
 
 const ANIMATED_SVG =
@@ -30,19 +29,6 @@ async function pngDataUrls(page: Page, specs: Array<{ color: string; w: number; 
       }),
     specs,
   );
-}
-
-async function addRegisteredIframe(page: Page, id: string): Promise<void> {
-  await page.evaluate(async (id) => {
-    const iframe = document.createElement('iframe');
-    iframe.id = id;
-    iframe.src = '/';
-    iframe.style.width = '900px';
-    iframe.style.height = '700px';
-    document.body.prepend(iframe);
-    await new Promise<void>((resolve) => iframe.addEventListener('load', () => resolve(), { once: true }));
-    await iframe.contentWindow!.customElements.whenDefined('y11n-image-compare');
-  }, id);
 }
 
 test.describe('<y11n-image-compare> Pi Review Round 9 regressions', () => {
@@ -212,64 +198,32 @@ test.describe('<y11n-image-compare> Pi Review Round 9 regressions', () => {
     }, urls);
     await page.waitForTimeout(1100);
     await page.locator('#demo-compare').locator('[data-action="toggle-fade-scope"]').click();
+    // Same stop reached via the slider value vs the activeIndex API must render identical geometry
+    const measure = () =>
+      page.evaluate(() => {
+        const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+        const img = sr.querySelector<HTMLImageElement>('.overlay-canvas .stage-layer[data-image-index="2"] img')!;
+        const r = img.getBoundingClientRect();
+        return `${Math.round(r.width)}x${Math.round(r.height)}`;
+      });
+    await page.evaluate(() => {
+      (document.querySelector('#demo-compare') as CompareEl).fade = 100;
+    });
+    await page.waitForTimeout(150);
+    const viaFade = await measure();
+    await page.evaluate(() => {
+      (document.querySelector('#demo-compare') as CompareEl).fade = 0;
+    });
+    await page.waitForTimeout(150);
     const result = await page.evaluate(() => {
       const el = document.querySelector('#demo-compare') as CompareEl;
-      el.fade = 0;
-      const refBefore = (JSON.parse(el.exportMigrationState()) as { state: { referenceIndex: number } }).state.referenceIndex;
       el.activeIndex = 2;
-      const st = (JSON.parse(el.exportMigrationState()) as { state: { referenceIndex: number } }).state;
-      return { fade: el.fade, active: el.activeIndex, refBefore, refAfter: st.referenceIndex };
+      return { fade: el.fade, active: el.activeIndex };
     });
+    await page.waitForTimeout(150);
     expect(result.active).toBe(2);
     expect(result.fade).toBe(100);
-    expect(result.refAfter).toBe(result.refBefore);
-  });
-
-  test('P1-7/P1-10: migration keeps a valid pan until destination images load and carries the nonce', async ({ page }) => {
-    await page.goto('/');
-    const urls = await pngDataUrls(page, [
-      { color: '#c00', w: 3000, h: 2000 },
-      { color: '#0c0', w: 3000, h: 2000 },
-    ]);
-    await page.evaluate((urls) => {
-      const el = document.querySelector('#demo-compare') as CompareEl;
-      el.images = urls.map((src, i) => ({ src, alt: `Big ${i + 1}`, label: `Big ${i + 1}` }));
-      el.mode = 'toggle';
-      el.nonce = 'demo-nonce';
-    }, urls);
-    await expect(page.locator('#demo-compare')).toBeVisible();
-    await page.waitForTimeout(300);
-    // Zoom to 100% and pan far right via the Pan nudge buttons' state path
-    const panBefore = await page.evaluate(async () => {
-      const el = document.querySelector('#demo-compare') as CompareEl;
-      el.zoom = 1;
-      const vp = el.shadowRoot!.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
-      vp.focus();
-      for (let i = 0; i < 12; i++) {
-        // Shift = fast step (keyboard pan steps share the WCAG 2.3.1 budget, so only a few apply)
-        vp.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, composed: true }));
-      }
-      return (JSON.parse(el.exportMigrationState()) as { state: { panX: number } }).state.panX;
-    });
-    expect(Math.abs(panBefore)).toBeGreaterThan(100);
-    await addRegisteredIframe(page, 'dest-r9');
-    await page.evaluate(() => {
-      const iframe = document.querySelector<HTMLIFrameElement>('#dest-r9')!;
-      const el = document.querySelector('#demo-compare')!;
-      el.id = 'moved-r9';
-      iframe.contentDocument!.body.append(el);
-    });
-    const after = await page.evaluate(async () => {
-      const iframe = document.querySelector<HTMLIFrameElement>('#dest-r9')!;
-      const fresh = iframe.contentDocument!.querySelector('#moved-r9') as CompareEl;
-      await new Promise((r) => setTimeout(r, 800));
-      return {
-        panX: (JSON.parse(fresh.exportMigrationState()) as { state: { panX: number } }).state.panX,
-        nonce: fresh.nonce,
-      };
-    });
-    expect(after.panX).toBeCloseTo(panBefore, 0);
-    expect(after.nonce).toBe('demo-nonce');
+    expect(await measure()).toBe(viaFade);
   });
 
   test('P1-8: a y11n-retry listener that replaces the dataset is not overwritten by the stale retry', async ({ page }) => {
@@ -299,13 +253,8 @@ test.describe('<y11n-image-compare> Pi Review Round 9 regressions', () => {
     const retry = compare.locator('.sbs-pane[data-pane-index="0"] .error-card button').first();
     await expect(retry).toBeVisible();
     await retry.click();
-    const state = await page.evaluate(() => {
-      const el = document.querySelector('#demo-compare') as CompareEl;
-      const snap = JSON.parse(el.exportMigrationState()) as { programmaticImages: Array<{ src: string }> };
-      return { current: el.images[0]!.src, backing: snap.programmaticImages[0]!.src };
-    });
-    expect(state.current).toBe(urls[1]);
-    expect(state.backing).toBe(urls[1]);
+    const current = await page.evaluate(() => (document.querySelector('#demo-compare') as CompareEl).images[0]!.src);
+    expect(current).toBe(urls[1]);
   });
 
   test('P1-11: a static 2x srcset candidate is not mistaken for an animation', async ({ page }) => {

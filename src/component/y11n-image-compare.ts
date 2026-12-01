@@ -152,8 +152,6 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #programmaticImages: CompareImageInput[] | null = null;
   #realmWarningDoc: Document | null = null;
-  #migratedCamera: { panX: number; panY: number; zoom: number } | null = null;
-  #primedImages = false;
   #slotImageElements: HTMLImageElement[] = [];
   readonly #slotRetryOverrides = new WeakMap<HTMLImageElement, SlotRetryOverride>();
   #mutationObserver: MutationObserver | null = null;
@@ -452,10 +450,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#emitViewChange();
       },
       onKeyboardPan: (panX, panY) => {
-        // WCAG 2.3.1: each discrete keyboard pan step can flip large high-contrast regions (e.g. a
-        // 20px step over 20px stripes), in either direction, so every step shares the flash budget
-        if (panX === this.#state.panX && panY === this.#state.panY) return;
-        if (!this.#canExecuteHighContrastTransition()) return;
+        // WCAG 2.3.1: only direction REVERSALS (Right/Left flicker) share the flash budget; steady
+        // panning in one direction is never throttled or counted (product decision)
+        if (
+          !this.#guardContinuousChange('kpan-x', this.#state.panX, panX, Number.POSITIVE_INFINITY, false) ||
+          !this.#guardContinuousChange('kpan-y', this.#state.panY, panY, Number.POSITIVE_INFINITY, false)
+        ) {
+          return;
+        }
         this.#state.panX = panX;
         this.#state.panY = panY;
         this.#render();
@@ -621,9 +623,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   // ---------- Lifecycle ----------
 
   public connectedCallback(): void {
-    // Complete any deferred cross-realm handoff (e.g. document.adoptNode() then append) BEFORE
-    // binding listeners/observers in a realm that may soon stop running script
-    if (this.#migrateToOwnerRealm()) return;
+    this.#warnIfForeignRealm();
     attachComponentStyles(this.#shadow, this);
     if (!this.#connected) {
       this.#connected = true;
@@ -642,196 +642,30 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   public adoptedCallback(): void {
-    if (this.#migrateToOwnerRealm()) return;
+    this.#warnIfForeignRealm();
     attachComponentStyles(this.#shadow, this);
     this.#render();
   }
 
   /**
-   * Listeners, observers and timers created in one realm stop running once that realm's document
-   * is no longer fully active (e.g. its <iframe> is removed). When adopted into a document whose
-   * window defines its own <y11n-image-compare>, hand the complete comparison state to a fresh
-   * destination-realm instance and replace this element with it. Consumers holding a reference
-   * receive `y11n-migrate` with `detail.replacement`.
+   * Listeners, observers and timers belong to the realm (window) whose module created this element
+   * and stop running once that window's document is no longer fully active (e.g. its <iframe> is
+   * removed). Moving the element into another window is therefore not supported: warn once per
+   * destination document so authors create a new element in that window instead.
    */
-  #migrateToOwnerRealm(): boolean {
+  #warnIfForeignRealm(): void {
     const doc = this.ownerDocument;
     const destWin = doc.defaultView;
-    const ownGlobal = globalThis as unknown;
-    if (!destWin || (destWin as unknown) === ownGlobal) return false;
-    const DestCtor = destWin.customElements?.get(this.localName);
-    // Same class registered in the destination: same realm (or nothing we could migrate to)
-    if (DestCtor === this.constructor) return false;
-    if (!DestCtor) {
-      if (this.#realmWarningDoc === doc) return false;
-      this.#realmWarningDoc = doc;
-      this.#dispatch('y11n-warning', {
-        code: 'CROSS_REALM_ADOPTION',
-        message:
-          'Moved into a document from another window. Define <y11n-image-compare> in that window so the component keeps working if its original frame is removed.',
-      } satisfies CompareWarningDetail);
-      return false;
-    }
-    // adoptNode() without insertion: defer until connectedCallback
-    const parent = this.parentNode;
-    if (!parent) return false;
-
-    const fresh = doc.createElement(this.localName) as HTMLElement & {
-      importMigrationState?: (snapshot: string) => void;
-      primeMigration?: (snapshot: string, entries: Array<[HTMLImageElement, SlotRetryOverride]>) => void;
-    };
-    for (const attr of Array.from(this.attributes)) {
-      fresh.setAttribute(attr.name, attr.value);
-    }
-    // Browsers hide the nonce attribute value after insertion; carry the internal nonce so the
-    // CSP-nonce fallback stylesheet still applies in the replacement
-    if (this.nonce) fresh.nonce = this.nonce;
-    const snapshot = this.exportMigrationState();
-    const hadFocus = doc.activeElement === this;
-    const overrides: Array<[HTMLImageElement, SlotRetryOverride]> = [];
-    for (const el of this.#slotImageElements) {
-      const o = this.#slotRetryOverrides.get(el);
-      if (o) overrides.push([el, { ...o }]);
-    }
-    while (this.firstChild) fresh.appendChild(this.firstChild);
-
-    this.#dispatch('y11n-migrate', { replacement: fresh });
-    if (this.parentNode !== parent) return true;
-    // Hydrate the dataset BEFORE insertion so the replacement never publishes an empty dataset
-    fresh.primeMigration?.(snapshot, overrides);
-    parent.replaceChild(fresh, this);
-    fresh.importMigrationState?.(snapshot);
-    if (hadFocus) fresh.focus();
-    return true;
-  }
-
-  /** @internal Serializes user-visible comparison state for cross-realm migration. */
-  public exportMigrationState(): string {
-    const st = this.#state;
-    return JSON.stringify({
-      v: 1,
-      programmaticImages: this.#programmaticImages,
-      warpUndo: this.#warpUndoSnapshots,
-      state: {
-        mode: st.mode,
-        fit: st.fit,
-        fitReference: st.fitReference,
-        anchor: st.anchor,
-        theme: st.theme,
-        accessibleLabel: st.accessibleLabel,
-        diffDescription: st.diffDescription,
-        diffDescriptions: st.diffDescriptions,
-        zoom: st.zoom,
-        isFit: st.isFit,
-        panX: st.panX,
-        panY: st.panY,
-        activeIndex: st.activeIndex,
-        compareIndex: st.compareIndex,
-        referenceIndex: st.referenceIndex,
-        toggleScope: st.toggleScope,
-        fade: st.fade,
-        fadeScope: st.fadeScope,
-        onionOpacity: st.onionOpacity,
-        onionScope: st.onionScope,
-        onionTint: st.onionTint,
-        onionLayerVisibility: st.onionLayerVisibility,
-        diffGain: st.diffGain,
-        diffInvert: st.diffInvert,
-        syncCrosshair: st.syncCrosshair,
-        crispPixels: st.crispPixels,
-        showLabels: st.showLabels,
-        wheelToZoom: st.wheelToZoom,
-        shortcutsEnabled: st.shortcutsEnabled,
-        inspectorOpen: st.inspectorOpen,
-        animationsPlaying: st.animationsPlaying,
-        offsetTargetIndex: st.offsetTargetIndex,
-        offsets: st.offsets,
-        warpTargetIndex: st.warpTargetIndex,
-        selectedWarpCorner: st.selectedWarpCorner,
-        warps: st.warps,
-      },
-    });
-  }
-
-  /**
-   * @internal Pre-insertion half of a realm migration: carries Retry source replacements for slotted
-   * images and hydrates a programmatic dataset so connection never syncs an empty slot first.
-   */
-  public primeMigration(snapshot: string, entries: Array<[HTMLImageElement, SlotRetryOverride]>): void {
-    for (const [el, override] of entries) {
-      this.#slotRetryOverrides.set(el, { ...override });
-    }
-    try {
-      const parsed = JSON.parse(snapshot) as { v?: number; programmaticImages?: CompareImageInput[] | null };
-      if (parsed.v === 1 && Array.isArray(parsed.programmaticImages)) {
-        this.images = parsed.programmaticImages;
-        this.#primedImages = true;
-      }
-    } catch {
-      // Ignore malformed snapshots
-    }
-  }
-
-  /** @internal Restores state produced by `exportMigrationState()` from another realm. */
-  public importMigrationState(snapshot: string): void {
-    let parsed: {
-      v?: number;
-      programmaticImages?: CompareImageInput[] | null;
-      state?: Partial<CompareState>;
-      warpUndo?: Record<string, { hasPrev: boolean; prevQuad: Quad | undefined }>;
-    };
-    try {
-      parsed = JSON.parse(snapshot) as typeof parsed;
-    } catch {
-      return;
-    }
-    if (parsed.v !== 1 || !parsed.state) return;
-    if (Array.isArray(parsed.programmaticImages) && !this.#primedImages) {
-      this.images = parsed.programmaticImages;
-    }
-    this.#primedImages = false;
-    if (parsed.warpUndo && typeof parsed.warpUndo === 'object') {
-      const n = this.#state.images.length;
-      const restored: Record<number, { hasPrev: boolean; prevQuad: Quad | undefined }> = {};
-      for (const [k, v] of Object.entries(parsed.warpUndo)) {
-        const idx = Number(k);
-        if (Number.isInteger(idx) && idx >= 0 && idx < n && v && typeof v.hasPrev === 'boolean') {
-          restored[idx] = { hasPrev: v.hasPrev, prevQuad: v.prevQuad };
-        }
-      }
-      this.#warpUndoSnapshots = restored;
-    }
-    const target = this.#state as unknown as Record<string, unknown>;
-    for (const [key, value] of Object.entries(parsed.state)) {
-      if (key in target && value !== undefined && typeof value === typeof target[key]) {
-        target[key] = value;
-      }
-    }
-    // Restore through each mode's own invariants: Toggle Pair allows activeIndex === B
-    const st = this.#state;
-    if (!st.isFit) {
-      this.#migratedCamera = { panX: st.panX, panY: st.panY, zoom: st.zoom };
-    }
-    const n = st.images.length;
-    const inRange = (i: number) => Number.isInteger(i) && i >= 0 && i < n;
-    const pairValid =
-      st.mode === 'toggle' &&
-      st.toggleScope === 'pair' &&
-      n >= 2 &&
-      inRange(st.activeIndex) &&
-      inRange(st.compareIndex) &&
-      inRange(st.referenceIndex) &&
-      st.referenceIndex !== st.compareIndex &&
-      (st.activeIndex === st.referenceIndex || st.activeIndex === st.compareIndex);
-    if (pairValid) {
-      st.offsetTargetIndex = clamp(st.offsetTargetIndex, 0, n - 1);
-      st.warpTargetIndex = clamp(st.warpTargetIndex, 0, n - 1);
-    } else {
-      reconcileSelection(st);
-    }
-    this.#reclampPan();
-    this.#invalidateAndScheduleDiffMetrics();
-    this.#render();
+    if (!destWin || (destWin as unknown) === (globalThis as unknown)) return;
+    // Same class registered in the destination registry: same realm (e.g. test environments)
+    if (destWin.customElements?.get(this.localName) === this.constructor) return;
+    if (this.#realmWarningDoc === doc) return;
+    this.#realmWarningDoc = doc;
+    this.#dispatch('y11n-warning', {
+      code: 'CROSS_REALM_ADOPTION',
+      message:
+        'Moved into a document from another window. This element keeps working only while its original window stays alive; create a new <y11n-image-compare> in the destination window instead.',
+    } satisfies CompareWarningDetail);
   }
 
   public disconnectedCallback(): void {
@@ -2020,7 +1854,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
    * changes: monotonic steps are never blocked but are counted, while any large jump or any
    * direction reversal within the flash window must fit the shared transition budget.
    */
-  #guardContinuousChange(key: string, prev: number, next: number, largeJump: number): boolean {
+  #guardContinuousChange(
+    key: string,
+    prev: number,
+    next: number,
+    largeJump: number,
+    countMonotonic = true,
+  ): boolean {
     const now = Date.now();
     const dir = Math.sign(next - prev);
     if (dir === 0) return true;
@@ -2032,7 +1872,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#toolbar.sync(this.#state);
         return false;
       }
-    } else {
+    } else if (countMonotonic) {
       // Monotonic steps are never blocked but still count, so a scrub followed by a reversal
       // cannot exceed the per-second transition budget
       this.#flashTransitionTimestamps.push(now);
@@ -2705,21 +2545,6 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #reclampPan(): void {
-    // After a realm migration the destination images are still loading, so their geometry is
-    // unknown: hold the migrated camera (instead of clamping against placeholder bounds) until every
-    // image settles, unless the user or API has changed the view in the meantime.
-    const cam = this.#migratedCamera;
-    if (cam) {
-      const st = this.#state;
-      const untouched = st.panX === cam.panX && st.panY === cam.panY && st.zoom === cam.zoom && !st.isFit;
-      if (!untouched) {
-        this.#migratedCamera = null;
-      } else if (st.images.some((img) => img.status === 'loading')) {
-        return;
-      } else {
-        this.#migratedCamera = null;
-      }
-    }
     if (!canCompare(this.#state)) {
       this.#state.panX = 0;
       this.#state.panY = 0;

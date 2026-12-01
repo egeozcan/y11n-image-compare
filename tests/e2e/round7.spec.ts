@@ -172,37 +172,22 @@ test.describe('<y11n-image-compare> Pi Review Round 7 regressions', () => {
     await expect(compare.locator('.sbs-pane[data-pane-index="0"] canvas.still-canvas')).toBeVisible();
   });
 
-  test('P0-5: a component moved out of an iframe that is then removed keeps working (migrates to the destination realm)', async ({ page }) => {
+  test('P0-5 (revised): moving the element out of an iframe fires a CROSS_REALM_ADOPTION warning', async ({ page }) => {
     await page.goto('/');
-    await page.evaluate(async () => {
+    const codes = await page.evaluate(async () => {
       const iframe = document.createElement('iframe');
-      iframe.id = 'source-frame';
       iframe.src = '/';
-      iframe.style.width = '900px';
-      iframe.style.height = '700px';
       document.body.prepend(iframe);
       await new Promise<void>((resolve) => iframe.addEventListener('load', () => resolve(), { once: true }));
-      const win = iframe.contentWindow!;
-      await win.customElements.whenDefined('y11n-image-compare');
+      await iframe.contentWindow!.customElements.whenDefined('y11n-image-compare');
       const inner = iframe.contentDocument!.querySelector('#demo-compare')!;
-      inner.id = 'migrated-compare';
-      const host = document.createElement('div');
-      host.id = 'migration-host';
-      document.body.prepend(host);
-      host.append(inner);
-      iframe.remove();
+      const seen: string[] = [];
+      document.addEventListener('y11n-warning', (e) => seen.push((e as CustomEvent<{ code: string }>).detail.code));
+      document.body.append(inner);
+      return seen;
     });
-    const migrated = page.locator('#migrated-compare');
-    await expect(migrated).toHaveCount(1);
-    const sameCtor = await page.evaluate(
-      () => document.querySelector('#migrated-compare')!.constructor === customElements.get('y11n-image-compare'),
-    );
-    expect(sameCtor).toBe(true);
-    const zoomBefore = await migrated.getAttribute('zoom');
-    await migrated.locator('[data-action="zoom-in"]').click();
-    await expect(migrated).not.toHaveAttribute('zoom', zoomBefore ?? '0');
+    expect(codes).toContain('CROSS_REALM_ADOPTION');
   });
-
   test('P1-10: a lone playing animation is frozen when switched to Difference', async ({ page }) => {
     await page.goto('/');
     const gifBytes = [

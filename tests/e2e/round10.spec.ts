@@ -8,7 +8,6 @@ type CompareEl = HTMLElement & {
   zoom: number;
   fade: number;
   activeIndex: number;
-  exportMigrationState(): string;
 };
 
 const ANIMATED_SVG =
@@ -52,22 +51,8 @@ async function stripeUrls(page: Page, w: number, h: number): Promise<[string, st
   );
 }
 
-async function addRegisteredIframe(page: Page, id: string): Promise<void> {
-  await page.evaluate(async (id) => {
-    const iframe = document.createElement('iframe');
-    iframe.id = id;
-    iframe.src = '/';
-    iframe.style.width = '900px';
-    iframe.style.height = '700px';
-    document.body.prepend(iframe);
-    await new Promise<void>((resolve) => iframe.addEventListener('load', () => resolve(), { once: true }));
-    await iframe.contentWindow!.customElements.whenDefined('y11n-image-compare');
-  }, id);
-}
-
-
 test.describe('<y11n-image-compare> Pi Review Round 10 regressions', () => {
-  test('P0-1: Right/Left keyboard pan alternation shares the WCAG 2.3.1 flash budget', async ({ page }) => {
+  test('P0-1 (revised): keyboard pan reversals share the flash budget, steady panning is never throttled', async ({ page }) => {
     await page.goto('/');
     const urls = await page.evaluate(() => {
       const c = document.createElement('canvas');
@@ -85,29 +70,32 @@ test.describe('<y11n-image-compare> Pi Review Round 10 regressions', () => {
       const el = document.querySelector('#demo-compare') as CompareEl;
       el.images = urls.map((src, i) => ({ src, alt: `Stripes ${i + 1}`, label: `S${i + 1}` }));
       el.mode = 'toggle';
-      el.zoom = 1;
+      el.zoom = 4;
     }, urls);
     await page.waitForTimeout(1100);
-    const changes = await page.evaluate((src) => {
-      const el = document.querySelector('#demo-compare') as CompareEl;
-      void src;
-      const vp = el.shadowRoot!.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
-      vp.focus();
-      const read = () => (JSON.parse(el.exportMigrationState()) as { state: { panX: number } }).state.panX;
-      let n = 0;
-      let prev = read();
-      for (let i = 0; i < 8; i++) {
-        vp.dispatchEvent(new KeyboardEvent('keydown', { key: i % 2 === 0 ? 'ArrowRight' : 'ArrowLeft', bubbles: true, composed: true }));
-        const now = read();
-        if (now !== prev) n++;
-        prev = now;
-      }
-      return n;
-    }, '');
-    expect(changes).toBeLessThanOrEqual(4);
-    expect(changes).toBeGreaterThan(0);
+    const press = (keys: string[]) =>
+      page.evaluate((keys) => {
+        const el = document.querySelector('#demo-compare') as CompareEl;
+        const sr = el.shadowRoot!;
+        const vp = sr.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+        const cam = () => sr.querySelector<HTMLElement>('.overlay-canvas .camera-world')!.style.transform;
+        vp.focus();
+        let n = 0;
+        let prev = cam();
+        for (const key of keys) {
+          vp.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true }));
+          const now = cam();
+          if (now !== prev) n++;
+          prev = now;
+        }
+        return n;
+      }, keys);
+    const alternating = await press(['ArrowRight', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'ArrowLeft']);
+    expect(alternating).toBeLessThan(8);
+    await page.waitForTimeout(1100);
+    const steady = await press(['ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight']);
+    expect(steady).toBe(6);
   });
-
   test('P0-2: inverse stripes under Smallest+Contain, and as 2x srcset candidates, never report 0%', async ({ page }) => {
     await page.goto('/');
     const [a, b] = await stripeUrls(page, 128, 64);
@@ -170,32 +158,43 @@ test.describe('<y11n-image-compare> Pi Review Round 10 regressions', () => {
     await expect(compare.locator('[data-ref="animation-toggle-btn"]')).toBeVisible();
   });
 
-  test('P0-4: CORS-enabled cross-origin images are kept unverified (paused) since CORS hides Vary', async ({ page }) => {
-    await page.route('https://cors-cdn-r10.test/**', async (route) => {
-      // Playwright route headers omit Sec-Fetch-*; resourceType distinguishes <img> from fetch()
-      const dest = route.request().resourceType() === 'image' ? 'image' : 'empty';
-      await route.fulfill({
+  test('P0-4 (revised): cross-origin images play by default; CORS-readable animations are still paused', async ({ page }) => {
+    await page.route('https://opaque-cdn-r10.test/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'image/svg+xml', body: STATIC_SVG }),
+    );
+    await page.route('https://cors-cdn-r10.test/**', (route) =>
+      route.fulfill({
         status: 200,
         contentType: 'image/svg+xml',
-        headers: { 'Access-Control-Allow-Origin': '*', Vary: 'Sec-Fetch-Dest' },
-        body: dest === 'image' ? ANIMATED_SVG : STATIC_SVG,
-      });
-    });
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: ANIMATED_SVG,
+      }),
+    );
     await page.goto('/');
     const [other] = await pngDataUrls(page, [{ color: '#888', w: 40, h: 40 }]);
+    const compare = page.locator('#demo-compare');
     await page.evaluate((other) => {
       const el = document.querySelector('#demo-compare') as CompareEl;
       el.images = [
-        { src: 'https://cors-cdn-r10.test/img.svg', alt: 'CDN', label: 'CDN', crossorigin: 'anonymous' },
+        { src: 'https://opaque-cdn-r10.test/photo.png', alt: 'Opaque CDN', label: 'Opaque' },
         { src: other!, alt: 'Static', label: 'Static' },
       ];
       el.mode = 'side-by-side';
     }, other);
-    const compare = page.locator('#demo-compare');
+    await expect(compare.locator('.sbs-pane[data-pane-index="0"] img')).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(compare.locator('[data-ref="animation-toggle-btn"]')).toBeHidden();
+
+    await page.evaluate((other) => {
+      const el = document.querySelector('#demo-compare') as CompareEl;
+      el.images = [
+        { src: 'https://cors-cdn-r10.test/loop.svg', alt: 'CORS loop', label: 'Loop', crossorigin: 'anonymous' },
+        { src: other!, alt: 'Static', label: 'Static' },
+      ];
+    }, other);
     await expect(compare.locator('[data-ref="animation-toggle-btn"]')).toBeVisible();
     await expect(compare.locator('.sbs-pane[data-pane-index="0"] canvas.still-canvas')).toBeVisible();
   });
-
   test('P1-6: Fade Sequence slider End selects the last image', async ({ page }) => {
     await page.goto('/');
     const urls = await pngDataUrls(page, [
@@ -244,42 +243,4 @@ test.describe('<y11n-image-compare> Pi Review Round 10 regressions', () => {
     await expect(compare.locator('[data-ref="animation-toggle-btn"]')).toBeVisible({ timeout: 8000 });
   });
 
-  test('P1-8/P1-9: migration keeps Warp Undo and never publishes an empty programmatic dataset', async ({ page }) => {
-    await page.goto('/');
-    const urls = await pngDataUrls(page, [
-      { color: '#c00', w: 200, h: 120 },
-      { color: '#0c0', w: 200, h: 120 },
-    ]);
-    await page.evaluate((urls) => {
-      const el = document.querySelector('#demo-compare') as CompareEl;
-      el.innerHTML = '';
-      el.images = urls.map((src, i) => ({ src, alt: `Img ${i + 1}`, label: `Img ${i + 1}` }));
-      el.mode = 'toggle';
-      el.fit = 'warp';
-    }, urls);
-    const compare = page.locator('#demo-compare');
-    await compare.locator('[data-action="toggle-inspector"]').click();
-    await compare.locator('[data-warp-step="x:10"]').click();
-    await expect(compare.locator('[data-ref="undo-warp-btn"]')).toBeEnabled();
-
-    await addRegisteredIframe(page, 'dest-r10');
-    const result = await page.evaluate(() => {
-      const iframe = document.querySelector<HTMLIFrameElement>('#dest-r10')!;
-      const el = document.querySelector('#demo-compare')!;
-      el.id = 'moved-r10';
-      const counts: number[] = [];
-      el.addEventListener('y11n-migrate', (e) => {
-        const replacement = (e as CustomEvent<{ replacement: HTMLElement }>).detail.replacement;
-        replacement.addEventListener('y11n-images-change', (ev) => {
-          counts.push((ev as CustomEvent<{ count: number }>).detail.count);
-        });
-      });
-      iframe.contentDocument!.body.append(el);
-      const fresh = iframe.contentDocument!.querySelector('#moved-r10')!;
-      const undo = fresh.shadowRoot!.querySelector<HTMLButtonElement>('[data-ref="undo-warp-btn"]')!;
-      return { counts, undoEnabled: !undo.disabled };
-    });
-    expect(result.counts).not.toContain(0);
-    expect(result.undoEnabled).toBe(true);
-  });
 });

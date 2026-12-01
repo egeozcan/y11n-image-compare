@@ -371,34 +371,29 @@ export async function detectImageAnimationAsync(
   const sync = detectImageAnimationSync(url);
   if (sync !== null) return sync;
 
-  // Bytes we cannot read are unverified: a filename extension is NOT proof of a static response,
-  // so keep the source paused with Play available. Authors can override with `animated: false`.
-  const fallbackMaybeAnimated = true;
+  const isBlob = url.startsWith('blob:');
+  let sameOrigin = isBlob;
+  const baseHref = ctx.baseHref ?? (typeof location !== 'undefined' ? location.href : undefined);
+  const origin = ctx.origin ?? (typeof location !== 'undefined' ? location.origin : undefined);
+  if (!isBlob && baseHref && origin) {
+    try {
+      sameOrigin = new URL(url, baseHref).origin === origin;
+    } catch {
+      sameOrigin = false;
+    }
+  }
+
+  // When the bytes cannot be read:
+  // - same-origin/blob: unverified => keep paused with Play available (WCAG 2.2.2);
+  // - cross-origin: play by default (product decision), pausing only obvious GIF/APNG URLs.
+  //   Authors can opt in with `animated: true` / `data-animated="true"`.
+  const fallbackMaybeAnimated = sameOrigin ? true : /\.(gif|apng)(\?|#|$)/i.test(url);
 
   if (!fetchFn) {
     return fallbackMaybeAnimated;
   }
 
   try {
-    const isBlob = url.startsWith('blob:');
-    let sameOrigin = isBlob;
-    const baseHref = ctx.baseHref ?? (typeof location !== 'undefined' ? location.href : undefined);
-    const origin = ctx.origin ?? (typeof location !== 'undefined' ? location.origin : undefined);
-    if (!isBlob && baseHref && origin) {
-      try {
-        sameOrigin = new URL(url, baseHref).origin === origin;
-      } catch {
-        sameOrigin = false;
-      }
-    }
-
-    // Cross-origin responses hide `Vary` (and other headers) behind CORS, so even a readable body
-    // cannot be proven to be the representation the <img> displays (e.g. Vary: Sec-Fetch-Dest).
-    // Keep such sources unverified (paused, Play available) unless the author declares them.
-    if (!sameOrigin) {
-      return true;
-    }
-
     // Mirror the <img> request's privacy settings: never disclose more referrer than the image did
     const init: RequestInit = { headers: { Accept: IMAGE_ACCEPT } };
     // HTML enumerated attribute: ASCII case-insensitive, NO trimming (" unsafe-url " is invalid)
@@ -466,7 +461,7 @@ export async function detectImageAnimationAsync(
     })();
     try {
       const outcome = await Promise.race([work, timeout]);
-      return outcome === 'timeout' ? true : outcome;
+      return outcome === 'timeout' ? fallbackMaybeAnimated : outcome;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }

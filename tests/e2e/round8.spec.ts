@@ -27,20 +27,6 @@ async function solidImages(page: Page, specs: Array<{ color: string; w: number; 
   );
 }
 
-/** Loads the demo page inside a same-origin iframe (which registers the component) and resolves when ready. */
-async function addRegisteredIframe(page: Page, id: string): Promise<void> {
-  await page.evaluate(async (id) => {
-    const iframe = document.createElement('iframe');
-    iframe.id = id;
-    iframe.src = '/';
-    iframe.style.width = '900px';
-    iframe.style.height = '700px';
-    document.body.prepend(iframe);
-    await new Promise<void>((resolve) => iframe.addEventListener('load', () => resolve(), { once: true }));
-    await iframe.contentWindow!.customElements.whenDefined('y11n-image-compare');
-  }, id);
-}
-
 test.describe('<y11n-image-compare> Pi Review Round 8 regressions', () => {
   test('P0-1: Fit Actual/Stretch alternation in Difference shares the WCAG 2.3.1 flash budget', async ({ page }) => {
     await page.goto('/');
@@ -174,87 +160,6 @@ test.describe('<y11n-image-compare> Pi Review Round 8 regressions', () => {
     const compare = page.locator('#demo-compare');
     await expect(compare.locator('[data-ref="animation-toggle-btn"]')).toBeVisible();
     await expect(compare.locator('.sbs-pane[data-pane-index="0"] canvas.still-canvas')).toBeVisible();
-  });
-
-  test('P0-6: document.adoptNode() + append + removing the source iframe still migrates to a working instance', async ({ page }) => {
-    await page.goto('/');
-    await addRegisteredIframe(page, 'adopt-src');
-    await page.evaluate(() => {
-      const iframe = document.querySelector<HTMLIFrameElement>('#adopt-src')!;
-      const inner = iframe.contentDocument!.querySelector('#demo-compare')!;
-      inner.id = 'adopted-compare';
-      const adopted = document.adoptNode(inner);
-      document.body.prepend(adopted);
-      iframe.remove();
-    });
-    const el = page.locator('#adopted-compare');
-    await expect(el).toHaveCount(1);
-    expect(
-      await page.evaluate(
-        () => document.querySelector('#adopted-compare')!.constructor === customElements.get('y11n-image-compare'),
-      ),
-    ).toBe(true);
-    await el.locator('[data-mode="toggle"]').click();
-    await expect(el).toHaveAttribute('mode', 'toggle');
-  });
-
-  test('P1-8/P1-9: migration preserves Toggle Pair endpoints and a successful Retry source replacement', async ({ page }) => {
-    await page.route('**/missing-r8.png', (route) => route.fulfill({ status: 404, body: '' }));
-    await page.goto('/');
-    const urls = await solidImages(page, [
-      { color: '#c00', w: 200, h: 120 },
-      { color: '#0c0', w: 200, h: 120 },
-      { color: '#00c', w: 200, h: 120 },
-    ]);
-    // Retry replacement
-    await page.evaluate((urls) => {
-      const el = document.querySelector('#demo-compare') as CompareEl;
-      el.addEventListener('y11n-retry', (e) => {
-        (e as CustomEvent<{ setSrc(s: string): void }>).detail.setSrc(urls[0]!);
-      });
-      el.images = [
-        { src: '/missing-r8.png', alt: 'Missing', label: 'Missing' },
-        { src: urls[1]!, alt: 'Green', label: 'Green' },
-        { src: urls[2]!, alt: 'Blue', label: 'Blue' },
-      ];
-      el.mode = 'side-by-side';
-    }, urls);
-    const compare = page.locator('#demo-compare');
-    const retryBtn = compare.locator('.sbs-pane[data-pane-index="0"] .error-card button').first();
-    await expect(retryBtn).toBeVisible();
-    await retryBtn.click();
-    await expect.poll(() => page.evaluate(() => (document.querySelector('#demo-compare') as CompareEl).images[0]!.src)).toBe(urls[0]);
-
-    // Toggle Pair showing B
-    await page.waitForTimeout(1100);
-    await compare.locator('[data-mode="toggle"]').click();
-    await compare.locator('[data-action="toggle-scope"]').click();
-    await page.waitForTimeout(1100);
-    await compare.locator('[data-action="next-image"]').click();
-    const before = await page.evaluate(() => {
-      const el = document.querySelector('#demo-compare') as CompareEl;
-      return { active: el.activeIndex, compare: el.compareIndex };
-    });
-    expect(before.active).toBe(before.compare);
-
-    await addRegisteredIframe(page, 'dest-frame');
-    const after = await page.evaluate(() => {
-      const iframe = document.querySelector<HTMLIFrameElement>('#dest-frame')!;
-      const el = document.querySelector('#demo-compare')!;
-      el.id = 'moving-compare';
-      iframe.contentDocument!.body.append(el);
-      const fresh = iframe.contentDocument!.querySelector('#moving-compare') as CompareEl;
-      return {
-        migrated: fresh.constructor === iframe.contentWindow!.customElements.get('y11n-image-compare'),
-        active: fresh.activeIndex,
-        compare: fresh.compareIndex,
-        src0: fresh.images[0]!.src,
-      };
-    });
-    expect(after.migrated).toBe(true);
-    expect(after.active).toBe(before.active);
-    expect(after.compare).toBe(before.compare);
-    expect(after.src0).toBe(urls[0]);
   });
 
   test('P1-7: nextImage() in Fade Sequence keeps the same alignment reference as the slider', async ({ page }) => {

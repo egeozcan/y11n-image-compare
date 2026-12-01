@@ -63,7 +63,7 @@ el.anchor = 'top-left';
 
 #### Animated sources (WCAG 2.2.2)
 
-Animated GIF/APNG/WebP/AVIF/SVG inputs start paused on a still frame with a **Play Animation** control. The component classifies the browser-selected `currentSrc` (re-checked whenever a responsive `srcset` candidate changes, and on every Retry) by reading its bytes when it is a `data:`, `blob:`, or same-origin URL. **Cross-origin sources are always treated as unverified** (paused, Play available) — even with CORS, the browser hides response headers such as `Vary`, so the inspected bytes cannot be proven to be the representation the `<img>` displays. Inspections that do not finish within 4 seconds are also treated as unverified. Sources whose bytes cannot be read (cross-origin, failed or timed-out inspection), whose format the detector does not recognize (e.g. HEIC, JPEG XL), or whose server response varies on request headers the inspection cannot reproduce (`Vary` other than `Accept-Encoding`) stay paused on a still frame with Play available; a file extension is never treated as proof. Supply the answer explicitly when you know it:
+Animated GIF/APNG/WebP/AVIF/SVG inputs start paused on a still frame with a **Play Animation** control. The component classifies the browser-selected `currentSrc` (re-checked whenever a responsive `srcset` candidate changes, and on every Retry) by reading its bytes when it is a `data:`, `blob:`, same-origin, or CORS-readable cross-origin URL. **Cross-origin images whose bytes cannot be read play by default** (only `.gif`/`.apng` URLs are paused); mark known animations with `animated: true` / `data-animated="true"`. Same-origin inspections that fail or do not finish within 4 seconds are treated as unverified (paused, Play available). Same-origin sources whose bytes cannot be read (failed or timed-out inspection), whose format the detector does not recognize (e.g. HEIC, JPEG XL), or whose server response varies on request headers the inspection cannot reproduce (`Vary` other than `Accept-Encoding`) stay paused on a still frame with Play available; a file extension is never treated as proof. Supply the answer explicitly when you know it:
 
 ```ts
 el.images = [{ src: 'https://cdn.example/hero.webp', alt: 'Hero', animated: false }];
@@ -100,7 +100,7 @@ In **Difference** mode animations are always frozen so the map and its text alte
 - `y11n-transform-change` (`{ fit, fitReference, anchor, offsets, warps }`)
 - `y11n-images-change` (`{ count, clamped, images }`)
 - `y11n-warning` (`{ code, message, ... }`) — codes include `MAX_IMAGES_EXCEEDED`, `INVALID_WARP_QUAD`, `IMAGE_LOAD_ERROR`, `INVALID_IMAGE_INPUT`, `CROSS_REALM_ADOPTION`
-- `y11n-migrate` (`{ replacement }`) — fired when the element is moved into a document from another window (e.g. out of an `<iframe>`) whose window also defines `<y11n-image-compare>`. Event listeners, observers and timers stop running once their original frame is removed, so the component hands its full state to a fresh instance from the destination window and replaces itself; update any stored element references to `detail.replacement`. If the destination window does not define the element, a `CROSS_REALM_ADOPTION` warning is fired instead.
+- Moving an element into a document from another window (e.g. into or out of an `<iframe>`) is not supported: listeners and timers belong to the window that created it and stop when that window's document goes away. A `CROSS_REALM_ADOPTION` warning is fired; create a new element in the destination window instead.
 
 ### Theming
 
