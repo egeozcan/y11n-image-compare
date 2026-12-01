@@ -119,11 +119,41 @@ export function isAnimatedSvgText(raw: string): boolean {
   // Pure string transforms only (no DOMParser), so this stays Trusted Types/CSP-safe.
   const xml = decodeXmlReferences(raw);
   const text = decodeCssEscapes(stripCssComments(xml));
-  return (
+  if (
     /<\s*(?:[A-Za-z_][\w.-]*:)?(animate|animateTransform|animateMotion|animateColor|set)\b/i.test(xml) ||
     /@(?:-webkit-)?keyframes\b/i.test(text) ||
     /\banimation(?:-name)?\s*:/i.test(text)
-  );
+  ) {
+    return true;
+  }
+  return svgEmbedsAnimation(raw, text);
+}
+
+let svgEmbedDepth = 0;
+const MAX_SVG_EMBED_DEPTH = 3;
+
+/**
+ * SVG-as-image cannot load external resources, but it CAN paint embedded `data:` images
+ * (`<image href>`, `<feImage>`, CSS `url(data:...)`), e.g. an SVG mask wrapping a looping GIF.
+ * Classify each embedded data: source with bounded recursion; too-deep nesting is unverified.
+ */
+function svgEmbedsAnimation(raw: string, cssText: string): boolean {
+  const hrefs: string[] = [];
+  const attrRe = /<\s*(?:[A-Za-z_][\w.-]*:)?(?:image|feImage)\b[^>]*?\b(?:[A-Za-z_][\w.-]*:)?href\s*=\s*(["'])([\s\S]*?)\1/gi;
+  for (let m = attrRe.exec(raw); m; m = attrRe.exec(raw)) hrefs.push(decodeXmlReferences(m[2]!).trim());
+  const urlRe = /url\(\s*(["']?)(data:[^"')]+)\1\s*\)/gi;
+  for (let m = urlRe.exec(cssText); m; m = urlRe.exec(cssText)) hrefs.push(m[2]!.trim());
+  for (const href of hrefs) {
+    if (!/^data:/i.test(href)) continue;
+    if (svgEmbedDepth >= MAX_SVG_EMBED_DEPTH) return true;
+    svgEmbedDepth++;
+    try {
+      if (detectImageAnimationSync(href) !== false) return true;
+    } finally {
+      svgEmbedDepth--;
+    }
+  }
+  return false;
 }
 
 function decodeXmlReferences(text: string): string {

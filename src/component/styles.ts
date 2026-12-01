@@ -3,6 +3,10 @@ export const COMPONENT_CSS = /* css */ `
   display: block;
   container-type: inline-size;
   container-name: y11n-root;
+  /* inline-size containment makes the content-based width 0; give flex/inline/grid "auto" sizing a
+     usable fallback, and let flex rows still shrink it (min-inline-size:auto would equal the fallback) */
+  contain-intrinsic-inline-size: 640px;
+  min-inline-size: 0;
   color-scheme: light dark;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 0.875rem;

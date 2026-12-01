@@ -750,6 +750,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.crosshairWorld = null;
     }
     this.#reconcileOnLeaveToggle(prevMode, parsed);
+    this.#syncSequenceSelectionToFade(false);
     this.#ensureVisibleWarpTarget();
     this.#reclampPan();
     this.#reflectAttribute('mode', parsed);
@@ -1096,6 +1097,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
           this.#state.crosshairWorld = null;
         }
         this.#reconcileOnLeaveToggle(prevMode, this.#state.mode);
+        this.#syncSequenceSelectionToFade(false);
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         this.#invalidateAndScheduleDiffMetrics();
@@ -1569,6 +1571,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
     }
 
+    // Fade Sequence: keep the selection on the stop the (possibly resized) sequence displays
+    this.#syncSequenceSelectionToFade(false);
+
     // Deduplicate y11n-images-change across simultaneous slotchange + MutationObserver notifications
     const nextSig = JSON.stringify({
       clamped: resolved.clampedCount,
@@ -1967,6 +1972,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#state.crosshairWorld = null;
     this.#state.keyboardCrosshairActive = false;
     this.#reconcileOnLeaveToggle(prevMode, mode);
+    this.#syncSequenceSelectionToFade(false);
     const selectionChanged =
       prevActive !== this.#state.activeIndex || prevCompare !== this.#state.compareIndex;
     this.#ensureVisibleWarpTarget();
@@ -2147,9 +2153,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #swapPairFromUser(): void {
-    if (this.#state.mode !== 'side-by-side' && !this.#canExecuteHighContrastTransition()) {
-      return;
-    }
+    // Swapping changes the base (and thus the shared reference frame) in Side-by-Side too
+    if (!this.#guardFrameReplacement()) return;
     this.swapPair();
     this.#emitSelectionChange();
     const aIdx =
@@ -2361,9 +2366,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #toggleStepFromUser(direction: 1 | -1): void {
-    if (this.#state.mode !== 'side-by-side' && !this.#canExecuteHighContrastTransition()) {
-      return;
-    }
+    // Every mode: in Side-by-Side, [ / ] re-base the shared frame just like 1-6 and Set Base
+    if (!this.#guardFrameReplacement()) return;
     this.#stepActiveIndex(direction);
     this.#invalidateAndScheduleDiffMetrics();
     this.#render();

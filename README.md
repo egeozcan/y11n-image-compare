@@ -102,6 +102,10 @@ In **Difference** mode animations are always frozen so the map and its text alte
 - `y11n-warning` (`{ code, message, ... }`) — codes include `MAX_IMAGES_EXCEEDED`, `INVALID_WARP_QUAD`, `IMAGE_LOAD_ERROR`, `INVALID_IMAGE_INPUT`, `CROSS_REALM_ADOPTION`
 - Moving an element into a document from another window (e.g. into or out of an `<iframe>`) is not supported: listeners and timers belong to the window that created it and stop when that window's document goes away. A `CROSS_REALM_ADOPTION` warning is fired; create a new element in the destination window instead.
 
+### Layout
+
+The element is `display: block` and fills its container's width in normal flow. As a flex or grid item without an explicit size it falls back to a 640px intrinsic width (shrinking when space is tight); give it `flex: 1` (or a width) to fill the remaining space next to a sidebar.
+
 ### Theming
 
 Customize via inherited CSS custom properties (`--y11n-bg`, `--y11n-surface`, `--y11n-surface-elevated`, `--y11n-border`, `--y11n-text`, `--y11n-text-muted`, `--y11n-accent`, `--y11n-accent-text`, `--y11n-focus-ring`, `--y11n-radius`, `--y11n-stage-min-height`) or `::part()` hooks (`toolbar`, `controls`, `stage`, `inspector`, `status-bar`, `image-label`, `warp-overlay`) and `:state()` hooks (`zoomed`, `dragging`, `warping`, `empty`, `loading`).

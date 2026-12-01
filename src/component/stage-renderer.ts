@@ -316,7 +316,10 @@ export class StageRenderer {
     if (!shouldPause) {
       record.img.hidden = false;
       record.img.style.visibility = '';
-      if (record.stillCanvas) {
+      if (image.animated === false) {
+        // Known static: the still frame will never be needed again, free its backing store
+        this.releaseStillCanvas(record);
+      } else if (record.stillCanvas) {
         record.stillCanvas.hidden = true;
       }
       return;
@@ -368,6 +371,18 @@ export class StageRenderer {
     }
     record.img.hidden = false;
     record.img.style.visibility = 'hidden';
+  }
+
+  /** Hides a still-frame canvas AND drops its pixel buffer (a 2048² canvas holds ~16 MiB). */
+  private releaseStillCanvas(record: { stillCanvas: HTMLCanvasElement | null; stillDrawnKey: string }): void {
+    const canvas = record.stillCanvas;
+    if (!canvas) return;
+    canvas.hidden = true;
+    if (canvas.width !== 0 || canvas.height !== 0) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    record.stillDrawnKey = '';
   }
 
   private hideSafely(el: HTMLElement): void {
@@ -466,7 +481,7 @@ export class StageRenderer {
           pane.img.removeAttribute('srcset');
           pane.img.removeAttribute('src');
           pane.stillDrawnKey = '';
-          if (pane.stillCanvas) pane.stillCanvas.hidden = true;
+          this.releaseStillCanvas(pane);
         }
       }
     }
@@ -480,7 +495,7 @@ export class StageRenderer {
           rec.img.removeAttribute('srcset');
           rec.img.removeAttribute('src');
           rec.stillDrawnKey = '';
-          if (rec.stillCanvas) rec.stillCanvas.hidden = true;
+          this.releaseStillCanvas(rec);
         }
       }
     }

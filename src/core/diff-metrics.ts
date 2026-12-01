@@ -456,14 +456,41 @@ export function computePixelDiffMetrics(
     const capScale = hasWarp
       ? MAX_WARP_DIFF_EDGE / Math.max(baseW, baseH)
       : Math.sqrt(MAX_EXACT_PIXELS / (baseW * baseH));
-    const scale = Math.min(density, capScale);
+    // Fractional placement (e.g. centring a 33px image on a 32px reference shifts it by 0.5px) must
+    // land on comparison-grid pixel edges, or both layers get resampled identically and a visible
+    // misalignment differences out to an exact 0%. Pick the smallest grid multiple (≤8) that makes
+    // every layer edge integral; if none exists, an exact 0% is reported as inconclusive.
+    const edges: number[] = [];
+    for (const p of [placementA, placementB]) {
+      if (p && !p.matrix3d) {
+        edges.push(p.x, p.y, p.x + p.width * p.scaleX, p.y + p.height * p.scaleY);
+      }
+    }
+    const integralAt = (k: number) => edges.every((v) => Math.abs(v * k - Math.round(v * k)) < 0.01);
+    let align = 1;
+    let alignExact = true;
+    if (!integralAt(1)) {
+      align = 0;
+      for (let k = 2; k <= 8; k++) {
+        if (integralAt(k)) {
+          align = k;
+          break;
+        }
+      }
+      if (align === 0) {
+        align = 4;
+        alignExact = false;
+      }
+    }
+    const targetScale = Math.ceil(density / align - 1e-9) * align;
+    const scale = Math.min(targetScale, capScale);
 
     const width = Math.max(1, Math.round(baseW * scale));
     const height = Math.max(1, Math.round(baseH * scale));
     const warpSampling = { undersampled: false };
     // Unknown raster density (unidentifiable srcset selection) can hide detail: never claim exact 0%
     let wasDownsampled =
-      scale < density * 0.999 ||
+      scale < targetScale * 0.999 ||
       width < Math.round(baseW) ||
       height < Math.round(baseH) ||
       !rasterA.known ||
@@ -544,7 +571,7 @@ export function computePixelDiffMetrics(
     }
 
     // If a downsampled preview reports 0 changed pixels, treat as inconclusive rather than falsely claiming 0% changed
-    if (changed === 0 && wasDownsampled) {
+    if (changed === 0 && (wasDownsampled || !alignExact)) {
       return {
         percentChanged: null,
         percentLabel: 'Sampled ~0% (inconclusive)',
