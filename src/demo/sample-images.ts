@@ -170,7 +170,7 @@ export const PRESET_SIX_IMAGES: CompareImageInput[] = [
       barWidth: 120,
       badgeText: 'STEP 1/6',
     }),
-    alt: 'Frame 1 Dawn iteration',
+    alt: 'Frame 1 Dawn iteration (Step 1/6, slate blue): target marker at far left (X 240, Y 360) and progress bar at 19% fill (120px)',
     label: 'Frame 1',
   },
   {
@@ -187,7 +187,7 @@ export const PRESET_SIX_IMAGES: CompareImageInput[] = [
       barWidth: 210,
       badgeText: 'STEP 2/6',
     }),
-    alt: 'Frame 2 Morning iteration',
+    alt: 'Frame 2 Morning iteration (Step 2/6, ocean teal): target marker shifted right to X 320, Y 350 and progress bar expanded to 33% fill (210px)',
     label: 'Frame 2',
   },
   {
@@ -204,7 +204,7 @@ export const PRESET_SIX_IMAGES: CompareImageInput[] = [
       barWidth: 300,
       badgeText: 'STEP 3/6',
     }),
-    alt: 'Frame 3 Noon iteration',
+    alt: 'Frame 3 Noon iteration (Step 3/6, forest lime): target marker centered at X 400, Y 340 and progress bar expanded to 47% fill (300px)',
     label: 'Frame 3',
   },
   {
@@ -221,7 +221,7 @@ export const PRESET_SIX_IMAGES: CompareImageInput[] = [
       barWidth: 390,
       badgeText: 'STEP 4/6',
     }),
-    alt: 'Frame 4 Afternoon iteration',
+    alt: 'Frame 4 Afternoon iteration (Step 4/6, amber gold): target marker right of center at X 480, Y 350 and progress bar expanded to 61% fill (390px)',
     label: 'Frame 4',
   },
   {
@@ -238,7 +238,7 @@ export const PRESET_SIX_IMAGES: CompareImageInput[] = [
       barWidth: 480,
       badgeText: 'STEP 5/6',
     }),
-    alt: 'Frame 5 Sunset iteration',
+    alt: 'Frame 5 Sunset iteration (Step 5/6, crimson rose): target marker near right at X 560, Y 360 and progress bar expanded to 75% fill (480px)',
     label: 'Frame 5',
   },
   {
@@ -255,7 +255,7 @@ export const PRESET_SIX_IMAGES: CompareImageInput[] = [
       barWidth: 570,
       badgeText: 'STEP 6/6',
     }),
-    alt: 'Frame 6 Midnight iteration',
+    alt: 'Frame 6 Midnight iteration (Step 6/6, deep violet): target marker at far right (X 640, Y 355) and progress bar nearly full at 89% fill (570px)',
     label: 'Frame 6',
   },
 ];

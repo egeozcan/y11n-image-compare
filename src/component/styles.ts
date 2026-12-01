@@ -855,25 +855,23 @@ input[type="range"]:focus-visible {
   filter: sepia(1) saturate(3) hue-rotate(150deg);
 }
 
-/* Sticky touch-reachable control inside stage when zoomed so mobile users can exit pan & unlock scroll */
+/* Sticky touch-reachable bar above stage when zoomed so mobile users can exit pan & unlock scroll without covering pane controls */
 .stage-floating-controls {
-  position: absolute;
-  inset: 0.5rem 0.5rem auto auto;
+  position: sticky;
+  top: 0;
   z-index: 12;
-  pointer-events: none;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
-  height: calc(100% - 1rem);
-  align-items: flex-start;
+  gap: 0.375rem;
+  padding: 0.375rem 0.5rem;
+  background: var(--_surface-elevated);
+  border-bottom: 1px solid var(--_border-subtle);
 }
 
 .stage-unlock-btn {
-  position: sticky;
-  top: 0.5rem;
-  pointer-events: auto;
-  background: color-mix(in oklab, var(--_surface) 94%, transparent);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
-  backdrop-filter: blur(4px);
+  background: var(--_surface);
 }
 
 /* Non-obstructing overlay badge (bottom-left, pointer-events: none) */
@@ -1005,35 +1003,48 @@ input[type="range"]:focus-visible {
 
 .sbs-pane-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.25rem 0.5rem;
   padding: 0.3rem 0.5rem;
   background: var(--_surface-elevated);
   border-bottom: 1px solid var(--_border-subtle);
   font-size: 0.75rem;
+  min-inline-size: 0;
 }
 
 .sbs-pane-title {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  min-width: 0;
+  flex: 1 1 6rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   font-weight: 600;
 }
 
 .sbs-pane-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sbs-pane-meta {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
   color: var(--_text-muted);
-  flex-shrink: 0;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.sbs-pane-meta > span {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
 }
 
 .sbs-pane-viewport {

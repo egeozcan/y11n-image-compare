@@ -86,7 +86,7 @@ export function parseZoom(value: string | number | null): { zoom: number; isFit:
   if (!Number.isFinite(num) || num <= 0) {
     return { zoom: 0, isFit: true };
   }
-  return { zoom: clamp(num, MIN_ZOOM, MAX_ZOOM), isFit: false };
+  return { zoom: Number(clamp(num, MIN_ZOOM, MAX_ZOOM).toFixed(4)), isFit: false };
 }
 
 export function parseNumberClamped(

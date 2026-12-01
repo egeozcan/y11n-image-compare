@@ -236,5 +236,19 @@ describe('math & geometry', () => {
     expect(add.baseOpacity).toBeCloseTo(1 / 3, 6);
     expect(add.overlayOpacities[1]).toBeCloseTo(1 / 3, 6);
     expect(add.overlayOpacities[2]).toBeCloseTo(1 / 3, 6);
+
+    // Rounded integer stops in Fade Sequence snap cleanly to pure intermediate frames (e.g. 4 images: 0, 33, 67, 100)
+    expect(computeFadeSequence(33, 4)).toEqual({
+      lowerIndex: 1,
+      upperIndex: 2,
+      lowerOpacity: 1,
+      upperOpacity: 0,
+    });
+    expect(computeFadeSequence(67, 4)).toEqual({
+      lowerIndex: 2,
+      upperIndex: 3,
+      lowerOpacity: 1,
+      upperOpacity: 0,
+    });
   });
 });

@@ -406,6 +406,8 @@ export function computeFadePairOpacities(fadePercent: number): {
 
 /**
  * Computes which two images and continuous crossfade weights are active in Fade Sequence mode.
+ * Snaps cleanly to pure frame stops at each rounded integer percentage (e.g. 0, 33, 67, 100 for
+ * 4 images) so every intermediate frame is reachable at 100% opacity via slider or keyboard jumps.
  */
 export function computeFadeSequence(
   fadePercent: number,
@@ -419,7 +421,22 @@ export function computeFadeSequence(
   if (imageCount <= 1) {
     return { lowerIndex: 0, upperIndex: 0, lowerOpacity: 1, upperOpacity: 0 };
   }
-  const t = clamp(fadePercent, 0, 100) / 100;
+  const clamped = clamp(fadePercent, 0, 100);
+
+  // Check exact rounded integer stop match (e.g. 33% -> frame 1, 67% -> frame 2 for 4 images)
+  for (let k = 0; k < imageCount; k++) {
+    const exactStopPct = (k / (imageCount - 1)) * 100;
+    if (Math.abs(clamped - Math.round(exactStopPct)) < 1e-6 && Math.abs(clamped - exactStopPct) <= 0.5) {
+      const lowerIndex = Math.min(imageCount - 2, k);
+      const upperIndex = lowerIndex + 1;
+      if (k === upperIndex) {
+        return { lowerIndex, upperIndex, lowerOpacity: 0, upperOpacity: 1 };
+      }
+      return { lowerIndex, upperIndex, lowerOpacity: 1, upperOpacity: 0 };
+    }
+  }
+
+  const t = clamped / 100;
   const scaled = t * (imageCount - 1);
   const lowerIndex = Math.min(imageCount - 2, Math.floor(scaled));
   const upperIndex = lowerIndex + 1;

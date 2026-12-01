@@ -626,4 +626,114 @@ describe('<y11n-image-compare> accessibility invariants', () => {
     viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
     expect(cy1.style.left).not.toBe(leftAtNeg50);
   });
+
+  it('applies unified flash safety across Difference shortcuts and Fade slider jumps (WCAG 2.3.1)', () => {
+    const el = setup(3);
+    el.mode = 'difference';
+    el.compareIndex = 2;
+    const shadow = el.shadowRoot!;
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    viewport.focus();
+
+    let changes = 0;
+    let lastActive = el.activeIndex;
+    for (let i = 0; i < 10; i++) {
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: i % 2 === 0 ? ']' : '[', bubbles: true }));
+      if (el.activeIndex !== lastActive) {
+        changes++;
+        lastActive = el.activeIndex;
+      }
+    }
+    expect(changes).toBeLessThanOrEqual(4);
+    el.remove();
+
+    // Fade slider rapid 0 <-> 100 jumps (e.g. Home/End) are also rate-limited
+    const elFade = setup(2);
+    elFade.mode = 'fade';
+    const fadeSlider = elFade.shadowRoot!.querySelector<HTMLInputElement>('[data-ref="fade-slider"]')!;
+    let fadeChanges = 0;
+    let lastFade = elFade.fade;
+    for (let i = 0; i < 10; i++) {
+      fadeSlider.value = i % 2 === 0 ? '0' : '100';
+      fadeSlider.dispatchEvent(new Event('input', { bubbles: true }));
+      if (elFade.fade !== lastFade) {
+        fadeChanges++;
+        lastFade = elFade.fade;
+      }
+    }
+    expect(fadeChanges).toBeLessThanOrEqual(4);
+  });
+
+  it('preserves focus on lone-image Retry, derives settled live status, and updates Fade Sequence on 1-6 jump (WCAG 2.4.3 / 4.1.3)', () => {
+    // 1. Newly supplied pending images announce Loading, then Ready once settled
+    const el = document.createElement('y11n-image-compare') as Y11nImageCompare;
+    document.body.append(el);
+    el.images = [
+      { src: IMG_1, alt: 'A', label: 'A' },
+      { src: IMG_2, alt: 'B', label: 'B' },
+    ];
+    const shadow = el.shadowRoot!;
+    const datasetLive = shadow.querySelector<HTMLElement>('[data-ref="dataset-status-live"]')!;
+    expect(datasetLive.textContent).toContain('Loading');
+    const imgs = shadow.querySelectorAll<HTMLImageElement>('.sbs-pane img');
+    for (const img of imgs) {
+      Object.defineProperty(img, 'naturalWidth', { value: 200, configurable: true });
+      Object.defineProperty(img, 'naturalHeight', { value: 150, configurable: true });
+      img.dispatchEvent(new Event('load'));
+    }
+    expect(datasetLive.textContent).toContain('2 images ready for comparison');
+
+    // 2. Retrying lone broken image preserves focus (never drops to document.body) and clears error status on recovery
+    const solo = document.createElement('y11n-image-compare') as Y11nImageCompare;
+    document.body.append(solo);
+    solo.images = [{ src: 'https://broken.invalid/only.png', alt: 'Solo', label: 'Solo' }];
+    const soloShadow = solo.shadowRoot!;
+    const soloDatasetLive = soloShadow.querySelector<HTMLElement>('[data-ref="dataset-status-live"]')!;
+    const preview = soloShadow.querySelector<HTMLImageElement>('.single-preview')!;
+    preview.dispatchEvent(new Event('error'));
+    expect(soloDatasetLive.textContent).toContain('Failed to load Solo');
+
+    const retryBtn = soloShadow.querySelector<HTMLButtonElement>('[data-ref="empty-state"] button')!;
+    retryBtn.focus();
+    expect(soloShadow.activeElement).toBe(retryBtn);
+    solo.addEventListener('y11n-retry', (e) => {
+      (e as CustomEvent).detail.setSrc(IMG_1);
+    });
+    retryBtn.click();
+    expect(soloShadow.activeElement).not.toBeNull();
+    expect(document.activeElement).toBe(solo);
+
+    const recoveredPreview = soloShadow.querySelector<HTMLImageElement>('.single-preview')!;
+    Object.defineProperty(recoveredPreview, 'naturalWidth', { value: 100, configurable: true });
+    Object.defineProperty(recoveredPreview, 'naturalHeight', { value: 100, configurable: true });
+    recoveredPreview.dispatchEvent(new Event('load'));
+    expect(soloDatasetLive.textContent).toContain('1 image loaded (Solo)');
+    el.remove();
+    solo.remove();
+
+    // 3. Difference mode replaces stale diff live status when switching Compare B to a broken third image
+    const diffEl = setup(3);
+    diffEl.mode = 'difference';
+    const diffShadow = diffEl.shadowRoot!;
+    const diffLive = diffShadow.querySelector<HTMLElement>('[data-ref="diff-status-live"]')!;
+    diffLive.textContent = 'Difference Image 1 vs Image 2: 50% changed';
+    const layer2Img = diffShadow.querySelectorAll<HTMLImageElement>('.overlay-canvas .stage-layer img')[2]!;
+    layer2Img.dispatchEvent(new Event('error'));
+    diffEl.compareIndex = 2;
+    expect(diffLive.textContent).toContain('unavailable because an image failed to load');
+
+    // 4. Fade Sequence 1-6 jump sets exact fade stop so announced frame is actually displayed
+    const fadeEl = setup(3);
+    fadeEl.mode = 'fade';
+    const fadeShadow = fadeEl.shadowRoot!;
+    fadeShadow.querySelector<HTMLButtonElement>('[data-ref="fade-scope-btn"]')!.click();
+    fadeEl.fade = 0;
+    const fadeVp = fadeShadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    fadeVp.focus();
+    fadeVp.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true }));
+    expect(fadeEl.fade).toBe(100);
+    expect(fadeEl.activeIndex).toBe(2);
+    const fadeLayers = fadeShadow.querySelectorAll<HTMLElement>('.overlay-canvas .stage-layer');
+    expect(fadeLayers[2]!.style.opacity).toBe('1');
+  });
 });

@@ -922,4 +922,148 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     await expect(compare.locator('.sbs-pane:not([hidden])')).toHaveCount(2);
     expect(errors).toEqual([]);
   });
+
+  test('reports 100% changed on minified striped Warp Difference, reflows Side-by-Side headers at 320px/200%, avoids Set Base overlap, reclamps pan on Toggle switch, and auto-pans 400% keyboard crosshair', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+
+    // 1. P1-5: Zoomed 100% Side-by-Side "Fit (Unlock Scroll)" must NOT overlap right pane's "Set Base" button
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & { zoom: number };
+      el.zoom = 1;
+    });
+    const setBaseHit = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const btn = sr.querySelector<HTMLButtonElement>('.sbs-pane[data-pane-index="1"] .sbs-pane-meta button')!;
+      const rect = btn.getBoundingClientRect();
+      const hit = sr.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return { hitIsSetBase: hit === btn || btn.contains(hit), text: btn.textContent?.trim() };
+    });
+    expect(setBaseHit.hitIsSetBase).toBe(true);
+
+    // 2. P1-6: At 400% zoom, moving keyboard Crosshair Cursor with ArrowRight auto-pans viewport so crosshair stays visible
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & { zoom: number };
+      el.zoom = 4;
+    });
+    const viewport = compare.locator('[data-ref="stage-viewport"]');
+    await viewport.focus();
+    await page.keyboard.press('c');
+    for (let i = 0; i < 35; i++) {
+      await page.keyboard.press('ArrowRight');
+    }
+    const crosshairVisible = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const cy = sr.querySelector<HTMLElement>('.sbs-pane[data-pane-index="0"] .crosshair-y')!;
+      const vp = sr.querySelector<HTMLElement>('.sbs-pane[data-pane-index="0"] .sbs-pane-viewport')!;
+      const left = parseFloat(cy.style.left);
+      return !cy.hidden && left >= 0 && left <= vp.clientWidth;
+    });
+    expect(crosshairVisible).toBe(true);
+
+    // 3. P0-3: Warped Difference on 64x64 black vs 128x64 alternating 1px white/black stripes reports 100% changed
+    await page.evaluate(() => {
+      const makePng = (w: number, h: number, stripe: boolean) => {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d')!;
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, w, h);
+        if (stripe) {
+          ctx.fillStyle = '#ffffff';
+          for (let x = 0; x < w; x += 2) {
+            ctx.fillRect(x, 0, 1, h);
+          }
+        }
+        return c.toDataURL('image/png');
+      };
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        fit: string;
+        zoom: number;
+      };
+      el.images = [
+        { src: makePng(64, 64, false), alt: 'Black 64x64', label: 'Black' },
+        { src: makePng(128, 64, true), alt: 'Stripes 128x64', label: 'Stripes' },
+      ];
+      el.mode = 'difference';
+      el.fit = 'warp';
+      el.zoom = 1;
+    });
+    await expect(compare.locator('[data-ref="diff-metrics"]')).toContainText('100% changed');
+
+    // 4. P1-2: Switching from panned wide image (4096x256) to 256x256 in Toggle Actual top-left keeps small image visible
+    await page.evaluate(() => {
+      const mk = (w: number, h: number, color: string) =>
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="${color}"/></svg>`);
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        fit: string;
+        anchor: string;
+        zoom: number;
+        activeIndex: number;
+      };
+      el.images = [
+        { src: mk(256, 256, '#22c55e'), alt: 'Small', label: 'Small' },
+        { src: mk(4096, 256, '#3b82f6'), alt: 'Wide', label: 'Wide' },
+      ];
+      el.mode = 'toggle';
+      el.fit = 'none';
+      el.anchor = 'top-left';
+      el.zoom = 1;
+      el.activeIndex = 1;
+    });
+    await viewport.focus();
+    // Pan far right across the 4096px image
+    for (let i = 0; i < 35; i++) {
+      await page.keyboard.press('Shift+ArrowRight');
+    }
+    await page.keyboard.press('Enter');
+    const smallImgVisible = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const vpRect = sr.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!.getBoundingClientRect();
+      const imgRect = sr.querySelector<HTMLElement>('.overlay-canvas .stage-layer:not([hidden]) img')!.getBoundingClientRect();
+      return imgRect.right > vpRect.left + 10 && imgRect.left < vpRect.right - 10;
+    });
+    expect(smallImgVisible).toBe(true);
+
+    // 5. P0-4: Side-by-Side pane headers at 320px viewport + 32px root font size (200%) keep pane names visible & Set Base unclipped
+    await page.goto('/');
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '32px';
+    });
+    const sbsReflow = await page.evaluate(() => {
+      const host = document.querySelector('#demo-compare') as HTMLElement;
+      const rootRect = host.shadowRoot!.querySelector<HTMLElement>('.root')!.getBoundingClientRect();
+      const names = [...host.shadowRoot!.querySelectorAll<HTMLElement>('.sbs-pane:not([hidden]) .sbs-pane-name')];
+      const buttons = [...host.shadowRoot!.querySelectorAll<HTMLElement>('.sbs-pane:not([hidden]) .sbs-pane-meta button')];
+      return {
+        allNamesVisible: names.every((n) => n.getBoundingClientRect().width > 20 && n.getBoundingClientRect().right <= rootRect.right + 2),
+        allButtonsInside: buttons.every((b) => b.getBoundingClientRect().right <= rootRect.right + 2),
+      };
+    });
+    expect(sbsReflow.allNamesVisible).toBe(true);
+    expect(sbsReflow.allButtonsInside).toBe(true);
+
+    // 6. P0-9: Six-image demo preset includes target coordinates & progress fill % in alt text
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+    });
+    await page.getByRole('button', { name: '6 Images', exact: true }).click();
+    const sixAlts = await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ alt: string }>;
+      };
+      return el.images.map((i) => i.alt);
+    });
+    expect(sixAlts).toHaveLength(6);
+    expect(sixAlts.every((a) => /target marker/i.test(a) && /progress bar/i.test(a))).toBe(true);
+  });
 });

@@ -669,4 +669,149 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
     expect(emptyState.textContent).not.toContain('1 image loaded');
     expect(emptyState.querySelector('button')?.textContent).toBe('Retry');
   });
+
+  it('rolls back active warp drag on retarget, preserves Toggle Pair on Light DOM metadata edit, and aligns declarative retry with sourceless img', async () => {
+    // 1. Retargeting mid-warp-drag (fade=0 while dragging B) must roll back B and never mutate A
+    const el = createComponent();
+    el.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+    ];
+    el.mode = 'fade';
+    el.fade = 50;
+    el.fit = 'warp';
+    const shadow = el.shadowRoot!;
+    const vp = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    vp.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+    const tlHandle = shadow.querySelector<HTMLButtonElement>('.warp-handle[data-corner="tl"]')!;
+    tlHandle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 50, clientY: 50, bubbles: true }));
+    tlHandle.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 70, clientY: 70, bubbles: true }));
+    // Retarget away from B while pointer is still held
+    el.fade = 0;
+    tlHandle.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 110, clientY: 110, bubbles: true }));
+    tlHandle.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 110, clientY: 110, bubbles: true }));
+    // Neither A (fade=0) nor B (fade=100) should retain uncommitted drag coordinates
+    expect(shadow.querySelector<HTMLElement>('[data-ref="warp-readout-tl"]')!.textContent).toBe('0, 0');
+    el.fade = 100;
+    expect(shadow.querySelector<HTMLElement>('[data-ref="warp-readout-tl"]')!.textContent).toBe('0, 0');
+
+    // 2. Unrelated Light DOM data-label edit preserves Toggle Pair A↔B showing B
+    const elPair = createComponent();
+    const img1 = document.createElement('img');
+    img1.src = DATA_IMG_A;
+    img1.alt = 'First';
+    const img2 = document.createElement('img');
+    img2.src = DATA_IMG_B;
+    img2.alt = 'Second';
+    const img3 = document.createElement('img');
+    img3.src = DATA_IMG_A;
+    img3.alt = 'Third';
+    elPair.append(img1, img2, img3);
+    await Promise.resolve();
+    elPair.mode = 'toggle';
+    elPair.shadowRoot!.querySelector<HTMLButtonElement>('[data-ref="toggle-scope-btn"]')!.click();
+    elPair.nextImage(); // Showing B (index 1)
+    expect(elPair.activeIndex).toBe(1);
+    expect(elPair.compareIndex).toBe(1);
+    img3.setAttribute('data-label', 'Renamed Third');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(elPair.activeIndex).toBe(1);
+    expect(elPair.compareIndex).toBe(1);
+    expect(elPair.images[2]!.label).toBe('Renamed Third');
+
+    // 3. Declarative Retry with leading sourceless placeholder binds override to broken <img>, not placeholder
+    const elSlot = createComponent();
+    const placeholder = document.createElement('img');
+    placeholder.alt = 'Empty Placeholder';
+    const broken = document.createElement('img');
+    broken.src = 'https://broken.invalid/broken.png';
+    broken.alt = 'Broken';
+    const working = document.createElement('img');
+    working.src = DATA_IMG_B;
+    working.alt = 'Working';
+    elSlot.append(placeholder, broken, working);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(elSlot.images).toHaveLength(2);
+    const brokenRendered = elSlot.shadowRoot!.querySelector<HTMLImageElement>('.sbs-pane[data-pane-index="0"] img')!;
+    brokenRendered.dispatchEvent(new Event('error'));
+    elSlot.addEventListener('y11n-retry', (e) => {
+      (e as CustomEvent).detail.setSrc(DATA_IMG_A);
+    });
+    elSlot.shadowRoot!.querySelector<HTMLButtonElement>('.sbs-pane[data-pane-index="0"] .error-card button')!.click();
+    expect(elSlot.images[0]!.src).toBe(DATA_IMG_A);
+    // Unrelated metadata edit must keep repaired URL on index 0 and NOT leak it onto placeholder
+    working.setAttribute('alt', 'Working Updated');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(elSlot.images).toHaveLength(2);
+    expect(elSlot.images[0]!.src).toBe(DATA_IMG_A);
+    expect(elSlot.images[1]!.alt).toBe('Working Updated');
+
+    // 4. zoomIn() from sub-10% Fit (8000x6000) emits restorable zoom where el.zoom = el.zoom is exact
+    const elZoom = createComponent();
+    elZoom.images = [
+      { src: DATA_IMG_A, alt: 'Huge A' },
+      { src: DATA_IMG_B, alt: 'Huge B' },
+    ];
+    for (const img of elZoom.shadowRoot!.querySelectorAll<HTMLImageElement>('.sbs-pane img')) {
+      Object.defineProperty(img, 'naturalWidth', { value: 8000, configurable: true });
+      Object.defineProperty(img, 'naturalHeight', { value: 6000, configurable: true });
+      img.dispatchEvent(new Event('load'));
+    }
+    elZoom.zoomIn();
+    const emittedZoom = elZoom.zoom;
+    expect(emittedZoom).toBeGreaterThanOrEqual(0.1);
+    elZoom.zoom = emittedZoom;
+    expect(elZoom.zoom).toBe(emittedZoom);
+
+    // 5. Renaming lone image updates empty-state preview label in place (P2-1)
+    const elSolo = createComponent();
+    elSolo.images = [{ src: DATA_IMG_A, alt: 'One', label: 'Old Label' }];
+    const soloImg = elSolo.shadowRoot!.querySelector<HTMLImageElement>('.single-preview')!;
+    Object.defineProperty(soloImg, 'naturalWidth', { value: 100, configurable: true });
+    Object.defineProperty(soloImg, 'naturalHeight', { value: 100, configurable: true });
+    soloImg.dispatchEvent(new Event('load'));
+    expect(elSolo.shadowRoot!.querySelector('[data-ref="empty-state"]')!.textContent).toContain('Old Label');
+    elSolo.images = [{ src: DATA_IMG_A, alt: 'One', label: 'New Label' }];
+    expect(elSolo.shadowRoot!.querySelector('[data-ref="empty-state"]')!.textContent).toContain('New Label');
+
+    // 6. Hovering pane header does NOT clear active keyboard Crosshair Cursor, and pinch-to-pan hands off smoothly
+    const elSbs = createComponent();
+    elSbs.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+    ];
+    const sbsVp = elSbs.shadowRoot!.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    sbsVp.focus();
+    sbsVp.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+    const paneHeader = elSbs.shadowRoot!.querySelector<HTMLElement>('.sbs-pane-header')!;
+    paneHeader.dispatchEvent(new PointerEvent('pointermove', { clientX: 10, clientY: 10, bubbles: true }));
+    expect(elSbs.shadowRoot!.querySelector<HTMLElement>('.sbs-pane[data-pane-index="0"] .crosshair-x')!.hidden).toBe(false);
+    elSbs.remove();
+
+    // Pinch with 2 fingers -> lift 1 finger -> dragging surviving finger pans immediately without tapping
+    const elPinch = createComponent();
+    elPinch.images = [
+      { src: DATA_IMG_A, alt: 'A' },
+      { src: DATA_IMG_B, alt: 'B' },
+    ];
+    elPinch.mode = 'toggle';
+    const pinchVp = elPinch.shadowRoot!.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    pinchVp.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 640, bottom: 420, width: 640, height: 420, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+    let lastPanX = 0;
+    elPinch.addEventListener('y11n-view-change', (e) => {
+      lastPanX = (e as CustomEvent).detail.panX;
+    });
+    pinchVp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'touch', clientX: 200, clientY: 200, bubbles: true }));
+    pinchVp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, pointerType: 'touch', clientX: 300, clientY: 200, bubbles: true }));
+    pinchVp.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, pointerType: 'touch', clientX: 400, clientY: 200, bubbles: true }));
+    const panAfterPinch = lastPanX;
+    pinchVp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, pointerType: 'touch', clientX: 400, clientY: 200, bubbles: true }));
+    pinchVp.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, pointerType: 'touch', clientX: 280, clientY: 200, bubbles: true }));
+    expect(lastPanX).not.toBe(panAfterPinch);
+    pinchVp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, pointerType: 'touch', clientX: 280, clientY: 200, bubbles: true }));
+    // Lifting surviving finger in Toggle mode must NOT trigger click-to-toggle
+    expect(elPinch.activeIndex).toBe(0);
+  });
 });

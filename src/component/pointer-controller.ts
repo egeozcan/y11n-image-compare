@@ -54,6 +54,7 @@ export interface PointerControllerCallbacks {
 
 interface ActivePointer {
   id: number;
+  pointerType: string;
   x: number;
   y: number;
 }
@@ -249,7 +250,12 @@ export class PointerController {
     if (this.isInteractiveTarget(e.target)) return;
 
     const paneIndex = this.findPaneIndex(e.target);
-    this.activePointers.set(e.pointerId, { id: e.pointerId, x: e.clientX, y: e.clientY });
+    this.activePointers.set(e.pointerId, {
+      id: e.pointerId,
+      pointerType: e.pointerType,
+      x: e.clientX,
+      y: e.clientY,
+    });
 
     // For touch at Fit, avoid capturing single-finger gestures so native page scrolling works cleanly
     const isTouchAtFit = e.pointerType === 'touch' && state.isFit && this.activePointers.size === 1;
@@ -303,7 +309,13 @@ export class PointerController {
     const state = this.cb.getState();
     if (!canCompare(state)) return;
 
-    if (state.mode === 'side-by-side' && state.syncCrosshair && !this.dragStart && !this.pinchStart) {
+    if (
+      state.mode === 'side-by-side' &&
+      state.syncCrosshair &&
+      !state.keyboardCrosshairActive &&
+      !this.dragStart &&
+      !this.pinchStart
+    ) {
       const paneIndex = this.findPaneIndex(e.target);
       if (paneIndex !== undefined && !this.isInteractiveTarget(e.target)) {
         const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
@@ -317,7 +329,12 @@ export class PointerController {
     }
 
     if (this.activePointers.has(e.pointerId)) {
-      this.activePointers.set(e.pointerId, { id: e.pointerId, x: e.clientX, y: e.clientY });
+      this.activePointers.set(e.pointerId, {
+        id: e.pointerId,
+        pointerType: e.pointerType,
+        x: e.clientX,
+        y: e.clientY,
+      });
     }
 
     // Two-finger pinch zoom + midpoint translation pan (strictly tracks participating pair)
@@ -345,6 +362,13 @@ export class PointerController {
         this.pinchStart.paneIndex,
       );
       const fitScale = computeFitScale(currentLocal.viewport, ref);
+      if (fitScale < MIN_ZOOM && targetZoom < MIN_ZOOM) {
+        if (ratio <= 1) {
+          this.cb.onZoomFit();
+          return;
+        }
+      }
+      const effectiveTargetZoom = Math.max(MIN_ZOOM, targetZoom);
       const result = zoomAndPanPinch(
         startLocal.point,
         currentLocal.point,
@@ -353,9 +377,9 @@ export class PointerController {
         this.pinchStart.startPanX,
         this.pinchStart.startPanY,
         this.pinchStart.startZoom,
-        targetZoom,
+        effectiveTargetZoom,
         bounds,
-        Math.min(MIN_ZOOM, fitScale),
+        MIN_ZOOM,
       );
       this.cb.onZoom(result.zoom, result.panX, result.panY);
       return;
@@ -434,7 +458,33 @@ export class PointerController {
     }
 
     if (this.pinchStart) {
-      if (this.activePointers.size < 2) {
+      if (this.activePointers.size === 1) {
+        const remaining = [...this.activePointers.values()][0]!;
+        const paneIdx = this.pinchStart.paneIndex;
+        this.pinchStart = null;
+        const canPan = !(remaining.pointerType === 'touch' && state.isFit);
+        this.dragStart = {
+          pointerId: remaining.id,
+          pointerType: remaining.pointerType,
+          startX: remaining.x,
+          startY: remaining.y,
+          startPanX: state.panX,
+          startPanY: state.panY,
+          paneIndex: paneIdx,
+          moved: true,
+          canPan,
+        };
+        if (canPan) {
+          try {
+            this.stageViewport.setPointerCapture(remaining.id);
+          } catch {
+            // Ignore in synthetic test environments
+          }
+        } else {
+          this.stageViewport.classList.remove('is-dragging');
+          this.cb.onDraggingChange(false);
+        }
+      } else if (this.activePointers.size < 2) {
         this.pinchStart = null;
         this.stageViewport.classList.remove('is-dragging');
         this.cb.onDraggingChange(false);
@@ -485,6 +535,11 @@ export class PointerController {
     const deltaPx =
       e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
     const zoomMultiplier = Math.exp(-deltaPx * 0.0025);
+    const rawTarget = currentScale * zoomMultiplier;
+    if (fitScale < MIN_ZOOM && rawTarget < MIN_ZOOM && zoomMultiplier <= 1) {
+      this.cb.onZoomFit();
+      return;
+    }
     const result = zoomAroundScreenPoint(
       point,
       viewport,
@@ -492,9 +547,9 @@ export class PointerController {
       state.panX,
       state.panY,
       currentScale,
-      currentScale * zoomMultiplier,
+      Math.max(MIN_ZOOM, rawTarget),
       bounds,
-      Math.min(MIN_ZOOM, fitScale),
+      MIN_ZOOM,
     );
     this.cb.onZoom(result.zoom, result.panX, result.panY);
   };

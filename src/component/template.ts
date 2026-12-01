@@ -297,6 +297,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'p', { id: 'y11n-stage-instructions', class: 'visually-hidden' }, [
       'Interactive comparison viewport. When focused, use arrow keys to pan (or press C in Side-by-Side mode to enter keyboard crosshair cursor mode, move with arrows, and Escape to exit), plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.',
     ]),
+    stageFloatingBar,
     h(doc, 'div', {
       class: 'stage-viewport',
       role: 'group',
@@ -311,7 +312,6 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'div', { class: 'overlay-canvas', 'data-ref': 'overlay-canvas', hidden: true }),
       h(doc, 'div', { class: 'stage-badge tabular', part: 'image-label', 'data-ref': 'stage-badge', hidden: true }),
     ]),
-    stageFloatingBar,
     warpOverlay,
   ]);
 

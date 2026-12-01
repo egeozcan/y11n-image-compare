@@ -78,7 +78,7 @@ function renderMattedLayer(
     if (!invH) return null;
 
     const srcCanvas = document.createElement('canvas');
-    const srcMaxEdge = 512;
+    const srcMaxEdge = 1024;
     const srcScale = Math.min(1, srcMaxEdge / Math.max(1, placement.width, placement.height));
     const srcW = Math.max(1, Math.round(placement.width * srcScale));
     const srcH = Math.max(1, Math.round(placement.height * srcScale));
@@ -95,24 +95,81 @@ function renderMattedLayer(
     const dst = dstImageData.data;
     const invScale = 1 / scale;
 
-    for (let y = 0; y < height; y++) {
-      const wy = (y + 0.5) * invScale - placement.y;
-      for (let x = 0; x < width; x++) {
-        const wx = (x + 0.5) * invScale - placement.x;
-        const w = invH[6] * wx + invH[7] * wy + invH[8];
-        if (Math.abs(w) < 1e-9) continue;
-        const sx = (invH[0] * wx + invH[1] * wy + invH[2]) / w;
-        const sy = (invH[3] * wx + invH[4] * wy + invH[5]) / w;
-        if (sx < 0 || sx >= placement.width || sy < 0 || sy >= placement.height) continue;
+    // 2x2 stratified bilinear supersampling per destination pixel so minified warps
+    // (e.g. 128x64 alternating 1px stripes warped to 64x64) match browser area/bilinear resampling
+    const sampleOffsets = [0.25, 0.75] as const;
 
-        const px = Math.min(srcW - 1, Math.max(0, Math.floor(sx * srcScale)));
-        const py = Math.min(srcH - 1, Math.max(0, Math.floor(sy * srcScale)));
-        const si = (py * srcW + px) * 4;
-        const a = srcData[si + 3]! / 255;
+    const sampleBilinear = (fx: number, fy: number): [number, number, number] => {
+      const cx = fx - 0.5;
+      const cy = fy - 0.5;
+      const x0 = Math.min(srcW - 1, Math.max(0, Math.floor(cx)));
+      const y0 = Math.min(srcH - 1, Math.max(0, Math.floor(cy)));
+      const x1 = Math.min(srcW - 1, x0 + 1);
+      const y1 = Math.min(srcH - 1, y0 + 1);
+      const tx = Math.min(1, Math.max(0, cx - x0));
+      const ty = Math.min(1, Math.max(0, cy - y0));
+
+      const i00 = (y0 * srcW + x0) * 4;
+      const i10 = (y0 * srcW + x1) * 4;
+      const i01 = (y1 * srcW + x0) * 4;
+      const i11 = (y1 * srcW + x1) * 4;
+
+      const w00 = (1 - tx) * (1 - ty);
+      const w10 = tx * (1 - ty);
+      const w01 = (1 - tx) * ty;
+      const w11 = tx * ty;
+
+      // Premultiply onto opaque black matte at each source texel before filtering
+      const a00 = srcData[i00 + 3]! / 255;
+      const a10 = srcData[i10 + 3]! / 255;
+      const a01 = srcData[i01 + 3]! / 255;
+      const a11 = srcData[i11 + 3]! / 255;
+
+      const r =
+        srcData[i00]! * a00 * w00 +
+        srcData[i10]! * a10 * w10 +
+        srcData[i01]! * a01 * w01 +
+        srcData[i11]! * a11 * w11;
+      const g =
+        srcData[i00 + 1]! * a00 * w00 +
+        srcData[i10 + 1]! * a10 * w10 +
+        srcData[i01 + 1]! * a01 * w01 +
+        srcData[i11 + 1]! * a11 * w11;
+      const b =
+        srcData[i00 + 2]! * a00 * w00 +
+        srcData[i10 + 2]! * a10 * w10 +
+        srcData[i01 + 2]! * a01 * w01 +
+        srcData[i11 + 2]! * a11 * w11;
+      return [r, g, b];
+    };
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+
+        for (let syi = 0; syi < 2; syi++) {
+          const wy = (y + sampleOffsets[syi]!) * invScale - placement.y;
+          for (let sxi = 0; sxi < 2; sxi++) {
+            const wx = (x + sampleOffsets[sxi]!) * invScale - placement.x;
+            const w = invH[6] * wx + invH[7] * wy + invH[8];
+            if (Math.abs(w) < 1e-9) continue;
+            const sx = (invH[0] * wx + invH[1] * wy + invH[2]) / w;
+            const sy = (invH[3] * wx + invH[4] * wy + invH[5]) / w;
+            if (sx < 0 || sx >= placement.width || sy < 0 || sy >= placement.height) continue;
+
+            const [r, g, b] = sampleBilinear(sx * srcScale, sy * srcScale);
+            sumR += r;
+            sumG += g;
+            sumB += b;
+          }
+        }
+
         const di = (y * width + x) * 4;
-        dst[di] = Math.round(srcData[si]! * a);
-        dst[di + 1] = Math.round(srcData[si + 1]! * a);
-        dst[di + 2] = Math.round(srcData[si + 2]! * a);
+        dst[di] = Math.round(sumR * 0.25);
+        dst[di + 1] = Math.round(sumG * 0.25);
+        dst[di + 2] = Math.round(sumB * 0.25);
         dst[di + 3] = 255;
       }
     }

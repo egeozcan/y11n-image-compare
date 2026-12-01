@@ -373,11 +373,14 @@ export class StageRenderer {
     const count = state.images.length;
     const single = state.images[0];
 
-    const key = `${count}:${single?.requestKey ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}`;
+    const key = `${count}:${single?.requestKey ?? ''}:${single?.label ?? ''}:${single?.alt ?? ''}:${single?.status ?? ''}`;
     if (this.emptyState.dataset['renderKey'] === key) {
       return;
     }
     this.emptyState.dataset['renderKey'] = key;
+    if (this.shadow.activeElement && this.emptyState.contains(this.shadow.activeElement)) {
+      this.callbacks.onPreserveFocus(this.emptyState);
+    }
     this.emptyState.replaceChildren();
 
     const heading = document.createElement('strong');
@@ -1043,7 +1046,9 @@ export class StageRenderer {
   }
 
   private renderWarpOverlay(state: CompareState, ref: Dimensions): void {
-    const showWarp = state.fit === 'warp' && canCompare(state);
+    const blockUndescribedCorsDiff =
+      state.mode === 'difference' && state.diffCorsBlocked && !resolvePairDiffDescription(state);
+    const showWarp = state.fit === 'warp' && canCompare(state) && !blockUndescribedCorsDiff;
     if (!showWarp) {
       this.hideSafely(this.warpOverlay);
       return;
@@ -1072,8 +1077,8 @@ export class StageRenderer {
     const vpDims = this.getViewportDimensions(state, paneIdx);
     const scale = state.isFit ? computeFitScale(vpDims, ref) : state.zoom;
 
-    // Position warpOverlay in local unscaled CSS coordinates so CSS-scaled hosts stay exact
-    if (state.mode === 'side-by-side' && shellRect.width > 0 && vpRect.width > 0) {
+    // Position warpOverlay in local unscaled CSS coordinates matching the active viewport (including below sticky unlock bar)
+    if (shellRect.width > 0 && vpRect.width > 0) {
       this.warpOverlay.style.left = `${(vpRect.left - shellRect.left) * cssScaleX}px`;
       this.warpOverlay.style.top = `${(vpRect.top - shellRect.top) * cssScaleY}px`;
       this.warpOverlay.style.width = `${vpDims.width}px`;

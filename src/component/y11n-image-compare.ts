@@ -9,6 +9,7 @@ import {
   clamp,
   clampPan,
   computeContentBounds,
+  computeFadeSequence,
   computeFitScale,
   computeImagePlacement,
   computeReferenceDimensions,
@@ -142,6 +143,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #lastDiffKey = '';
   #lastImagesChangeSig = '';
   #lastContributingErrorSig = '';
+  #pendingDatasetAnnouncement = false;
   #flashTransitionTimestamps: number[] = [];
   readonly #recentModeVisits = new Map<CompareMode, number>();
 
@@ -218,6 +220,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
           }
         }
         this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
         this.#render();
         this.#announce(
           this.#state.toggleScope === 'pair'
@@ -226,14 +229,23 @@ export class Y11nImageCompare extends BaseHTMLElement {
         );
       },
       onFadeChange: (val) => {
-        this.#state.fade = Math.round(clamp(val, 0, 100));
+        const next = Math.round(clamp(val, 0, 100));
+        if (next === this.#state.fade) return;
+        // Apply WCAG 2.3.1 flash limiter to large instant jumps (e.g. Home/End or rapid full-range flips)
+        if (Math.abs(next - this.#state.fade) >= 40 && !this.#canExecuteHighContrastTransition()) {
+          this.#toolbar.sync(this.#state);
+          return;
+        }
+        this.#state.fade = next;
         this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
         this.#reflectAttribute('fade', String(this.#state.fade));
         this.#render();
       },
       onFadeScopeChange: () => {
         this.#state.fadeScope = this.#state.fadeScope === 'pair' ? 'sequence' : 'pair';
         this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
         this.#render();
         this.#announce(
           this.#state.fadeScope === 'sequence'
@@ -242,14 +254,22 @@ export class Y11nImageCompare extends BaseHTMLElement {
         );
       },
       onOnionOpacityChange: (val) => {
-        this.#state.onionOpacity = Math.round(clamp(val, 0, 100));
+        const next = Math.round(clamp(val, 0, 100));
+        if (next === this.#state.onionOpacity) return;
+        if (Math.abs(next - this.#state.onionOpacity) >= 40 && !this.#canExecuteHighContrastTransition()) {
+          this.#toolbar.sync(this.#state);
+          return;
+        }
+        this.#state.onionOpacity = next;
         this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
         this.#reflectAttribute('onion-opacity', String(this.#state.onionOpacity));
         this.#render();
       },
       onOnionScopeChange: () => {
         this.#state.onionScope = this.#state.onionScope === 'pair' ? 'all' : 'pair';
         this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
         this.#render();
         this.#announce(
           this.#state.onionScope === 'all'
@@ -265,6 +285,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onOnionLayerToggle: (idx, visible) => {
         this.#state.onionLayerVisibility[idx] = visible;
         this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
         this.#render();
       },
       onDiffGainChange: (val) => {
@@ -356,6 +377,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onUndoWarp: () => this.#undoWarpFromUser(),
       canUndoWarp: () => Boolean(this.#warpUndoSnapshots[this.#state.warpTargetIndex]),
       onResetSelectedWarp: () => {
+        this.#cancelActiveWarpDrag();
         const idx = this.#state.warpTargetIndex;
         this.#recordWarpUndo(idx, this.#state.warps[idx]);
         this.resetWarp(idx);
@@ -363,6 +385,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#announce('Target image warp reset');
       },
       onResetAllWarps: () => {
+        this.#cancelActiveWarpDrag();
         this.#warpUndoSnapshots = {};
         this.resetWarp();
         this.#emitTransformChange();
@@ -379,11 +402,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#emitViewChange();
       },
       onZoom: (zoom, panX, panY) => {
-        this.#state.zoom = zoom;
+        const quantized = Number(clamp(zoom, MIN_ZOOM, MAX_ZOOM).toFixed(4));
+        this.#state.zoom = quantized;
         this.#state.isFit = false;
         this.#state.panX = panX;
         this.#state.panY = panY;
-        this.#reflectAttribute('zoom', String(Number(zoom.toFixed(4))));
+        this.#reclampPan();
+        this.#reflectAttribute('zoom', String(quantized));
         this.#render();
         this.#emitViewChange();
       },
@@ -429,7 +454,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
         };
       },
       onWarpCornerPreview: (corner, worldPt) => {
-        this.#setWarpCornerPoint(corner, worldPt, false, false);
+        const snap = this.#warpDragSnapshot;
+        if (
+          !snap ||
+          snap.targetIndex !== this.#state.warpTargetIndex ||
+          this.#state.images[snap.targetIndex]?.sourceIdentityKey !== snap.sourceIdentityKey
+        ) {
+          return;
+        }
+        this.#setWarpCornerPoint(corner, worldPt, false, false, undefined, snap.targetIndex);
       },
       onWarpDragCommit: (corner) => {
         const snap = this.#warpDragSnapshot;
@@ -621,6 +654,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const parsed = parseMode(value);
     const prevMode = this.#state.mode;
     if (prevMode === parsed) return;
+    this.#cancelActiveWarpDrag();
     this.#state.mode = parsed;
     if (parsed !== 'side-by-side') {
       this.#state.keyboardCrosshairActive = false;
@@ -640,6 +674,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
   public set fit(value: FitMode) {
     const parsed = parseFit(value);
     if (this.#state.fit === parsed) return;
+    if (parsed !== 'warp') {
+      this.#cancelActiveWarpDrag();
+    }
     this.#state.fit = parsed;
     if (parsed === 'warp') {
       this.#ensureVisibleWarpTarget();
@@ -695,6 +732,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const parsed = Math.round(parseNumberClamped(value, 50, 0, 100));
     this.#state.fade = parsed;
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('fade', String(parsed));
     this.#render();
   }
@@ -706,6 +744,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const parsed = Math.round(parseNumberClamped(value, 50, 0, 100));
     this.#state.onionOpacity = parsed;
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('onion-opacity', String(parsed));
     this.#render();
   }
@@ -819,6 +858,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   public resetWarp(index?: number): void {
+    this.#cancelActiveWarpDrag();
     this.#state.warpError = null;
     if (index !== undefined) {
       delete this.#state.warps[index];
@@ -832,10 +872,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   public zoomIn(): void {
     const current = this.#renderer.getEffectiveScale(this.#state);
-    this.#state.zoom = clamp(current * ZOOM_FACTOR, Math.min(MIN_ZOOM, current), MAX_ZOOM);
+    // Keep interactive zoom within [MIN_ZOOM, MAX_ZOOM] with 4-decimal precision matching parseZoom()
+    const next = Math.max(MIN_ZOOM, current * ZOOM_FACTOR);
+    this.#state.zoom = Number(clamp(next, MIN_ZOOM, MAX_ZOOM).toFixed(4));
     this.#state.isFit = false;
     this.#reclampPan();
-    this.#reflectAttribute('zoom', String(Number(this.#state.zoom.toFixed(4))));
+    this.#reflectAttribute('zoom', String(this.#state.zoom));
     this.#render();
   }
 
@@ -854,10 +896,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.zoomToFit();
       return;
     }
-    this.#state.zoom = clamp(next, MIN_ZOOM, MAX_ZOOM);
+    this.#state.zoom = Number(clamp(next, MIN_ZOOM, MAX_ZOOM).toFixed(4));
     this.#state.isFit = false;
     this.#reclampPan();
-    this.#reflectAttribute('zoom', String(Number(this.#state.zoom.toFixed(4))));
+    this.#reflectAttribute('zoom', String(this.#state.zoom));
     this.#render();
   }
 
@@ -906,6 +948,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
     }
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
     this.#invalidateAndScheduleDiffMetrics();
@@ -954,7 +997,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
     switch (name) {
       case 'mode': {
         const prevMode = this.#state.mode;
-        this.#state.mode = parseMode(value);
+        const parsed = parseMode(value);
+        if (prevMode !== parsed) {
+          this.#cancelActiveWarpDrag();
+        }
+        this.#state.mode = parsed;
         if (this.#state.mode !== 'side-by-side') {
           this.#state.keyboardCrosshairActive = false;
           this.#state.crosshairWorld = null;
@@ -965,14 +1012,19 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#invalidateAndScheduleDiffMetrics();
         break;
       }
-      case 'fit':
-        this.#state.fit = parseFit(value);
+      case 'fit': {
+        const parsedFit = parseFit(value);
+        if (parsedFit !== 'warp') {
+          this.#cancelActiveWarpDrag();
+        }
+        this.#state.fit = parsedFit;
         if (this.#state.fit === 'warp') {
           this.#ensureVisibleWarpTarget();
         }
         this.#reclampPan();
         this.#invalidateAndScheduleDiffMetrics();
         break;
+      }
       case 'fit-reference':
         this.#state.fitReference = parseFitReference(value);
         this.#reclampPan();
@@ -993,10 +1045,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       case 'fade':
         this.#state.fade = Math.round(parseNumberClamped(value, 50, 0, 100));
         this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
         break;
       case 'onion-opacity':
         this.#state.onionOpacity = Math.round(parseNumberClamped(value, 50, 0, 100));
         this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
         break;
       case 'diff-gain':
         this.#state.diffGain = Math.round(parseNumberClamped(value, 1, 1, 10));
@@ -1095,23 +1149,36 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const assigned = this.#slot.assignedElements({ flatten: true });
     const inputs: CompareImageInput[] = [];
     const slotImgs: HTMLImageElement[] = [];
+    let droppedSourceless = 0;
+
+    const pushIfValid = (img: HTMLImageElement, caption?: string) => {
+      const input = this.#extractImageInput(img, caption);
+      // Filter sourceless <img> nodes in lockstep with inputs so slotImageElements[i] matches state.images[i] 1:1
+      const hasSource =
+        (typeof input.src === 'string' && input.src.trim() !== '') ||
+        (typeof input.srcset === 'string' && input.srcset.trim() !== '');
+      if (hasSource) {
+        inputs.push(input);
+        slotImgs.push(img);
+      } else {
+        droppedSourceless++;
+      }
+    };
 
     for (const el of assigned) {
       if (isHtmlImageElement(el)) {
-        inputs.push(this.#extractImageInput(el));
-        slotImgs.push(el);
+        pushIfValid(el);
       } else if (el.localName === 'figure') {
         const img = el.querySelector('img');
         if (img && isHtmlImageElement(img)) {
           const caption = el.querySelector('figcaption')?.textContent?.trim();
-          inputs.push(this.#extractImageInput(img, caption));
-          slotImgs.push(img);
+          pushIfValid(img, caption);
         }
       }
     }
 
     this.#slotImageElements = slotImgs.slice(0, MAX_IMAGES);
-    this.#applyImages(inputs, fromUser);
+    this.#applyImages(inputs, fromUser, droppedSourceless);
   }
 
   #extractImageInput(img: HTMLImageElement, caption?: string): CompareImageInput {
@@ -1160,6 +1227,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
     }
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
     this.#invalidateAndScheduleDiffMetrics();
@@ -1188,12 +1256,17 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
     }
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
     this.#invalidateAndScheduleDiffMetrics();
   }
 
-  #applyImages(inputs: readonly CompareImageInput[], _fromUser: boolean): void {
+  #applyImages(
+    inputs: readonly CompareImageInput[],
+    _fromUser: boolean,
+    extraDroppedInvalid = 0,
+  ): void {
     const version = ++this.#datasetVersion;
     // Cancel any in-flight warp drag silently so stale snapshots cannot corrupt replacement images
     this.#pointer.abortWarpDragSilently();
@@ -1239,22 +1312,46 @@ export class Y11nImageCompare extends BaseHTMLElement {
       const reqCompare = this.#requestedCompareIndex;
       this.#requestedActiveIndex = undefined;
       this.#requestedCompareIndex = undefined;
-      reconcileSelection(this.#state, reqActive, reqCompare);
-      if (prevImages.length < 2) {
-        this.#state.offsetTargetIndex = this.#state.compareIndex;
-        this.#state.warpTargetIndex = this.#state.compareIndex;
-      }
-      if (this.#state.mode !== 'toggle' || reqActive !== undefined) {
-        this.#state.referenceIndex = this.#state.activeIndex;
-      }
-      // Keep Toggle Pair invariant: activeIndex must be either Pair A (referenceIndex) or Pair B (compareIndex)
       if (
         this.#state.mode === 'toggle' &&
         this.#state.toggleScope === 'pair' &&
-        this.#state.activeIndex !== this.#state.referenceIndex &&
-        this.#state.activeIndex !== this.#state.compareIndex
+        reqActive === undefined &&
+        reqCompare === undefined &&
+        prevImages.length >= 2
       ) {
-        this.#state.activeIndex = this.#state.referenceIndex;
+        // Reconcile Toggle Pair endpoints separately from activeIndex so metadata-only edits / reconnect preserve B
+        const count = resolved.images.length;
+        this.#state.referenceIndex = clamp(this.#state.referenceIndex, 0, count - 1);
+        this.#state.compareIndex = clamp(this.#state.compareIndex, 0, count - 1);
+        if (this.#state.referenceIndex === this.#state.compareIndex) {
+          this.#state.compareIndex = (this.#state.referenceIndex + 1) % count;
+        }
+        if (
+          this.#state.activeIndex !== this.#state.referenceIndex &&
+          this.#state.activeIndex !== this.#state.compareIndex
+        ) {
+          this.#state.activeIndex = this.#state.referenceIndex;
+        }
+        this.#state.offsetTargetIndex = clamp(this.#state.offsetTargetIndex, 0, count - 1);
+        this.#state.warpTargetIndex = clamp(this.#state.warpTargetIndex, 0, count - 1);
+      } else {
+        reconcileSelection(this.#state, reqActive, reqCompare);
+        if (prevImages.length < 2) {
+          this.#state.offsetTargetIndex = this.#state.compareIndex;
+          this.#state.warpTargetIndex = this.#state.compareIndex;
+        }
+        if (this.#state.mode !== 'toggle' || reqActive !== undefined) {
+          this.#state.referenceIndex = this.#state.activeIndex;
+        }
+        // Keep Toggle Pair invariant: activeIndex must be either Pair A (referenceIndex) or Pair B (compareIndex)
+        if (
+          this.#state.mode === 'toggle' &&
+          this.#state.toggleScope === 'pair' &&
+          this.#state.activeIndex !== this.#state.referenceIndex &&
+          this.#state.activeIndex !== this.#state.compareIndex
+        ) {
+          this.#state.activeIndex = this.#state.referenceIndex;
+        }
       }
       if (reqActive !== undefined || this.hasAttribute('active-index')) {
         this.#reflectAttribute('active-index', String(this.#state.activeIndex));
@@ -1278,13 +1375,18 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#reclampPan();
     this.#invalidateAndScheduleDiffMetrics();
 
-    if (resolved.droppedInvalidCount > 0) {
+    const totalDroppedInvalid = resolved.droppedInvalidCount + extraDroppedInvalid;
+    if (totalDroppedInvalid > 0) {
       this.#dispatch('y11n-warning', {
         code: 'INVALID_IMAGE_INPUT',
-        message: `Ignored ${resolved.droppedInvalidCount} empty or invalid image entr${resolved.droppedInvalidCount === 1 ? 'y' : 'ies'}.`,
+        message: `Ignored ${totalDroppedInvalid} empty or invalid image entr${totalDroppedInvalid === 1 ? 'y' : 'ies'}.`,
       } satisfies CompareWarningDetail);
       if (this.#datasetVersion !== version) return;
     }
+
+    const sourcesChanged =
+      prevImages.length !== resolved.images.length ||
+      resolved.images.some((img, i) => prevImages[i]?.sourceIdentityKey !== img.sourceIdentityKey);
 
     if (resolved.clampedCount && (!prevClamped || prevCount !== resolved.totalSuppliedCount)) {
       const detail: CompareWarningDetail = {
@@ -1296,18 +1398,36 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#dispatch('y11n-warning', detail);
       // Abort stale notifications if a synchronous listener replaced the dataset
       if (this.#datasetVersion !== version) return;
+      this.#pendingDatasetAnnouncement = false;
       this.#updateDatasetStatus(detail.message);
-    } else if (prevImages.length !== resolved.images.length) {
+    } else if (sourcesChanged) {
       if (resolved.images.length === 0) {
+        this.#pendingDatasetAnnouncement = false;
         this.#updateDatasetStatus('No images to compare. Add 2 to 6 images.');
       } else if (resolved.images.length === 1) {
-        this.#updateDatasetStatus(
-          resolved.images[0]!.status === 'error'
-            ? `Failed to load ${resolved.images[0]!.label}.`
-            : `1 image loaded (${resolved.images[0]!.label}). Add at least 1 more image to compare.`,
-        );
+        const single = resolved.images[0]!;
+        if (single.status === 'error') {
+          this.#pendingDatasetAnnouncement = false;
+          this.#updateDatasetStatus(`Failed to load ${single.label}.`);
+        } else if (single.status === 'loaded') {
+          this.#pendingDatasetAnnouncement = false;
+          this.#updateDatasetStatus(
+            `1 image loaded (${single.label}). Add at least 1 more image to compare.`,
+          );
+        } else {
+          this.#pendingDatasetAnnouncement = true;
+          this.#updateDatasetStatus(`Loading 1 image (${single.label})…`);
+        }
       } else {
-        this.#updateDatasetStatus(`${resolved.images.length} images ready for comparison.`);
+        const allLoaded = resolved.images.every((img) => img.status === 'loaded');
+        const anyLoading = resolved.images.some((img) => img.status === 'loading');
+        if (allLoaded) {
+          this.#pendingDatasetAnnouncement = false;
+          this.#updateDatasetStatus(`${resolved.images.length} images ready for comparison.`);
+        } else if (anyLoading) {
+          this.#pendingDatasetAnnouncement = true;
+          this.#updateDatasetStatus(`Loading ${resolved.images.length} images…`);
+        }
       }
     }
 
@@ -1361,7 +1481,24 @@ export class Y11nImageCompare extends BaseHTMLElement {
     img.naturalHeight = height;
     img.currentSrc = currentSrc;
     img.loadRevision += 1;
+    this.#reclampPan();
     this.#invalidateAndScheduleDiffMetrics();
+
+    // Derive dataset live announcements from settled load state (WCAG 4.1.3)
+    if (this.#state.images.length === 1) {
+      this.#pendingDatasetAnnouncement = false;
+      this.#updateDatasetStatus(
+        `1 image loaded (${img.label}). Add at least 1 more image to compare.`,
+      );
+    } else if (
+      this.#state.images.length >= 2 &&
+      this.#state.images.every((item) => item.status === 'loaded') &&
+      (this.#pendingDatasetAnnouncement || this.#lastContributingErrorSig !== '')
+    ) {
+      this.#pendingDatasetAnnouncement = false;
+      this.#updateDatasetStatus(`${this.#state.images.length} images ready for comparison.`);
+    }
+
     this.#render();
   }
 
@@ -1487,6 +1624,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#recentModeVisits.set(prevMode, now);
     this.#recentModeVisits.set(mode, now);
 
+    this.#cancelActiveWarpDrag();
     this.#state.mode = mode;
     this.#state.crosshairWorld = null;
     this.#state.keyboardCrosshairActive = false;
@@ -1504,6 +1642,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     reconcileSelection(this.#state, index, undefined);
     this.#state.referenceIndex = this.#state.activeIndex;
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
     this.#invalidateAndScheduleDiffMetrics();
@@ -1516,6 +1655,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #selectBasePairFromUser(index: number): void {
     if (index < 0 || index >= this.#state.images.length) return;
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
+      if (index !== this.#state.referenceIndex && !this.#canExecuteHighContrastTransition()) {
+        this.#toolbar.sync(this.#state);
+        return;
+      }
       const prevA = this.#state.referenceIndex;
       if (index === this.#state.compareIndex) {
         this.#state.compareIndex = prevA;
@@ -1528,6 +1671,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.activeIndex = this.#state.referenceIndex;
       }
       this.#ensureVisibleWarpTarget();
+      this.#reclampPan();
       this.#reflectAttribute('active-index', String(this.#state.activeIndex));
       this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
       this.#render();
@@ -1541,6 +1685,31 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #selectActiveFromUser(index: number): void {
     if (index < 0 || index >= this.#state.images.length) return;
+    const count = this.#state.images.length;
+    if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && count > 2) {
+      const targetFade = Math.round((index / (count - 1)) * 100);
+      if (targetFade !== this.#state.fade && !this.#canExecuteHighContrastTransition()) {
+        return;
+      }
+      this.#state.fade = targetFade;
+      this.#state.activeIndex = index;
+      this.#state.referenceIndex = index;
+      if (this.#state.compareIndex === index) {
+        this.#state.compareIndex = (index + 1) % count;
+      }
+      this.#ensureVisibleWarpTarget();
+      this.#reclampPan();
+      this.#reflectAttribute('fade', String(targetFade));
+      this.#reflectAttribute('active-index', String(this.#state.activeIndex));
+      this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
+      this.#render();
+      this.#emitSelectionChange();
+      const img = this.#state.images[index];
+      if (img) {
+        this.#announce(`Showing image ${index + 1} of ${count}: ${img.label} (${targetFade}%)`);
+      }
+      return;
+    }
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       if (index !== this.#state.referenceIndex && index !== this.#state.compareIndex) {
         this.#announce(
@@ -1557,17 +1726,22 @@ export class Y11nImageCompare extends BaseHTMLElement {
         if (!this.#canExecuteHighContrastTransition()) return;
       }
       this.#state.activeIndex = index;
-      if (this.#state.images.length >= 2 && this.#state.compareIndex === index) {
-        this.#state.compareIndex = (index + 1) % this.#state.images.length;
+      if (count >= 2 && this.#state.compareIndex === index) {
+        this.#state.compareIndex = (index + 1) % count;
       }
       if (this.#state.mode === 'side-by-side') {
         this.#state.referenceIndex = this.#state.activeIndex;
       }
     } else {
+      if (index !== this.#state.activeIndex && !this.#canExecuteHighContrastTransition()) {
+        this.#toolbar.sync(this.#state);
+        return;
+      }
       reconcileSelection(this.#state, index, undefined);
       this.#state.referenceIndex = this.#state.activeIndex;
     }
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
     this.#invalidateAndScheduleDiffMetrics();
@@ -1585,6 +1759,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #selectCompareFromUser(index: number): void {
     if (index < 0 || index >= this.#state.images.length) return;
+    if (this.#state.mode !== 'side-by-side' && index !== this.#state.compareIndex) {
+      if (!this.#canExecuteHighContrastTransition()) {
+        this.#toolbar.sync(this.#state);
+        return;
+      }
+    }
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       const prevB = this.#state.compareIndex;
       if (index === this.#state.referenceIndex) {
@@ -1598,6 +1778,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.activeIndex = this.#state.compareIndex;
       }
       this.#ensureVisibleWarpTarget();
+      this.#reclampPan();
       this.#reflectAttribute('active-index', String(this.#state.activeIndex));
       this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
       this.#render();
@@ -1612,6 +1793,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.referenceIndex = this.#state.activeIndex;
     }
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
     this.#invalidateAndScheduleDiffMetrics();
@@ -1636,6 +1818,55 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#announce(`Swapped Base to ${a} and Compare to ${b}`);
   }
 
+  #ensureCrosshairVisible(): boolean {
+    if (this.#state.mode !== 'side-by-side' || !this.#state.crosshairWorld) return false;
+    const ref = computeReferenceDimensions(
+      this.#state.images,
+      this.#state.fitReference,
+      this.#state.referenceIndex,
+    );
+    const vp = this.#renderer.getViewportDimensions(this.#state, this.#state.activeIndex);
+    const scale = this.#renderer.getEffectiveScale(this.#state, this.#state.activeIndex);
+    const pt = worldToScreen(
+      this.#state.crosshairWorld,
+      vp,
+      ref,
+      this.#state.panX,
+      this.#state.panY,
+      scale,
+    );
+    const margin = Math.min(24, Math.floor(Math.min(vp.width, vp.height) * 0.15));
+    let deltaScreenX = 0;
+    let deltaScreenY = 0;
+    if (pt.x < margin) deltaScreenX = margin - pt.x;
+    else if (pt.x > vp.width - margin) deltaScreenX = vp.width - margin - pt.x;
+    if (pt.y < margin) deltaScreenY = margin - pt.y;
+    else if (pt.y > vp.height - margin) deltaScreenY = vp.height - margin - pt.y;
+    if (deltaScreenX === 0 && deltaScreenY === 0) return false;
+
+    const bounds = computeContentBounds(
+      this.#state.images,
+      ref,
+      this.#state.fit,
+      this.#state.anchor,
+      this.#state.offsets,
+      this.#state.warps,
+      getVisibleImageIndices(this.#state),
+    );
+    const clamped = clampPan(
+      this.#state.panX + deltaScreenX / scale,
+      this.#state.panY + deltaScreenY / scale,
+      vp,
+      ref,
+      scale,
+      bounds,
+    );
+    const changed = clamped.panX !== this.#state.panX || clamped.panY !== this.#state.panY;
+    this.#state.panX = clamped.panX;
+    this.#state.panY = clamped.panY;
+    return changed;
+  }
+
   #toggleKeyboardCrosshair(): void {
     if (this.#state.mode !== 'side-by-side' || !canCompare(this.#state)) return;
     if (this.#state.keyboardCrosshairActive) {
@@ -1655,7 +1886,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
         y: Math.round(ref.height / 2),
       };
     }
+    const panned = this.#ensureCrosshairVisible();
     this.#render();
+    if (panned) {
+      this.#emitViewChange();
+    }
     this.#announce(
       `Crosshair cursor on at X ${Math.round(this.#state.crosshairWorld.x)}, Y ${Math.round(this.#state.crosshairWorld.y)}. Use arrow keys to move, Shift plus arrow for 1 pixel, Home to center, Escape to exit.`,
     );
@@ -1686,7 +1921,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       y: clamp(Math.round(cur.y + dy), Math.floor(bounds.minY), Math.ceil(bounds.maxY)),
     };
     this.#state.crosshairWorld = next;
-    this.#renderer.renderCrosshair(this.#state);
+    const panned = this.#ensureCrosshairVisible();
+    if (panned) {
+      this.#render();
+      this.#emitViewChange();
+    } else {
+      this.#renderer.renderCrosshair(this.#state);
+    }
     this.#announce(`Crosshair at X ${next.x}, Y ${next.y}`);
   }
 
@@ -1701,7 +1942,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       x: Math.round(ref.width / 2),
       y: Math.round(ref.height / 2),
     };
-    this.#renderer.renderCrosshair(this.#state);
+    const panned = this.#ensureCrosshairVisible();
+    if (panned) {
+      this.#render();
+      this.#emitViewChange();
+    } else {
+      this.#renderer.renderCrosshair(this.#state);
+    }
     this.#announce(
       `Crosshair centered at X ${this.#state.crosshairWorld.x}, Y ${this.#state.crosshairWorld.y}`,
     );
@@ -1719,6 +1966,29 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const count = this.#state.images.length;
     if (count < 2) return;
 
+    if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && count > 2) {
+      const seq = computeFadeSequence(this.#state.fade, count);
+      const nextIdx =
+        seq.lowerIndex !== seq.upperIndex
+          ? direction > 0
+            ? seq.upperIndex
+            : seq.lowerIndex
+          : (seq.lowerIndex + direction + count) % count;
+      const targetFade = Math.round((nextIdx / (count - 1)) * 100);
+      this.#state.fade = targetFade;
+      this.#state.activeIndex = nextIdx;
+      this.#state.referenceIndex = nextIdx;
+      if (this.#state.compareIndex === nextIdx) {
+        this.#state.compareIndex = (nextIdx + 1) % count;
+      }
+      this.#ensureVisibleWarpTarget();
+      this.#reclampPan();
+      this.#reflectAttribute('fade', String(targetFade));
+      this.#reflectAttribute('active-index', String(this.#state.activeIndex));
+      this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
+      return;
+    }
+
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       // Keep Pair A (referenceIndex) and Pair B (compareIndex) fixed; flip displayed activeIndex between them
       this.#state.activeIndex =
@@ -1735,12 +2005,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
     }
     this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
     this.#reflectAttribute('active-index', String(this.#state.activeIndex));
     this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
   }
 
   #toggleStepFromUser(direction: 1 | -1): void {
-    if (this.#state.mode === 'toggle' && !this.#canExecuteHighContrastTransition()) {
+    if (this.#state.mode !== 'side-by-side' && !this.#canExecuteHighContrastTransition()) {
       return;
     }
     this.#stepActiveIndex(direction);
@@ -1749,8 +2020,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#emitSelectionChange();
     const img = this.#state.images[this.#state.activeIndex];
     if (img) {
+      const suffix =
+        this.#state.mode === 'fade' &&
+        this.#state.fadeScope === 'sequence' &&
+        this.#state.images.length > 2
+          ? ` (${this.#state.fade}%)`
+          : '';
       this.#announce(
-        `Image ${this.#state.activeIndex + 1} of ${this.#state.images.length}: ${img.label}`,
+        `Image ${this.#state.activeIndex + 1} of ${this.#state.images.length}: ${img.label}${suffix}`,
       );
     }
   }
@@ -1832,6 +2109,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #selectWarpTargetFromUser(idx: number): void {
     const target = clamp(idx, 0, Math.max(0, this.#state.images.length - 1));
+    if (target !== this.#state.warpTargetIndex) {
+      this.#cancelActiveWarpDrag();
+    }
     const prevActive = this.#state.activeIndex;
     const prevCompare = this.#state.compareIndex;
     this.#state.warpTargetIndex = target;
@@ -1885,6 +2165,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#invalidateAndScheduleDiffMetrics();
       }
     }
+    this.#reclampPan();
     this.#render();
     if (this.#state.activeIndex !== prevActive || this.#state.compareIndex !== prevCompare) {
       this.#emitSelectionChange();
@@ -1959,11 +2240,35 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
   }
 
+  /** Rolls back any uncommitted warp drag before changing warp target, mode, or fit. */
+  #cancelActiveWarpDrag(announce = false): void {
+    if (!this.#warpDragSnapshot && !this.#pointer.isDraggingWarp()) return;
+    const snap = this.#warpDragSnapshot;
+    this.#warpDragSnapshot = null;
+    this.#pointer.abortWarpDragSilently();
+    if (
+      snap &&
+      this.#state.images[snap.targetIndex]?.sourceIdentityKey === snap.sourceIdentityKey
+    ) {
+      if (snap.prevQuad) {
+        this.#state.warps[snap.targetIndex] = snap.prevQuad;
+      } else {
+        delete this.#state.warps[snap.targetIndex];
+      }
+      this.#state.selectedWarpCorner = snap.prevCorner;
+      this.#state.warpError = null;
+    }
+    if (announce) {
+      this.#announce('Warp adjustment cancelled');
+    }
+  }
+
   #ensureVisibleWarpTarget(): void {
     if (this.#state.images.length < 2) return;
     const visible = getVisibleImageIndices(this.#state);
     if (visible.length === 0) return;
     if (!visible.includes(this.#state.warpTargetIndex)) {
+      this.#cancelActiveWarpDrag();
       // Prefer compareIndex if visible, otherwise last visible (topmost overlay)
       if (visible.includes(this.#state.compareIndex)) {
         this.#state.warpTargetIndex = this.#state.compareIndex;
@@ -2029,6 +2334,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #setFitFromUser(fit: FitMode): void {
+    if (fit !== 'warp') {
+      this.#cancelActiveWarpDrag();
+    }
     this.#state.fit = fit;
     this.#state.warpError = null;
     if (fit === 'warp') {
@@ -2075,6 +2383,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #undoWarpFromUser(): void {
+    this.#cancelActiveWarpDrag();
     const idx = this.#state.warpTargetIndex;
     const snap = this.#warpUndoSnapshots[idx];
     if (!snap) return;
@@ -2145,13 +2454,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
     announceMove: boolean,
     commitEvent: boolean,
     axis?: 'x' | 'y',
+    targetIndexOverride?: number,
   ): boolean {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
       this.#state.referenceIndex,
     );
-    const idx = this.#state.warpTargetIndex;
+    const idx = targetIndexOverride ?? this.#state.warpTargetIndex;
     const prevExisting = this.#state.warps[idx];
     const nextQuad: Quad = cloneQuad(
       prevExisting ?? createDefaultQuad(ref.width, ref.height),
@@ -2259,9 +2569,18 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.diffCorsBlocked = false;
       this.#state.diffSpatialSummary = null;
       this.#state.diffRegions = [];
-      // Clear stale Difference status whenever pair/dataset changes or we leave Difference mode
+      // Explicitly clear or replace obsolete Difference status whenever pair/state changes (WCAG 4.1.3)
       if (this.#state.mode !== 'difference' || !canCompare(this.#state)) {
         this.#diffStatusLive.textContent = '';
+      } else {
+        const a = this.#state.images[this.#state.activeIndex];
+        const b = this.#state.images[this.#state.compareIndex];
+        const pairLabel = `${a?.label ?? 'Base'} vs ${b?.label ?? 'Compare'}`;
+        if (a?.status === 'error' || b?.status === 'error') {
+          this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.`;
+        } else {
+          this.#diffStatusLive.textContent = '';
+        }
       }
     }
     this.#scheduleDiffMetrics();
@@ -2289,6 +2608,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       const imgB = this.#renderer.getRenderedImageElement(this.#state.compareIndex, 'difference');
       const resolvedA = this.#state.images[this.#state.activeIndex];
       const resolvedB = this.#state.images[this.#state.compareIndex];
+      const pairLabel = `${resolvedA?.label ?? 'Base'} vs ${resolvedB?.label ?? 'Compare'}`;
+      if (resolvedA?.status === 'error' || resolvedB?.status === 'error') {
+        this.#state.diffUnavailableReason = 'Difference unavailable because an image failed to load.';
+        this.#toolbar.sync(this.#state);
+        this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.`;
+        return;
+      }
       const ref = computeReferenceDimensions(
         this.#state.images,
         this.#state.fitReference,
@@ -2339,15 +2665,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#toolbar.sync(this.#state);
 
       // Publish settled Difference result into its dedicated persistent polite status region (WCAG 4.1.3)
-      const pairLabel = `${resolvedA?.label ?? 'Base'} vs ${resolvedB?.label ?? 'Compare'}`;
       const statusMsg = result.spatialSummary
         ? `Difference ${pairLabel}: ${result.spatialSummary}`
         : result.unavailableReason
           ? `Difference ${pairLabel}: ${result.unavailableReason}`
           : '';
-      if (statusMsg) {
-        this.#diffStatusLive.textContent = statusMsg;
-      }
+      this.#diffStatusLive.textContent = statusMsg;
     }, 60);
   }
 
