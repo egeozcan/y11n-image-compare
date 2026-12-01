@@ -7,6 +7,10 @@ type CompareEl = HTMLElement & {
   mode: string;
   fit: string;
   zoom: number;
+  fade: number;
+  activeIndex: number;
+  compareIndex: number;
+  swapPair(): void;
 };
 
 async function canvasPng(page: Page, w: number, h: number, color: string): Promise<string> {
@@ -174,5 +178,121 @@ test.describe('<y11n-image-compare> Pi Review Round 15 regressions', () => {
     } finally {
       srv.close();
     }
+  });
+  test('#3: a skewed affine warp with Crisp Pixels is never reported as an exact 0%', async ({ page }) => {
+    await page.goto('/');
+    const bar = await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = 32;
+      c.height = 32;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(16, 0, 1, 7);
+      return c.toDataURL('image/png');
+    });
+    await page.evaluate((bar) => {
+      const el = document.querySelector('#demo-compare') as CompareEl;
+      el.images = [
+        { src: bar, alt: 'Bar A', label: 'A' },
+        { src: bar, alt: 'Bar B', label: 'B' },
+      ];
+      el.mode = 'difference';
+      el.fit = 'warp';
+      el.zoom = 16;
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action="toggle-crisp"]')!.click();
+    }, bar);
+    for (const [corner, x] of [['br', '33'], ['bl', '1']] as const) {
+      await page.waitForTimeout(1100);
+      await page.evaluate(
+        ({ corner, x }) => {
+          const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+          const btn = sr.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!;
+          if (btn.getAttribute('aria-expanded') !== 'true') btn.click();
+          const sel = sr.querySelector<HTMLSelectElement>('[data-ref="warp-target-select"]')!;
+          sel.value = '1';
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          sr.querySelector<HTMLButtonElement>(`[data-select-corner="${corner}"]`)!.click();
+          const input = sr.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+          input.value = x;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        },
+        { corner, x },
+      );
+    }
+    await page.waitForTimeout(600);
+    const live = page.locator('#demo-compare').locator('[data-ref="diff-status-live"]');
+    await expect(live).toContainText('A vs B');
+    await expect(live).not.toContainText(ZERO);
+  });
+
+  test('#6: swapPair() is a no-op in Fade Sequence', async ({ page }) => {
+    await page.goto('/');
+    const urls: string[] = [];
+    for (const [w, c] of [[40, '#c00'], [80, '#0c0'], [120, '#00c'], [160, '#cc0']] as const) {
+      urls.push(await canvasPng(page, w, 40, c));
+    }
+    await page.evaluate((urls) => {
+      const el = document.querySelector('#demo-compare') as CompareEl;
+      el.images = urls.map((src, i) => ({ src, alt: `Img ${i + 1}`, label: `Img ${i + 1}` }));
+      el.mode = 'fade';
+    }, urls);
+    await page.waitForTimeout(1100);
+    await page.locator('#demo-compare').locator('[data-action="toggle-fade-scope"]').click();
+    const result = await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as CompareEl;
+      el.fade = 0;
+      el.compareIndex = 2;
+      const ref = () =>
+        el.shadowRoot!.querySelector<HTMLElement>('.overlay-canvas .ref-frame')!.style.width;
+      const before = { active: el.activeIndex, compare: el.compareIndex, ref: ref() };
+      el.swapPair();
+      return { before, after: { active: el.activeIndex, compare: el.compareIndex, ref: ref() } };
+    });
+    expect(result.after).toEqual(result.before);
+  });
+
+  test('#7: replacing the images after pressing Play starts the new animations paused', async ({ page }) => {
+    await page.goto('/');
+    const anim = (fill: string) =>
+      `data:image/svg+xml;base64,${Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="${fill}"><animate attributeName="opacity" values="1;0.2;1" dur="1s" repeatCount="indefinite"/></rect></svg>`,
+      ).toString('base64')}`;
+    await page.evaluate(
+      ({ a, b }) => {
+        const el = document.querySelector('#demo-compare') as CompareEl;
+        el.images = [
+          { src: a, alt: 'Loop A', label: 'A' },
+          { src: b, alt: 'Loop B', label: 'B' },
+        ];
+        el.mode = 'side-by-side';
+      },
+      { a: anim('red'), b: anim('blue') },
+    );
+    const compare = page.locator('#demo-compare');
+    const btn = compare.locator('[data-ref="animation-toggle-btn"]');
+    await expect(btn).toHaveText('Play Animation');
+    await btn.click();
+    await expect(btn).toHaveText('Pause Animation');
+    // Metadata-only edit keeps playing
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as CompareEl;
+      el.images = el.images.map((img, i) => ({ ...img, label: `Renamed ${i + 1}` }));
+    });
+    await expect(btn).toHaveText('Pause Animation');
+    // New sources start paused
+    await page.evaluate(
+      ({ a, b }) => {
+        const el = document.querySelector('#demo-compare') as CompareEl;
+        el.images = [
+          { src: a, alt: 'New A', label: 'NA' },
+          { src: b, alt: 'New B', label: 'NB' },
+        ];
+      },
+      { a: anim('green'), b: anim('purple') },
+    );
+    await expect(btn).toHaveText('Play Animation');
+    await expect(compare.locator('.sbs-pane[data-pane-index="0"] canvas.still-canvas')).toBeVisible();
   });
 });

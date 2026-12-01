@@ -1047,6 +1047,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   public swapPair(): void {
     if (this.#state.images.length < 2) return;
+    // Fade Sequence displays a stop, not a pair: swapping would change the reported selection and
+    // the alignment base without changing what is shown
+    if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && this.#state.images.length > 2) {
+      return;
+    }
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       const prevA = this.#state.referenceIndex;
       this.#state.referenceIndex = this.#state.compareIndex;
@@ -1432,6 +1437,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       prevImages.some((p, i) => p.sourceIdentityKey !== resolved.images[i]?.sourceIdentityKey)
     ) {
       this.#savedTogglePairB = null;
+      // Play consent was given for the previous images: new sources start paused (WCAG 2.2.2);
+      // metadata-only edits (same sources) keep playing
+      this.#state.animationsPlaying = false;
     }
 
     // Keep an active warp drag intact on metadata-only edits to the same source target;
@@ -2317,6 +2325,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #swapPairFromUser(): void {
+    if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && this.#state.images.length > 2) {
+      return;
+    }
     // Swapping changes the base (and thus the shared reference frame) in Side-by-Side too
     if (!this.#guardFrameReplacement()) return;
     this.swapPair();

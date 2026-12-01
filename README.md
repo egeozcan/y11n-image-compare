@@ -73,7 +73,7 @@ el.images = [{ src: 'https://cdn.example/hero.webp', alt: 'Hero', animated: fals
 <img src="https://cdn.example/loop.png" alt="Loading spinner" data-animated="true" />
 ```
 
-In **Difference** mode animations are always frozen so the map and its text alternative describe the same frame.
+In **Difference** mode animations are always frozen so the map and its text alternative describe the same frame. Pressing Play applies to the current images only: supplying new sources (not just new labels or alt text) returns to paused.
 
 ### Attributes & Properties
 

@@ -480,14 +480,26 @@ export function computePixelDiffMetrics(
     // misalignment differences out to an exact 0%. Pick the smallest grid multiple (≤8) that makes
     // every layer edge integral; if none exists, an exact 0% is reported as inconclusive.
     const edges: number[] = [];
+    // Skewed/rotated affine warps place texel edges off any axis-aligned grid: never exact
+    let skewed = false;
     for (const p of [placementA, placementB]) {
-      if (p && !p.matrix3d) {
+      if (!p) continue;
+      if (!p.matrix3d) {
         edges.push(p.x, p.y, p.x + p.width * p.scaleX, p.y + p.height * p.scaleY);
+        continue;
       }
+      const aff = affineFromMatrix3d(p.matrix3d);
+      if (!aff) continue; // projective: handled by the adaptive sampler's own undersampling flag
+      const [a, b, c, d, e, f] = aff;
+      if (Math.abs(b) > 1e-9 || Math.abs(c) > 1e-9) {
+        skewed = true;
+        continue;
+      }
+      edges.push(p.x + e, p.y + f, p.x + e + a * p.width, p.y + f + d * p.height);
     }
     const integralAt = (k: number) => edges.every((v) => Math.abs(v * k - Math.round(v * k)) < 0.01);
     let align = 1;
-    let alignExact = true;
+    let alignExact = !skewed;
     if (!integralAt(1)) {
       align = 0;
       for (let k = 2; k <= 8; k++) {
