@@ -1345,8 +1345,15 @@ export class ToolbarController {
     if (authorDesc) parts.push(authorDesc);
     if (state.diffSpatialSummary) parts.push(state.diffSpatialSummary);
     if (parts.length === 0 && state.diffUnavailableReason) {
+      const pairFailed =
+        state.images[state.activeIndex]?.status === 'error' ||
+        state.images[state.compareIndex]?.status === 'error';
       parts.push(
-        'Difference map requires CORS (crossorigin="anonymous") or an author-provided diffDescription / diffDescriptions text equivalent for cross-origin images.',
+        pairFailed
+          ? 'An image in this pair failed to load. Use Retry on the failed image, or check that its URL is reachable.'
+          : state.diffCorsBlocked
+            ? 'Difference map requires CORS (crossorigin="anonymous") or an author-provided diffDescription / diffDescriptions text equivalent for cross-origin images.'
+            : state.diffUnavailableReason,
       );
     }
     const combinedText = parts.join(' ');

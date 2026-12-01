@@ -91,9 +91,11 @@ function rasterDensityOf(src: DiffImageSource): { density: number; known: boolea
       return u;
     }
   };
-  const srcAttr = src.getAttribute('src');
-  if (srcAttr && (srcAttr === current || resolve(srcAttr) === current)) return { density: 1, known: true };
-  // HTML srcset tokenizer (URLs may contain commas, e.g. data: URLs)
+  // Collect the densities of EVERY candidate that resolves to the selected URL (srcset first; `src`
+  // is an implicit 1x candidate only when srcset has no 1x entry). One distinct density => known;
+  // several (e.g. src="shot.png" + srcset="shot.png 2x") => ambiguous => never claim exact results.
+  const matches = new Set<number>();
+  let hasExplicit1x = false;
   let i = 0;
   const n = srcset.length;
   while (i < n) {
@@ -112,13 +114,18 @@ function rasterDensityOf(src: DiffImageSource): { density: number; known: boolea
       descriptor = srcset.slice(j, k).trim().toLowerCase();
       i = k + 1;
     }
-    if (url !== current && resolve(url) !== current) continue;
+    let density = 1;
     const x = /^([\d.]+)x$/.exec(descriptor);
-    if (x) return { density: Number(x[1]) || 1, known: true };
     const w = /^(\d+)w$/.exec(descriptor);
-    if (w && src.naturalWidth > 0) return { density: Number(w[1]) / src.naturalWidth, known: true };
-    return { density: 1, known: true };
+    if (x) density = Number(x[1]) || 1;
+    else if (w && src.naturalWidth > 0) density = Number(w[1]) / src.naturalWidth;
+    if (density === 1) hasExplicit1x = true;
+    if (url === current || resolve(url) === current) matches.add(density);
   }
+  const srcAttr = src.getAttribute('src');
+  if (!hasExplicit1x && srcAttr && (srcAttr === current || resolve(srcAttr) === current)) matches.add(1);
+  if (matches.size === 1) return { density: [...matches][0]!, known: true };
+  if (matches.size > 1) return { density: Math.max(...matches), known: false };
   return { density: 1, known: false };
 }
 
@@ -223,16 +230,23 @@ function renderMattedLayer(
     if (!invH) return null;
 
     const srcCanvas = document.createElement('canvas');
-    const srcMaxEdge = 2048;
-    const srcScale = Math.min(1, srcMaxEdge / Math.max(1, placement.width, placement.height));
+    const srcMaxEdge = 4096;
+    // Size the source buffer from the DECODED raster (e.g. a 2x srcset candidate holds twice the
+    // pixels its naturalWidth reports), so Retina detail survives into the warp sampler
+    const raster = rasterDensityOf(img);
+    const dims = getSourceDimensions(img);
+    const texelsPerUnit =
+      raster.density *
+      Math.max(dims.width / Math.max(1, placement.width), dims.height / Math.max(1, placement.height));
+    const srcScale = Math.min(texelsPerUnit, srcMaxEdge / Math.max(1, placement.width, placement.height));
     const srcW = Math.max(1, Math.round(placement.width * srcScale));
     const srcH = Math.max(1, Math.round(placement.height * srcScale));
     srcCanvas.width = srcW;
     srcCanvas.height = srcH;
     const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
     if (!srcCtx) return null;
-    // A downscaled source can drop thin features: report as sampled, never as definitive
-    if (srcScale < 1) sampling.undersampled = true;
+    // A source buffer below the decoded raster density can drop thin features: report as sampled
+    if (srcScale < texelsPerUnit * 0.999 || !raster.known) sampling.undersampled = true;
 
     srcCtx.imageSmoothingEnabled = !crispPixels;
     srcCtx.clearRect(0, 0, srcW, srcH);

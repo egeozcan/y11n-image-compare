@@ -280,6 +280,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onFadeScopeChange: () => {
         if (!this.#guardFrameReplacement()) return;
         this.#state.fadeScope = this.#state.fadeScope === 'pair' ? 'sequence' : 'pair';
+        this.#syncSequenceSelectionToFade();
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         this.#render();
@@ -1600,9 +1601,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #inspectAnimationsForDataset(): void {
     for (let i = 0; i < this.#state.images.length; i++) {
       const img = this.#state.images[i]!;
-      // Responsive inputs: the browser may select a different candidate than `src`, so wait for
-      // the effective `currentSrc` (image stays frozen as pending until then)
-      const url = img.currentSrc || (img.srcset ? '' : img.src);
+      // Network sources are inspected ONCE, against the browser-selected absolute `currentSrc` after
+      // load (the image stays frozen as pending until then). Only `data:` URLs, which classify
+      // synchronously without a request, are checked up front.
+      const url = img.currentSrc || (!img.srcset && img.src.startsWith('data:') ? img.src : '');
       this.#detectAnimationFor(i, url);
     }
     this.#syncHasAnimatedImages();
@@ -1928,6 +1930,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #reconcileOnLeaveToggle(prevMode: CompareMode, nextMode: CompareMode): void {
     if (nextMode === 'toggle') return;
+    // Before the dataset resolves (e.g. upgrade applying `mode` ahead of `active-index` /
+    // `compare-index`), never reconcile or reflect placeholder indices over the author's request
+    if (this.#state.images.length < 2) return;
     if (prevMode === 'toggle' && this.#state.toggleScope === 'pair' && this.#state.images.length >= 2) {
       // Restore Pair A (referenceIndex) so leaving Toggle Pair never collapses A and B to the same image
       this.#state.activeIndex = this.#state.referenceIndex;
@@ -1975,6 +1980,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #setBaseFromUser(index: number): void {
+    if (index !== this.#state.activeIndex && !this.#guardFrameReplacement()) return;
     reconcileSelection(this.#state, index, undefined);
     this.#state.referenceIndex = this.#state.activeIndex;
     this.#ensureVisibleWarpTarget();
@@ -2059,9 +2065,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
       this.#state.activeIndex = index;
     } else if (this.#state.mode === 'toggle' || this.#state.mode === 'side-by-side') {
-      if (this.#state.mode === 'toggle' && index !== this.#state.activeIndex) {
-        if (!this.#canExecuteHighContrastTransition()) return;
-      }
+      // Toggle swaps the displayed image; Side-by-Side re-bases the shared reference frame, which can
+      // re-layout every pane at once (light/dark designs of different shapes) — both share the budget
+      if (index !== this.#state.activeIndex && !this.#guardFrameReplacement()) return;
       this.#state.activeIndex = index;
       if (count >= 2 && this.#state.compareIndex === index) {
         this.#state.compareIndex = (index + 1) % count;
@@ -2507,6 +2513,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       } else if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && this.#state.images.length > 2) {
         this.#state.fade = Math.round((target / (this.#state.images.length - 1)) * 100);
         this.#reflectAttribute('fade', String(this.#state.fade));
+        // Selection event is emitted once at the end of this method if anything changed
+        this.#syncSequenceSelectionToFade(false);
       } else if (this.#state.mode === 'fade') {
         if (target !== this.#state.activeIndex && target !== this.#state.compareIndex) {
           reconcileSelection(this.#state, undefined, target);

@@ -159,7 +159,8 @@ test.describe('<y11n-image-compare> Pi Review Round 9 regressions', () => {
     let served = 0;
     await page.route('**/review-retry-r9.jpg', async (route) => {
       served++;
-      if (served <= 2) {
+      // Round 11: network sources are inspected once, after load — so only the image request precedes Retry
+      if (served <= 1) {
         await route.fulfill({ status: 404, headers: { 'Cache-Control': 'no-store' }, body: '' });
       } else {
         await route.fulfill({ status: 200, contentType: 'image/svg+xml', headers: { 'Cache-Control': 'no-store' }, body: ANIMATED_SVG });
@@ -178,7 +179,7 @@ test.describe('<y11n-image-compare> Pi Review Round 9 regressions', () => {
     const compare = page.locator('#demo-compare');
     const retry = compare.locator('.sbs-pane[data-pane-index="0"] .error-card button').first();
     await expect(retry).toBeVisible();
-    await expect.poll(() => served).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => served).toBeGreaterThanOrEqual(1);
     await retry.click();
     await expect(compare.locator('[data-ref="animation-toggle-btn"]')).toBeVisible();
     await expect(compare.locator('.sbs-pane[data-pane-index="0"] canvas.still-canvas')).toBeVisible();
