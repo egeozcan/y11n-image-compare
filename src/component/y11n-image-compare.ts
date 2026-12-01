@@ -3,7 +3,7 @@ import {
   detectImageAnimationAsync,
   detectImageAnimationSync,
 } from '../core/animation-detect';
-import { computePixelDiffMetrics } from '../core/diff-metrics';
+import { computePixelDiffMetrics, isVectorUrl } from '../core/diff-metrics';
 import {
   cloneQuad,
   computeCssMatrix3d,
@@ -403,7 +403,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       },
       onOffsetSet: (axis, value) => this.#updateOffsetFromUser(axis, value, false),
       onOffsetInvalidInput: (axis) => this.#reportInvalidOffsetInput(axis),
-      onOffsetStep: (axis, delta) => this.#updateOffsetFromUser(axis, delta, true),
+      onOffsetStep: (axis, delta) => {
+        // Reversing step-button presses share the WCAG 2.3.1 budget (same rule as keyboard nudges)
+        const key = `offset-${this.#state.offsetTargetIndex}-${axis}`;
+        if (!this.#guardContinuousChange(key, 0, delta, Number.POSITIVE_INFINITY, false)) return;
+        this.#updateOffsetFromUser(axis, delta, true);
+      },
       onResetOffsets: () => {
         if (Object.keys(this.#state.offsets).length > 0 && !this.#guardFrameReplacement()) return;
         this.#state.offsets = {};
@@ -422,7 +427,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
       },
       onWarpCoordSet: (axis, val) => this.#updateWarpCornerCoordFromUser(axis, val, false),
       onWarpInvalidInput: (axis) => this.#reportInvalidWarpInput(axis),
-      onWarpCoordStep: (axis, delta) => this.#updateWarpCornerCoordFromUser(axis, delta, true),
+      onWarpCoordStep: (axis, delta) => {
+        const key = `warp-${this.#state.warpTargetIndex}-${this.#state.selectedWarpCorner}-${axis}`;
+        if (!this.#guardContinuousChange(key, 0, delta, Number.POSITIVE_INFINITY, false)) return;
+        this.#updateWarpCornerCoordFromUser(axis, delta, true);
+      },
       onUndoWarp: () => this.#undoWarpFromUser(),
       canUndoWarp: () => Boolean(this.#warpUndoSnapshots[this.#state.warpTargetIndex]),
       onResetSelectedWarp: () => {
@@ -585,6 +594,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
             createDefaultQuad(ref.width, ref.height),
         );
         const idx = CORNER_INDEX[corner];
+        // WCAG 2.3.1: back-and-forth nudging at high zoom can flip large areas (e.g. in Difference);
+        // direction reversals share the flash budget, steady nudging in one direction never does
+        const guardKey = `warp-${this.#state.warpTargetIndex}-${corner}-${dx !== 0 ? 'x' : 'y'}`;
+        if (!this.#guardContinuousChange(guardKey, 0, dx !== 0 ? dx : dy, Number.POSITIVE_INFINITY, false)) {
+          return;
+        }
         const ok = this.#setWarpCornerPoint(
           corner,
           {
@@ -750,6 +765,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.crosshairWorld = null;
     }
     this.#reconcileOnLeaveToggle(prevMode, parsed);
+    this.#reconcileOnEnterTogglePair();
     this.#syncSequenceSelectionToFade(false);
     this.#ensureVisibleWarpTarget();
     this.#reclampPan();
@@ -1097,6 +1113,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
           this.#state.crosshairWorld = null;
         }
         this.#reconcileOnLeaveToggle(prevMode, this.#state.mode);
+        this.#reconcileOnEnterTogglePair();
         this.#syncSequenceSelectionToFade(false);
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
@@ -1356,6 +1373,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const count = this.#state.images.length;
     if (count < 2 || !Number.isFinite(num)) return;
     const clamped = clamp(Math.trunc(num), 0, count - 1);
+    if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && count > 2) {
+      // Sequence displays the stop selected by activeIndex: a compare endpoint never moves the
+      // displayed stop or the alignment reference (an endpoint equal to the shown stop is ignored)
+      if (clamped !== this.#state.activeIndex) this.#state.compareIndex = clamped;
+      this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
+      this.#invalidateAndScheduleDiffMetrics();
+      return;
+    }
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       const prevB = this.#state.compareIndex;
       if (clamped === this.#state.referenceIndex) {
@@ -1933,6 +1958,19 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return false;
   }
 
+  /**
+   * Toggle Pair displays activeIndex, which must be Pair A (referenceIndex) or Pair B (compareIndex).
+   * Other modes (e.g. Fade Sequence) can move activeIndex elsewhere, so re-establish the invariant on
+   * every entry into Toggle Pair, not only when enabling pair scope.
+   */
+  #reconcileOnEnterTogglePair(): void {
+    const st = this.#state;
+    if (st.mode !== 'toggle' || st.toggleScope !== 'pair' || st.images.length < 2) return;
+    if (st.activeIndex === st.referenceIndex || st.activeIndex === st.compareIndex) return;
+    st.activeIndex = st.referenceIndex;
+    this.#reflectAttribute('active-index', String(st.activeIndex));
+  }
+
   #reconcileOnLeaveToggle(prevMode: CompareMode, nextMode: CompareMode): void {
     if (nextMode === 'toggle') return;
     // Before the dataset resolves (e.g. upgrade applying `mode` ahead of `active-index` /
@@ -1972,6 +2010,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#state.crosshairWorld = null;
     this.#state.keyboardCrosshairActive = false;
     this.#reconcileOnLeaveToggle(prevMode, mode);
+    this.#reconcileOnEnterTogglePair();
     this.#syncSequenceSelectionToFade(false);
     const selectionChanged =
       prevActive !== this.#state.activeIndex || prevCompare !== this.#state.compareIndex;
@@ -3020,6 +3059,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.referenceIndex,
       this.#state.diffGain,
       this.#state.crispPixels,
+      // Vector (SVG) pairs are compared at the display resolution, so they re-measure on zoom
+      a && b && (isVectorUrl(a.currentSrc || a.src) || isVectorUrl(b.currentSrc || b.src))
+        ? Math.round(this.#diffDisplayScale() * 100) / 100
+        : 0,
       a?.animated ?? null,
       b?.animated ?? null,
       a?.requestKey ?? '',
@@ -3044,6 +3087,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       warpA ?? null,
       warpB ?? null,
     ]);
+  }
+
+  /** Device pixels per reference pixel as currently displayed (zoom × devicePixelRatio). */
+  #diffDisplayScale(): number {
+    const dpr = this.ownerDocument.defaultView?.devicePixelRatio || 1;
+    return Math.max(1, this.#renderer.getEffectiveScale(this.#state) * dpr);
   }
 
   #getDiffPairReadbackKey(): string {
@@ -3166,6 +3215,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         placementB,
         this.#state.diffGain,
         this.#state.crispPixels,
+        this.#diffDisplayScale(),
       );
       if (this.#computeDiffStateKey() !== scheduledKey) return;
 

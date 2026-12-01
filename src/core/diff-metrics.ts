@@ -56,6 +56,16 @@ function formatRegionPercent(changed: number, total: number): { value: number; l
 
 type DiffImageSource = HTMLImageElement | HTMLCanvasElement;
 
+/** True for SVG URLs (path extension or data:image/svg+xml). */
+export function isVectorUrl(url: string): boolean {
+  return /^data:image\/svg\+xml/i.test(url) || /\.svgz?(?:[?#]|$)/i.test(url);
+}
+
+function isVectorSource(src: DiffImageSource): boolean {
+  if (!('naturalWidth' in src)) return false;
+  return isVectorUrl(src.currentSrc || src.src || '');
+}
+
 /**
  * Returns the canvas 2D affine transform [a, b, c, d, e, f] equivalent to a warp homography when
  * it has no perspective component (e.g. the default identity 4-corner warp), else null.
@@ -403,6 +413,7 @@ export function computePixelDiffMetrics(
   placementB?: ImagePlacement,
   diffGain = 1,
   crispPixels = false,
+  displayScale = 1,
 ): DiffMetricsResult {
   const empty: DiffMetricsResult = {
     percentChanged: null,
@@ -482,7 +493,11 @@ export function computePixelDiffMetrics(
         alignExact = false;
       }
     }
-    const targetScale = Math.ceil(density / align - 1e-9) * align;
+    // Vector sources (SVG) have no intrinsic pixel grid: the map shows them rasterized at the current
+    // display scale, so compare at least at that resolution (bounded by the pixel budget below)
+    const vector = isVectorSource(imgA) || isVectorSource(imgB);
+    const wanted = vector ? Math.max(density, displayScale) : density;
+    const targetScale = Math.ceil(wanted / align - 1e-9) * align;
     const scale = Math.min(targetScale, capScale);
 
     const width = Math.max(1, Math.round(baseW * scale));
@@ -571,7 +586,9 @@ export function computePixelDiffMetrics(
     }
 
     // If a downsampled preview reports 0 changed pixels, treat as inconclusive rather than falsely claiming 0% changed
-    if (changed === 0 && (wasDownsampled || !alignExact)) {
+    // Unresolved fractional geometry makes any result approximate, zero or not
+    if (!alignExact) wasDownsampled = true;
+    if (changed === 0 && wasDownsampled) {
       return {
         percentChanged: null,
         percentLabel: 'Sampled ~0% (inconclusive)',
