@@ -145,7 +145,8 @@ test.describe('<y11n-image-compare> Pi Review Round 9 regressions', () => {
 
   test('P0-4: a response varying on Sec-Fetch-Dest is never trusted as static', async ({ page }) => {
     await page.route('**/dest-negotiated-r9.svg', async (route) => {
-      const dest = route.request().headers()['sec-fetch-dest'] ?? '';
+      // Playwright route headers omit Sec-Fetch-*; resourceType distinguishes <img> from fetch()
+      const dest = route.request().resourceType() === 'image' ? 'image' : 'empty';
       await route.fulfill({
         status: 200,
         contentType: 'image/svg+xml',
@@ -245,7 +246,8 @@ test.describe('<y11n-image-compare> Pi Review Round 9 regressions', () => {
       const vp = el.shadowRoot!.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
       vp.focus();
       for (let i = 0; i < 12; i++) {
-        vp.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+        // Shift = fast step (keyboard pan steps share the WCAG 2.3.1 budget, so only a few apply)
+        vp.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, composed: true }));
       }
       return (JSON.parse(el.exportMigrationState()) as { state: { panX: number } }).state.panX;
     });

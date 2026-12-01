@@ -73,8 +73,76 @@ function affineFromMatrix3d(css: string): [number, number, number, number, numbe
  * Source texels per world (reference) pixel for a placed layer: 1 / scale for fit/stretch, and the
  * maximum inverse-Jacobian footprint (sampled at the corners and centre) for warps.
  */
-function sourceDensity(placement?: ImagePlacement): number {
-  if (!placement) return 1;
+/**
+ * Decoded-raster pixels per CSS (natural) pixel for an <img>. `naturalWidth` is density-corrected,
+ * so a `2x` srcset candidate holds twice as many pixels as it reports. Parses the element's srcset
+ * to find the selected candidate; `known: false` when the selection cannot be identified.
+ */
+function rasterDensityOf(src: DiffImageSource): { density: number; known: boolean } {
+  if (!('naturalWidth' in src)) return { density: 1, known: true };
+  const srcset = src.getAttribute('srcset');
+  if (!srcset || !srcset.trim()) return { density: 1, known: true };
+  const current = src.currentSrc;
+  if (!current) return { density: 1, known: false };
+  const resolve = (u: string): string => {
+    try {
+      return new URL(u, src.baseURI).href;
+    } catch {
+      return u;
+    }
+  };
+  const srcAttr = src.getAttribute('src');
+  if (srcAttr && (srcAttr === current || resolve(srcAttr) === current)) return { density: 1, known: true };
+  // HTML srcset tokenizer (URLs may contain commas, e.g. data: URLs)
+  let i = 0;
+  const n = srcset.length;
+  while (i < n) {
+    while (i < n && /[\s,]/.test(srcset[i]!)) i++;
+    if (i >= n) break;
+    let j = i;
+    while (j < n && !/\s/.test(srcset[j]!)) j++;
+    let url = srcset.slice(i, j);
+    let descriptor = '';
+    if (url.endsWith(',')) {
+      url = url.replace(/,+$/, '');
+      i = j;
+    } else {
+      let k = j;
+      while (k < n && srcset[k] !== ',') k++;
+      descriptor = srcset.slice(j, k).trim().toLowerCase();
+      i = k + 1;
+    }
+    if (url !== current && resolve(url) !== current) continue;
+    const x = /^([\d.]+)x$/.exec(descriptor);
+    if (x) return { density: Number(x[1]) || 1, known: true };
+    const w = /^(\d+)w$/.exec(descriptor);
+    if (w && src.naturalWidth > 0) return { density: Number(w[1]) / src.naturalWidth, known: true };
+    return { density: 1, known: true };
+  }
+  return { density: 1, known: false };
+}
+
+/**
+ * Source raster texels per world (reference) pixel for a placed layer, combining the decoded raster
+ * density, the drawn size (contain/cover shrink via width; stretch via scaleX/Y), and the maximum
+ * inverse-Jacobian footprint (corners + centre) for warps.
+ */
+function sourceDensity(
+  placement: ImagePlacement | undefined,
+  dims: { width: number; height: number },
+  raster: number,
+): number {
+  if (!placement) return raster;
+  const drawnW = Math.abs(placement.width * (placement.scaleX || 1)) || 1;
+  const drawnH = Math.abs(placement.height * (placement.scaleY || 1)) || 1;
+  const natPerPlacementUnit = Math.max(dims.width / (placement.width || 1), dims.height / (placement.height || 1));
+  if (!placement.matrix3d) {
+    return raster * Math.max(dims.width / drawnW, dims.height / drawnH);
+  }
+  return raster * natPerPlacementUnit * warpFootprint(placement);
+}
+
+function warpFootprint(placement: ImagePlacement): number {
   if (placement.matrix3d) {
     const h = parseCssMatrix3d(placement.matrix3d);
     const inv = h ? invertHomography3x3(h) : null;
@@ -100,9 +168,7 @@ function sourceDensity(placement?: ImagePlacement): number {
     }
     return Number.isFinite(maxD) && maxD > 0 ? maxD : 1;
   }
-  const sx = Math.abs(placement.scaleX) || 1;
-  const sy = Math.abs(placement.scaleY) || 1;
-  return Math.max(1 / sx, 1 / sy);
+  return 1;
 }
 
 function isProjectivePlacement(placement?: ImagePlacement): boolean {
@@ -366,7 +432,13 @@ export function computePixelDiffMetrics(
     // Compare on a grid at least as fine as the densest source: averaging several source texels into
     // one reference pixel BEFORE differencing would cancel opposite fine detail (inverse 1px stripes
     // squeezed by Smallest/Stretch) that the on-screen map shows at higher zoom.
-    const density = Math.max(1, sourceDensity(placementA), sourceDensity(placementB));
+    const rasterA = rasterDensityOf(imgA);
+    const rasterB = rasterDensityOf(imgB);
+    const density = Math.max(
+      1,
+      sourceDensity(placementA, dimsA, rasterA.density),
+      sourceDensity(placementB, dimsB, rasterB.density),
+    );
     const capScale = hasWarp
       ? MAX_WARP_DIFF_EDGE / Math.max(baseW, baseH)
       : Math.sqrt(MAX_EXACT_PIXELS / (baseW * baseH));
@@ -375,7 +447,13 @@ export function computePixelDiffMetrics(
     const width = Math.max(1, Math.round(baseW * scale));
     const height = Math.max(1, Math.round(baseH * scale));
     const warpSampling = { undersampled: false };
-    let wasDownsampled = scale < density * 0.999 || width < Math.round(baseW) || height < Math.round(baseH);
+    // Unknown raster density (unidentifiable srcset selection) can hide detail: never claim exact 0%
+    let wasDownsampled =
+      scale < density * 0.999 ||
+      width < Math.round(baseW) ||
+      height < Math.round(baseH) ||
+      !rasterA.known ||
+      !rasterB.known;
 
     let changed = 0;
     let maxChannelDelta = 0;

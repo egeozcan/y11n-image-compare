@@ -28,6 +28,8 @@ const CORNER_INDEX: Record<WarpCornerKey, 0 | 1 | 2 | 3> = {
 export interface PointerControllerCallbacks {
   getState: () => CompareState;
   onPan: (panX: number, panY: number) => void;
+  /** Keyboard arrow-key pan steps (discrete, so direction reversals share the flash budget). */
+  onKeyboardPan?: (panX: number, panY: number) => void;
   onZoom: (zoom: number, panX: number, panY: number) => void;
   onZoomStep: (direction: 1 | -1) => void;
   onZoomFit: () => void;
@@ -629,7 +631,7 @@ export class PointerController {
       const { ref, bounds } = this.getContentBounds(state);
       const vp = this.renderer.getViewportDimensions(state);
       const clamped = clampPan(state.panX + dx, state.panY + dy, vp, ref, scale, bounds);
-      this.cb.onPan(clamped.panX, clamped.panY);
+      (this.cb.onKeyboardPan ?? this.cb.onPan)(clamped.panX, clamped.panY);
       return;
     }
 

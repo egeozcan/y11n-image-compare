@@ -69,11 +69,12 @@ describe('Pi Review Round 9 unit regressions', () => {
   it('never trims an invalid referrerpolicy into a valid one (P1-9)', async () => {
     const calls: RequestInit[] = [];
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0]);
-    await detectImageAnimationAsync('https://cdn.example/x.jpg', {
+    await detectImageAnimationAsync('https://site.example/x.jpg', {
       ...ctxBase,
       referrerpolicy: ' unsafe-url ',
       fetchImpl: fakeFetch(jpeg, { 'content-type': 'image/jpeg' }, calls),
     });
+    expect(calls).toHaveLength(1);
     expect(calls[0]?.referrerPolicy).toBeUndefined();
   });
 });

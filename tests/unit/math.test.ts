@@ -36,6 +36,7 @@ function makeImg(index: number, w: number, h: number, status: 'loaded' | 'error'
     loadRevision: 0,
     sourceIdentityKey: JSON.stringify([`img-${index}.png`, '', '', '', '']),
     requestKey: JSON.stringify([`img-${index}.png`, '', '', '', '', 0]),
+    generation: index + 1,
   };
 }
 

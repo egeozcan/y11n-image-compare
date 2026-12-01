@@ -30,6 +30,14 @@ export function normalizeCrossOrigin(value: unknown): 'anonymous' | 'use-credent
   return value.toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
 }
 
+let imageGenerationCounter = 0;
+
+/** Returns a never-reused request generation (see `ResolvedImage.generation`). */
+export function nextImageGeneration(): number {
+  imageGenerationCounter += 1;
+  return imageGenerationCounter;
+}
+
 /** True when an `.images` entry has a usable `src` or `srcset` (shared by resolution and retry persistence). */
 export function isValidImageInput(item: unknown): item is CompareImageInput {
   if (!item || typeof item !== 'object') return false;
@@ -248,6 +256,7 @@ export function resolveImages(
       loadRevision: existing ? existing.loadRevision : 0,
       sourceIdentityKey,
       requestKey: buildImageRequestKey({ ...item, src: normalizedSrc }, retryToken),
+      generation: existing ? existing.generation : nextImageGeneration(),
       authorAnimated: typeof item.animated === 'boolean' ? item.animated : undefined,
       animated:
         typeof item.animated === 'boolean'

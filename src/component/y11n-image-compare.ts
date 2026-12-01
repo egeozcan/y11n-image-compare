@@ -28,6 +28,7 @@ import {
   getImageOffset,
   getImageWarp,
   isValidImageInput,
+  nextImageGeneration,
   parseAnchor,
   parseFit,
   parseFitReference,
@@ -152,6 +153,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #programmaticImages: CompareImageInput[] | null = null;
   #realmWarningDoc: Document | null = null;
   #migratedCamera: { panX: number; panY: number; zoom: number } | null = null;
+  #primedImages = false;
   #slotImageElements: HTMLImageElement[] = [];
   readonly #slotRetryOverrides = new WeakMap<HTMLImageElement, SlotRetryOverride>();
   #mutationObserver: MutationObserver | null = null;
@@ -271,6 +273,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         // WCAG 2.3.1: large jumps AND direction reversals (back-and-forth flicker) share the flash budget
         if (!this.#guardContinuousChange('fade', this.#state.fade, next, 40)) return;
         this.#state.fade = next;
+        this.#syncSequenceSelectionToFade();
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         this.#reflectAttribute('fade', String(this.#state.fade));
@@ -443,6 +446,16 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#pointer = new PointerController(this.#shadow, this.#renderer, {
       getState: () => this.#state,
       onPan: (panX, panY) => {
+        this.#state.panX = panX;
+        this.#state.panY = panY;
+        this.#render();
+        this.#emitViewChange();
+      },
+      onKeyboardPan: (panX, panY) => {
+        // WCAG 2.3.1: each discrete keyboard pan step can flip large high-contrast regions (e.g. a
+        // 20px step over 20px stripes), in either direction, so every step shares the flash budget
+        if (panX === this.#state.panX && panY === this.#state.panY) return;
+        if (!this.#canExecuteHighContrastTransition()) return;
         this.#state.panX = panX;
         this.#state.panY = panY;
         this.#render();
@@ -665,7 +678,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
     const fresh = doc.createElement(this.localName) as HTMLElement & {
       importMigrationState?: (snapshot: string) => void;
-      primeSlotRetryOverrides?: (entries: Array<[HTMLImageElement, SlotRetryOverride]>) => void;
+      primeMigration?: (snapshot: string, entries: Array<[HTMLImageElement, SlotRetryOverride]>) => void;
     };
     for (const attr of Array.from(this.attributes)) {
       fresh.setAttribute(attr.name, attr.value);
@@ -680,11 +693,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       const o = this.#slotRetryOverrides.get(el);
       if (o) overrides.push([el, { ...o }]);
     }
-    fresh.primeSlotRetryOverrides?.(overrides);
     while (this.firstChild) fresh.appendChild(this.firstChild);
 
     this.#dispatch('y11n-migrate', { replacement: fresh });
     if (this.parentNode !== parent) return true;
+    // Hydrate the dataset BEFORE insertion so the replacement never publishes an empty dataset
+    fresh.primeMigration?.(snapshot, overrides);
     parent.replaceChild(fresh, this);
     fresh.importMigrationState?.(snapshot);
     if (hadFocus) fresh.focus();
@@ -697,6 +711,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return JSON.stringify({
       v: 1,
       programmaticImages: this.#programmaticImages,
+      warpUndo: this.#warpUndoSnapshots,
       state: {
         mode: st.mode,
         fit: st.fit,
@@ -738,24 +753,53 @@ export class Y11nImageCompare extends BaseHTMLElement {
     });
   }
 
-  /** @internal Carries Retry source replacements for slotted images across a realm migration. */
-  public primeSlotRetryOverrides(entries: Array<[HTMLImageElement, SlotRetryOverride]>): void {
+  /**
+   * @internal Pre-insertion half of a realm migration: carries Retry source replacements for slotted
+   * images and hydrates a programmatic dataset so connection never syncs an empty slot first.
+   */
+  public primeMigration(snapshot: string, entries: Array<[HTMLImageElement, SlotRetryOverride]>): void {
     for (const [el, override] of entries) {
       this.#slotRetryOverrides.set(el, { ...override });
+    }
+    try {
+      const parsed = JSON.parse(snapshot) as { v?: number; programmaticImages?: CompareImageInput[] | null };
+      if (parsed.v === 1 && Array.isArray(parsed.programmaticImages)) {
+        this.images = parsed.programmaticImages;
+        this.#primedImages = true;
+      }
+    } catch {
+      // Ignore malformed snapshots
     }
   }
 
   /** @internal Restores state produced by `exportMigrationState()` from another realm. */
   public importMigrationState(snapshot: string): void {
-    let parsed: { v?: number; programmaticImages?: CompareImageInput[] | null; state?: Partial<CompareState> };
+    let parsed: {
+      v?: number;
+      programmaticImages?: CompareImageInput[] | null;
+      state?: Partial<CompareState>;
+      warpUndo?: Record<string, { hasPrev: boolean; prevQuad: Quad | undefined }>;
+    };
     try {
       parsed = JSON.parse(snapshot) as typeof parsed;
     } catch {
       return;
     }
     if (parsed.v !== 1 || !parsed.state) return;
-    if (Array.isArray(parsed.programmaticImages)) {
+    if (Array.isArray(parsed.programmaticImages) && !this.#primedImages) {
       this.images = parsed.programmaticImages;
+    }
+    this.#primedImages = false;
+    if (parsed.warpUndo && typeof parsed.warpUndo === 'object') {
+      const n = this.#state.images.length;
+      const restored: Record<number, { hasPrev: boolean; prevQuad: Quad | undefined }> = {};
+      for (const [k, v] of Object.entries(parsed.warpUndo)) {
+        const idx = Number(k);
+        if (Number.isInteger(idx) && idx >= 0 && idx < n && v && typeof v.hasPrev === 'boolean') {
+          restored[idx] = { hasPrev: v.hasPrev, prevQuad: v.prevQuad };
+        }
+      }
+      this.#warpUndoSnapshots = restored;
     }
     const target = this.#state as unknown as Record<string, unknown>;
     for (const [key, value] of Object.entries(parsed.state)) {
@@ -941,6 +985,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   public set fade(value: number) {
     const parsed = Math.round(parseNumberClamped(value, 50, 0, 100));
     this.#state.fade = parsed;
+    this.#syncSequenceSelectionToFade(false);
     this.#ensureVisibleWarpTarget();
     this.#reclampPan();
     this.#reflectAttribute('fade', String(parsed));
@@ -1253,6 +1298,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
       case 'fade':
         this.#state.fade = Math.round(parseNumberClamped(value, 50, 0, 100));
+        this.#syncSequenceSelectionToFade(false);
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         break;
@@ -1753,6 +1799,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     // alt/label edits never strand a pending result
     const expectedIdentity = img.sourceIdentityKey;
     const expectedRequest = img.requestKey;
+    const expectedGeneration = img.generation;
     const win = this.ownerDocument.defaultView;
     const doc = this.ownerDocument;
     void detectImageAnimationAsync(url, {
@@ -1769,6 +1816,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         !cur ||
         cur.sourceIdentityKey !== expectedIdentity ||
         cur.requestKey !== expectedRequest ||
+        cur.generation !== expectedGeneration ||
         cur.animatedCheckedSrc !== url
       ) {
         return;
@@ -1946,6 +1994,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     img.status = 'loading';
     img.currentSrc = '';
     img.retryToken += 1;
+    img.generation = nextImageGeneration();
     img.requestKey = buildImageRequestKey(img, img.retryToken);
     this.#inspectAnimationsForDataset();
     this.#announce(`Retrying ${img.label}`);
@@ -1974,6 +2023,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #guardContinuousChange(key: string, prev: number, next: number, largeJump: number): boolean {
     const now = Date.now();
     const dir = Math.sign(next - prev);
+    if (dir === 0) return true;
     const last = this.#continuousDirections.get(key);
     const reversal =
       last !== undefined && last.dir !== 0 && dir !== 0 && dir !== last.dir && now - last.t < FLASH_WINDOW_MS;
@@ -2009,6 +2059,24 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ratio = Math.max(target / current, current / target);
     if (ratio < 1.5) return true;
     return this.#guardFrameReplacement();
+  }
+
+  /**
+   * Fade Sequence: the selection follows the dominant (nearest) stop shown by the slider, exactly
+   * as shortcuts/API/stepping do, without moving the alignment reference.
+   */
+  #syncSequenceSelectionToFade(emit = true): void {
+    const count = this.#state.images.length;
+    if (this.#state.mode !== 'fade' || this.#state.fadeScope !== 'sequence' || count <= 2) return;
+    const stop = clamp(Math.round((this.#state.fade / 100) * (count - 1)), 0, count - 1);
+    if (stop === this.#state.activeIndex) return;
+    this.#state.activeIndex = stop;
+    if (this.#state.compareIndex === stop) {
+      this.#state.compareIndex = (stop + 1) % count;
+    }
+    this.#reflectAttribute('active-index', String(this.#state.activeIndex));
+    this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
+    if (emit) this.#emitSelectionChange();
   }
 
   #guardFrameReplacement(): boolean {

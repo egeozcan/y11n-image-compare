@@ -59,17 +59,23 @@ describe('Pi Review Round 7 unit regressions', () => {
         headers: { 'content-type': 'image/png' },
       });
     }) as unknown as typeof fetch;
-    await detectImageAnimationAsync('https://cdn.example/a.png', {
+    await detectImageAnimationAsync('https://site.example/a.png', {
       referrerpolicy: 'no-referrer',
       fetchImpl: fakeFetch,
       baseHref: 'https://site.example/page',
       origin: 'https://site.example',
     });
     expect(calls[0]?.referrerPolicy).toBe('no-referrer');
-    expect(calls[0]?.mode).toBe('cors');
-    expect(calls[0]?.credentials).toBe('omit');
+    // Round 10: cross-origin sources are never fetched (CORS hides Vary) and stay unverified
+    const crossResult = await detectImageAnimationAsync('https://cdn.example/x.png', {
+      fetchImpl: fakeFetch,
+      baseHref: 'https://site.example/page',
+      origin: 'https://site.example',
+    });
+    expect(crossResult).toBe(true);
+    expect(calls).toHaveLength(1);
     // Invalid policies are never forwarded (would make fetch throw)
-    await detectImageAnimationAsync('https://cdn.example/b.png', {
+    await detectImageAnimationAsync('https://site.example/b.png', {
       referrerpolicy: 'nonsense',
       fetchImpl: fakeFetch,
       baseHref: 'https://site.example/page',

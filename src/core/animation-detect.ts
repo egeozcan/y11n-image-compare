@@ -113,12 +113,47 @@ export function isAnimatedWebpBytes(bytes: Uint8Array): boolean {
  * SMIL elements with any namespace prefix (e.g. `<s:animate>` with xmlns:s=SVG), CSS keyframes,
  * and CSS `animation` declarations all make an SVG animated.
  */
-export function isAnimatedSvgText(text: string): boolean {
+export function isAnimatedSvgText(raw: string): boolean {
+  // Normalize what the browser will see: XML character references (&#64; &#x61; &amp; ...) are
+  // expanded by the XML parser, and CSS escapes (\61 nimation, @\6b eyframes) by the CSS tokenizer.
+  // Pure string transforms only (no DOMParser), so this stays Trusted Types/CSP-safe.
+  const xml = decodeXmlReferences(raw);
+  const text = decodeCssEscapes(stripCssComments(xml));
   return (
-    /<\s*(?:[A-Za-z_][\w.-]*:)?(animate|animateTransform|animateMotion|animateColor|set)\b/i.test(text) ||
+    /<\s*(?:[A-Za-z_][\w.-]*:)?(animate|animateTransform|animateMotion|animateColor|set)\b/i.test(xml) ||
     /@(?:-webkit-)?keyframes\b/i.test(text) ||
     /\banimation(?:-name)?\s*:/i.test(text)
   );
+}
+
+function decodeXmlReferences(text: string): string {
+  const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  // Two passes cover &amp;#64; style double encoding inside CDATA-free attribute/text content
+  let out = text;
+  for (let pass = 0; pass < 2; pass++) {
+    out = out.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, ref: string) => {
+      if (ref[0] === '#') {
+        const code = ref[1] === 'x' || ref[1] === 'X' ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+      }
+      return named[ref.toLowerCase()] ?? m;
+    });
+  }
+  return out;
+}
+
+function stripCssComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+function decodeCssEscapes(text: string): string {
+  return text.replace(/\\(?:([0-9a-f]{1,6})\s?|([^\n0-9a-f]))/gi, (_m, hex: string | undefined, ch: string | undefined) => {
+    if (hex) {
+      const code = parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
+    }
+    return ch ?? '';
+  });
 }
 
 /** Detects AVIF image sequences (ISOBMFF `ftyp` major or compatible brand `avis`). */
@@ -319,6 +354,8 @@ export interface AnimationFetchContext {
   /** Natural size of the representation the <img> actually displays (for representation cross-checks). */
   expectedWidth?: number;
   expectedHeight?: number;
+  /** Deadline after which the source is reported unverified (default 4000 ms). */
+  timeoutMs?: number;
 }
 
 /** Accept header Chromium sends for <img> requests, so negotiated URLs return the same representation. */
@@ -355,6 +392,13 @@ export async function detectImageAnimationAsync(
       }
     }
 
+    // Cross-origin responses hide `Vary` (and other headers) behind CORS, so even a readable body
+    // cannot be proven to be the representation the <img> displays (e.g. Vary: Sec-Fetch-Dest).
+    // Keep such sources unverified (paused, Play available) unless the author declares them.
+    if (!sameOrigin) {
+      return true;
+    }
+
     // Mirror the <img> request's privacy settings: never disclose more referrer than the image did
     const init: RequestInit = { headers: { Accept: IMAGE_ACCEPT } };
     // HTML enumerated attribute: ASCII case-insensitive, NO trimming (" unsafe-url " is invalid)
@@ -364,6 +408,19 @@ export async function detectImageAnimationAsync(
       init.mode = 'cors';
       init.credentials = crossorigin === 'use-credentials' ? 'include' : 'omit';
     }
+    // A stalled inspection must not leave the image frozen without a Play control: time out to
+    // "unverified" so Play becomes available
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    if (controller) init.signal = controller.signal;
+    const timeoutMs = ctx.timeoutMs ?? 4000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => {
+        controller?.abort();
+        resolve('timeout');
+      }, timeoutMs);
+    });
+    const work = (async (): Promise<boolean> => {
     const res = await fetchFn(url, init);
     if (!res.ok) return fallbackMaybeAnimated;
     // Content negotiation means the bytes we read may not be the bytes the <img> displays: an
@@ -406,6 +463,13 @@ export async function detectImageAnimationAsync(
       }
     }
     return false;
+    })();
+    try {
+      const outcome = await Promise.race([work, timeout]);
+      return outcome === 'timeout' ? true : outcome;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   } catch {
     return fallbackMaybeAnimated;
   }

@@ -79,6 +79,11 @@ export interface ResolvedImage {
   loadRevision: number;
   sourceIdentityKey: string;
   requestKey: string;
+  /**
+   * Monotonic request generation: unique per load request, survives removal/re-addition of the same
+   * URL (never reused), preserved across metadata-only edits, bumped on every Retry.
+   */
+  generation: number;
   authorAnimated?: boolean;
   animated?: boolean;
   animatedCheckedSrc?: string;
