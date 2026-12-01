@@ -36,6 +36,10 @@ export interface PointerControllerCallbacks {
   onToggleStep: (direction: 1 | -1) => void;
   onSelectIndex: (index: number) => void;
   onCrosshairMove: (worldPt: Point2D | null) => void;
+  onToggleKeyboardCrosshair: () => void;
+  onMoveKeyboardCrosshair: (dx: number, dy: number) => void;
+  onCenterKeyboardCrosshair: () => void;
+  onExitKeyboardCrosshair: () => void;
   onWarpCornerSelect: (corner: WarpCornerKey) => void;
   onWarpDragStart: (corner: WarpCornerKey) => void;
   onWarpCornerPreview: (corner: WarpCornerKey, worldPt: Point2D) => void;
@@ -91,7 +95,13 @@ export class PointerController {
     startPointerWorld: Point2D;
     startCornerWorld: Point2D;
     handleEl: HTMLButtonElement;
+    moved: boolean;
   } | null = null;
+  private suppressNextWarpClick = false;
+
+  public isDraggingWarp(): boolean {
+    return this.warpDrag !== null;
+  }
 
   constructor(
     shadow: ShadowRoot,
@@ -411,7 +421,7 @@ export class PointerController {
 
   private readonly handleStagePointerLeave = (): void => {
     const state = this.cb.getState();
-    if (state.crosshairWorld !== null) {
+    if (!state.keyboardCrosshairActive && state.crosshairWorld !== null) {
       this.cb.onCrosshairMove(null);
     }
   };
@@ -456,6 +466,27 @@ export class PointerController {
     if (this.shadow.activeElement !== this.stageViewport) return;
     if (!canCompare(state)) return;
 
+    if (state.mode === 'side-by-side' && state.keyboardCrosshairActive) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.cb.onExitKeyboardCrosshair();
+        return;
+      }
+      if (e.key === 'Home') {
+        e.preventDefault();
+        this.cb.onCenterKeyboardCrosshair();
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const step = e.shiftKey ? 1 : 10;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        this.cb.onMoveKeyboardCrosshair(dx, dy);
+        return;
+      }
+    }
+
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       const stepPx = e.shiftKey ? KEYBOARD_PAN_FAST_STEP : KEYBOARD_PAN_STEP;
@@ -479,6 +510,13 @@ export class PointerController {
 
     if (!state.shortcutsEnabled) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    if ((e.key === 'c' || e.key === 'C') && state.mode === 'side-by-side') {
+      e.preventDefault();
+      if (e.repeat) return;
+      this.cb.onToggleKeyboardCrosshair();
+      return;
+    }
 
     if (e.key === '+' || e.key === '=') {
       e.preventDefault();
@@ -524,11 +562,20 @@ export class PointerController {
     const corner = target.dataset['corner'] as WarpCornerKey | undefined;
     if (!corner) return;
     e.stopPropagation();
+    if (this.suppressNextWarpClick) {
+      this.suppressNextWarpClick = false;
+      return;
+    }
     this.cb.onWarpCornerSelect(corner);
   };
 
   private readonly handleWarpPointerDown = (e: PointerEvent): void => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // Enforce strictly one active pointer and one immutable snapshot per warp gesture
+    if (this.warpDrag) {
+      e.stopPropagation();
+      return;
+    }
     const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('.warp-handle') : null;
     if (!target) return;
 
@@ -536,6 +583,7 @@ export class PointerController {
     if (!corner) return;
 
     e.stopPropagation();
+    this.suppressNextWarpClick = false;
     const state = this.cb.getState();
     const paneIndex = state.mode === 'side-by-side' ? state.warpTargetIndex : undefined;
     const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
@@ -548,7 +596,7 @@ export class PointerController {
     const currentCorner = quad[CORNER_INDEX[corner]];
     const startCornerWorld = { x: currentCorner.x + offset.x, y: currentCorner.y + offset.y };
 
-    // Snapshot before drag so pointercancel / lostpointercapture / Escape restores cleanly
+    // Snapshot before drag so out-of-stage release / pointercancel / lostpointercapture / Escape restores cleanly
     this.cb.onWarpDragStart(corner);
     this.warpDrag = {
       pointerId: e.pointerId,
@@ -557,6 +605,7 @@ export class PointerController {
       startPointerWorld,
       startCornerWorld,
       handleEl: target,
+      moved: false,
     };
     try {
       target.setPointerCapture(e.pointerId);
@@ -584,6 +633,9 @@ export class PointerController {
     // Preserve the exact grab point relative to handle center
     const deltaX = currentPointerWorld.x - this.warpDrag.startPointerWorld.x;
     const deltaY = currentPointerWorld.y - this.warpDrag.startPointerWorld.y;
+    if (Math.hypot(deltaX, deltaY) > 0.5) {
+      this.warpDrag.moved = true;
+    }
     this.cb.onWarpCornerPreview(this.warpDrag.corner, {
       x: Math.round(this.warpDrag.startCornerWorld.x + deltaX - offset.x),
       y: Math.round(this.warpDrag.startCornerWorld.y + deltaY - offset.y),
@@ -593,7 +645,7 @@ export class PointerController {
   private readonly handleWarpPointerUp = (e: PointerEvent): void => {
     if (!this.warpDrag || this.warpDrag.pointerId !== e.pointerId) return;
     e.stopPropagation();
-    const { corner, handleEl } = this.warpDrag;
+    const { corner, handleEl, paneIndex, moved } = this.warpDrag;
     this.warpDrag = null;
     try {
       if (handleEl.hasPointerCapture(e.pointerId)) {
@@ -602,7 +654,34 @@ export class PointerController {
     } catch {
       // Ignore
     }
-    this.cb.onWarpDragCommit(corner);
+
+    // WCAG 2.5.2 Pointer Cancellation: releasing outside the stage viewport aborts selection & geometry
+    const state = this.cb.getState();
+    const vpEl =
+      state.mode === 'side-by-side' && paneIndex !== undefined
+        ? (this.renderer.getPaneViewport(paneIndex) ?? this.stageViewport)
+        : this.stageViewport;
+    const vpRect = vpEl.getBoundingClientRect();
+    const releasedInside =
+      vpRect.width === 0 ||
+      (e.clientX >= vpRect.left &&
+        e.clientX <= vpRect.right &&
+        e.clientY >= vpRect.top &&
+        e.clientY <= vpRect.bottom);
+
+    if (!releasedInside) {
+      this.suppressNextWarpClick = true;
+      this.cb.onWarpDragCancel();
+      this.cb.onDraggingChange(false);
+      return;
+    }
+
+    if (moved) {
+      this.cb.onWarpDragCommit(corner);
+    } else {
+      this.cb.onWarpCornerSelect(corner);
+      this.cb.onWarpDragCommit(corner);
+    }
     this.cb.onDraggingChange(false);
   };
 
@@ -611,6 +690,7 @@ export class PointerController {
     e.stopPropagation();
     const { handleEl } = this.warpDrag;
     this.warpDrag = null;
+    this.suppressNextWarpClick = true;
     try {
       if (handleEl.hasPointerCapture(e.pointerId)) {
         handleEl.releasePointerCapture(e.pointerId);
@@ -625,6 +705,7 @@ export class PointerController {
   private readonly handleWarpLostCapture = (e: PointerEvent): void => {
     if (!this.warpDrag || this.warpDrag.pointerId !== e.pointerId) return;
     this.warpDrag = null;
+    this.suppressNextWarpClick = true;
     this.cb.onWarpDragCancel();
     this.cb.onDraggingChange(false);
   };

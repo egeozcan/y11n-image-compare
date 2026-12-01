@@ -1,7 +1,8 @@
 import type { DiffRegionSummary, Dimensions, ImagePlacement } from '../types';
+import { invertHomography3x3, parseCssMatrix3d } from './homography';
 
 const MAX_DIFF_EDGE = 512;
-const CHANNEL_THRESHOLD = 4; // ignore 1-3 bit rounding noise
+const MAX_WARP_DIFF_EDGE = 256;
 
 const REGION_NAMES = [
   'top-left',
@@ -23,12 +24,96 @@ export interface DiffMetricsResult {
 }
 
 /**
- * Computes a downscaled (<= 512px) offscreen pixel-difference summary AND a 3x3
- * spatial region breakdown (WCAG 1.1.1 text alternative for the visual difference map)
- * between two loaded HTMLImageElements.
+ * Renders a source image onto an opaque black-matted sample buffer, supporting
+ * both affine (translate/scale) and 4-corner projective homography (`matrix3d`) warps.
+ */
+function renderMattedLayer(
+  img: HTMLImageElement,
+  width: number,
+  height: number,
+  scale: number,
+  placement?: ImagePlacement,
+): Uint8ClampedArray | null {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, width, height);
+
+  if (placement?.matrix3d) {
+    const h = parseCssMatrix3d(placement.matrix3d);
+    const invH = h ? invertHomography3x3(h) : null;
+    if (!invH) return null;
+
+    // Sample source image at bounded resolution for fast software inverse-homography warp
+    const srcCanvas = document.createElement('canvas');
+    const srcMaxEdge = 512;
+    const srcScale = Math.min(1, srcMaxEdge / Math.max(1, placement.width, placement.height));
+    const srcW = Math.max(1, Math.round(placement.width * srcScale));
+    const srcH = Math.max(1, Math.round(placement.height * srcScale));
+    srcCanvas.width = srcW;
+    srcCanvas.height = srcH;
+    const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+    if (!srcCtx) return null;
+
+    // Draw image with alpha preserved so we composite onto black in destination space cleanly
+    srcCtx.clearRect(0, 0, srcW, srcH);
+    srcCtx.drawImage(img, 0, 0, srcW, srcH);
+    const srcData = srcCtx.getImageData(0, 0, srcW, srcH).data;
+
+    const dstImageData = ctx.getImageData(0, 0, width, height);
+    const dst = dstImageData.data;
+    const invScale = 1 / scale;
+
+    for (let y = 0; y < height; y++) {
+      const wy = (y + 0.5) * invScale;
+      for (let x = 0; x < width; x++) {
+        const wx = (x + 0.5) * invScale;
+        const w = invH[6] * wx + invH[7] * wy + invH[8];
+        if (Math.abs(w) < 1e-9) continue;
+        const sx = (invH[0] * wx + invH[1] * wy + invH[2]) / w;
+        const sy = (invH[3] * wx + invH[4] * wy + invH[5]) / w;
+        if (sx < 0 || sx >= placement.width || sy < 0 || sy >= placement.height) continue;
+
+        const px = Math.min(srcW - 1, Math.max(0, Math.floor(sx * srcScale)));
+        const py = Math.min(srcH - 1, Math.max(0, Math.floor(sy * srcScale)));
+        const si = (py * srcW + px) * 4;
+        const a = srcData[si + 3]! / 255;
+        const di = (y * width + x) * 4;
+        // Source-over onto opaque black matte
+        dst[di] = Math.round(srcData[si]! * a);
+        dst[di + 1] = Math.round(srcData[si + 1]! * a);
+        dst[di + 2] = Math.round(srcData[si + 2]! * a);
+        dst[di + 3] = 255;
+      }
+    }
+    return dst;
+  }
+
+  if (placement) {
+    ctx.save();
+    ctx.translate(placement.x * scale, placement.y * scale);
+    ctx.scale(placement.scaleX * scale, placement.scaleY * scale);
+    ctx.drawImage(img, 0, 0, placement.width, placement.height);
+    ctx.restore();
+  } else {
+    ctx.drawImage(img, 0, 0, width, height);
+  }
+
+  return ctx.getImageData(0, 0, width, height).data;
+}
+
+/**
+ * Computes an offscreen pixel-difference summary AND a 3x3 spatial region breakdown
+ * (WCAG 1.1.1 text alternative for the visual difference map) between two loaded
+ * HTMLImageElements — including 4-corner projective warps.
  *
  * Uses the exact same reference-frame extent and independently black-matted input surfaces
- * as the visual CSS Difference stage so transparent and mismatched images stay in parity.
+ * as the visual CSS Difference stage, and uses exact non-zero channel difference so
+ * subtle differences amplified by Gain are never falsely reported as pixel-identical.
  */
 export function computePixelDiffMetrics(
   imgA: HTMLImageElement | null,
@@ -36,6 +121,7 @@ export function computePixelDiffMetrics(
   ref?: Dimensions,
   placementA?: ImagePlacement,
   placementB?: ImagePlacement,
+  diffGain = 1,
 ): DiffMetricsResult {
   const empty: DiffMetricsResult = {
     percentChanged: null,
@@ -58,64 +144,22 @@ export function computePixelDiffMetrics(
 
   if (typeof document === 'undefined') return empty;
 
-  if (placementA?.matrix3d || placementB?.matrix3d) {
-    return {
-      percentChanged: null,
-      unavailableReason: 'Visual diff only (4-corner warp)',
-      spatialSummary: 'Visual difference map with 4-corner warp active; numeric breakdown unavailable.',
-      regions: [],
-    };
-  }
-
   try {
+    const hasWarp = Boolean(placementA?.matrix3d || placementB?.matrix3d);
+    const maxEdge = hasWarp ? MAX_WARP_DIFF_EDGE : MAX_DIFF_EDGE;
     const baseW = ref ? Math.max(1, ref.width) : Math.max(imgA.naturalWidth, imgB.naturalWidth);
     const baseH = ref ? Math.max(1, ref.height) : Math.max(imgA.naturalHeight, imgB.naturalHeight);
-    const scale = Math.min(1, MAX_DIFF_EDGE / Math.max(baseW, baseH));
+    const scale = Math.min(1, maxEdge / Math.max(baseW, baseH));
     const width = Math.max(1, Math.round(baseW * scale));
     const height = Math.max(1, Math.round(baseH * scale));
+    const wasDownsampled = width < Math.round(baseW) || height < Math.round(baseH);
 
-    const canvasA = document.createElement('canvas');
-    canvasA.width = width;
-    canvasA.height = height;
-    const ctxA = canvasA.getContext('2d', { willReadFrequently: true });
-
-    const canvasB = document.createElement('canvas');
-    canvasB.width = width;
-    canvasB.height = height;
-    const ctxB = canvasB.getContext('2d', { willReadFrequently: true });
-
-    if (!ctxA || !ctxB) return empty;
-
-    // Independently flatten each input onto opaque black inside the shared reference frame
-    ctxA.fillStyle = '#000000';
-    ctxA.fillRect(0, 0, width, height);
-    ctxB.fillStyle = '#000000';
-    ctxB.fillRect(0, 0, width, height);
-
-    if (placementA) {
-      ctxA.save();
-      ctxA.translate(placementA.x * scale, placementA.y * scale);
-      ctxA.scale(placementA.scaleX * scale, placementA.scaleY * scale);
-      ctxA.drawImage(imgA, 0, 0, placementA.width, placementA.height);
-      ctxA.restore();
-    } else {
-      ctxA.drawImage(imgA, 0, 0, width, height);
-    }
-
-    if (placementB) {
-      ctxB.save();
-      ctxB.translate(placementB.x * scale, placementB.y * scale);
-      ctxB.scale(placementB.scaleX * scale, placementB.scaleY * scale);
-      ctxB.drawImage(imgB, 0, 0, placementB.width, placementB.height);
-      ctxB.restore();
-    } else {
-      ctxB.drawImage(imgB, 0, 0, width, height);
-    }
-
-    const dataA = ctxA.getImageData(0, 0, width, height).data;
-    const dataB = ctxB.getImageData(0, 0, width, height).data;
+    const dataA = renderMattedLayer(imgA, width, height, scale, placementA);
+    const dataB = renderMattedLayer(imgB, width, height, scale, placementB);
+    if (!dataA || !dataB) return empty;
 
     let changed = 0;
+    let maxChannelDelta = 0;
     const totalPixels = width * height;
     const regionChanged = new Uint32Array(9);
     const regionTotal = new Uint32Array(9);
@@ -131,14 +175,13 @@ export function computePixelDiffMetrics(
         const dr = Math.abs(dataA[i]! - dataB[i]!);
         const dg = Math.abs(dataA[i + 1]! - dataB[i + 1]!);
         const db = Math.abs(dataA[i + 2]! - dataB[i + 2]!);
-        const da = Math.abs(dataA[i + 3]! - dataB[i + 3]!);
+        const pixelMax = Math.max(dr, dg, db);
 
-        if (
-          dr > CHANNEL_THRESHOLD ||
-          dg > CHANNEL_THRESHOLD ||
-          db > CHANNEL_THRESHOLD ||
-          da > CHANNEL_THRESHOLD
-        ) {
+        if (pixelMax > maxChannelDelta) {
+          maxChannelDelta = pixelMax;
+        }
+
+        if (pixelMax > 0) {
           changed++;
           regionChanged[cell] = regionChanged[cell]! + 1;
         }
@@ -157,14 +200,28 @@ export function computePixelDiffMetrics(
       .sort((a, b) => b.percentChanged - a.percentChanged)
       .slice(0, 3);
 
-    const spatialSummary =
-      percentChanged === 0
-        ? '0% changed; images appear pixel-identical within the compared frame.'
-        : hottest.length > 0
-          ? `${percentChanged}% changed overall; most differences in ${hottest
-              .map((r) => `${r.region} (${r.percentChanged}%)`)
-              .join(', ')}.`
-          : `${percentChanged}% changed overall.`;
+    const sampleQualifier = wasDownsampled
+      ? ` (sampled at ${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)})`
+      : '';
+    const gainNote =
+      diffGain > 1 && maxChannelDelta > 0
+        ? ` Max channel delta ${maxChannelDelta}/255 (amplified ${diffGain}×).`
+        : maxChannelDelta > 0
+          ? ` Max channel delta ${maxChannelDelta}/255.`
+          : '';
+
+    let spatialSummary: string;
+    if (changed === 0) {
+      spatialSummary = wasDownsampled
+        ? `0% changed in the ${width}×${height} sampled preview of ${Math.round(baseW)}×${Math.round(baseH)} (fine sub-pixel differences may remain at full resolution).`
+        : '0% changed; no RGB channel differences detected across the compared frame.';
+    } else if (hottest.length > 0) {
+      spatialSummary = `${percentChanged}% changed${sampleQualifier}; most differences in ${hottest
+        .map((r) => `${r.region} (${r.percentChanged}%)`)
+        .join(', ')}.${gainNote}`;
+    } else {
+      spatialSummary = `${percentChanged}% changed${sampleQualifier}.${gainNote}`;
+    }
 
     return {
       percentChanged,
@@ -175,8 +232,8 @@ export function computePixelDiffMetrics(
   } catch {
     return {
       percentChanged: null,
-      unavailableReason: 'Visual diff only (cross-origin)',
-      spatialSummary: 'Visual difference map active; pixel metrics unavailable due to cross-origin restrictions.',
+      unavailableReason: 'Cross-origin (CORS required for pixel metrics)',
+      spatialSummary: null,
       regions: [],
     };
   }

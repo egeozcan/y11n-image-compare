@@ -424,4 +424,169 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
     document.body.append(aliasEl);
     expect(aliasEl.shadowRoot).not.toBeNull();
   });
+
+  it('enforces Toggle Pair A↔B integrity against number shortcuts and programmatic activeIndex', () => {
+    const el = createComponent();
+    el.images = Array.from({ length: 6 }, (_, i) => ({
+      src: i % 2 === 0 ? DATA_IMG_A : DATA_IMG_B,
+      alt: `Frame ${i + 1}`,
+      label: `Frame ${i + 1}`,
+    }));
+    const shadow = el.shadowRoot!;
+    el.mode = 'toggle';
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-scope"]')!.click();
+
+    // Pressing '3' while Pair A↔B Only (1 and 2) is active must NOT display Frame 3
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    viewport.focus();
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true }));
+    expect(el.activeIndex).toBe(0);
+
+    // Programmatic activeIndex = 1 flips to Pair B without rewriting compareIndex to Frame 3
+    el.activeIndex = 1;
+    expect(el.activeIndex).toBe(1);
+    expect(el.compareIndex).toBe(1);
+    expect(shadow.querySelector<HTMLSelectElement>('[data-ref="select-base"]')!.value).toBe('0');
+    expect(shadow.querySelector<HTMLSelectElement>('[data-ref="select-compare"]')!.value).toBe('1');
+  });
+
+  it('reveals warp target in Fade/Onion at 0%, keeps zoomOut monotonic, and quantizes fractional settings', () => {
+    const el = createComponent();
+    el.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+      { src: DATA_IMG_A, alt: 'C', label: 'C' },
+    ];
+    const shadow = el.shadowRoot!;
+    el.mode = 'fade';
+    el.fade = 0;
+    el.fit = 'warp';
+    const warpTarget = shadow.querySelector<HTMLSelectElement>('[data-ref="warp-target-select"]')!;
+    warpTarget.value = '2';
+    warpTarget.dispatchEvent(new Event('change'));
+    expect(el.compareIndex).toBe(2);
+    expect(el.fade).toBeGreaterThan(0);
+
+    // Monotonic zoomOut from 0.125 must NOT jump up to Fit (~0.66)
+    el.zoom = 0.125;
+    el.zoomOut();
+    expect(el.zoom).toBeLessThanOrEqual(0.125);
+    expect(el.zoom).toBeCloseTo(0.1, 3);
+
+    // Fractional settings quantize consistently at the state boundary
+    el.diffGain = 1.4;
+    expect(el.diffGain).toBe(1);
+    expect(el.getAttribute('diff-gain')).toBe('1');
+    el.fade = 33.6;
+    expect(el.fade).toBe(34);
+    expect(el.getAttribute('fade')).toBe('34');
+  });
+
+  it('guards queued retries against newer replacements, persists declarative retry overrides, and resets Onion visibility on replacement', async () => {
+    // 1. Declarative retry override survives unrelated sibling alt mutation
+    const el = document.createElement('y11n-image-compare') as Y11nImageCompare;
+    el.innerHTML = `
+      <img src="https://broken.invalid/a.png" alt="First" />
+      <figure><img src="${DATA_IMG_B}" alt="Second" /><figcaption>Original caption</figcaption></figure>
+    `;
+    document.body.append(el);
+    const shadow = el.shadowRoot!;
+    const pane0Img = shadow.querySelector<HTMLImageElement>('.sbs-pane[data-pane-index="0"] img')!;
+    pane0Img.dispatchEvent(new Event('error'));
+    el.addEventListener('y11n-retry', (e) => {
+      (e as CustomEvent).detail.setSrc(DATA_IMG_A);
+    });
+    shadow.querySelector<HTMLButtonElement>('.sbs-pane[data-pane-index="0"] .error-card button')!.click();
+    expect(el.images[0]!.src).toBe(DATA_IMG_A);
+
+    // Edit sibling's alt AND figcaption text node -> repaired image stays DATA_IMG_A and caption updates!
+    const secondImg = el.querySelectorAll('img')[1]!;
+    secondImg.setAttribute('alt', 'Second Updated');
+    const figcap = el.querySelector('figcaption')!;
+    figcap.firstChild!.nodeValue = 'Updated caption';
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(el.images[0]!.src).toBe(DATA_IMG_A);
+    expect(el.images[1]!.label).toBe('Updated caption');
+
+    // 2. Queued retry does NOT overwrite an image replaced in the same turn
+    const el2 = createComponent();
+    el2.images = [
+      { src: 'https://broken.invalid/old.png', alt: 'Old', label: 'Old' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+    ];
+    const s2 = el2.shadowRoot!;
+    const oldImg = s2.querySelector<HTMLImageElement>('.sbs-pane[data-pane-index="0"] img')!;
+    oldImg.dispatchEvent(new Event('error'));
+    s2.querySelector<HTMLButtonElement>('.sbs-pane[data-pane-index="0"] .error-card button')!.click();
+    el2.images = [
+      { src: DATA_IMG_A, alt: 'New', label: 'New' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+    ];
+    await Promise.resolve();
+    expect(oldImg.getAttribute('src')).toBe(DATA_IMG_A);
+
+    // 3. Onion visibility resets when source changes at same index
+    el2.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: DATA_IMG_B, alt: 'B', label: 'B' },
+      { src: DATA_IMG_A, alt: 'C', label: 'C' },
+    ];
+    el2.mode = 'onion-skin';
+    s2.querySelector<HTMLButtonElement>('[data-action="toggle-onion-scope"]')!.click();
+    const cb = s2.querySelector<HTMLInputElement>('[data-ref="onion-layers"] label:not([hidden]) input[type="checkbox"]')!;
+    cb.checked = false;
+    cb.dispatchEvent(new Event('change'));
+    expect(cb.checked).toBe(false);
+
+    el2.images = [
+      { src: DATA_IMG_A, alt: 'A', label: 'A' },
+      { src: `${DATA_IMG_B}#v2`, alt: 'B2', label: 'B2' },
+      { src: DATA_IMG_A, alt: 'C', label: 'C' },
+    ];
+    const cbAfter = s2.querySelector<HTMLInputElement>('[data-ref="onion-layers"] label:not([hidden]) input[type="checkbox"]')!;
+    expect(cbAfter.checked).toBe(true);
+  });
+
+  it('preserves pending activeIndex with 1 image, reflects shrunk active-index, toggles Side-by-Side Labels, and deduplicates light-DOM insert events', async () => {
+    const el = createComponent();
+    el.images = [{ src: DATA_IMG_A, alt: 'Only 1', label: 'Only 1' }];
+    el.activeIndex = 2;
+    el.images = [
+      { src: DATA_IMG_A, alt: '1', label: '1' },
+      { src: DATA_IMG_B, alt: '2', label: '2' },
+      { src: DATA_IMG_A, alt: '3', label: '3' },
+    ];
+    expect(el.activeIndex).toBe(2);
+    expect(el.getAttribute('active-index')).toBe('2');
+
+    // Shrink 3 -> 2 reflects updated active-index attribute
+    el.images = [
+      { src: DATA_IMG_A, alt: '1', label: '1' },
+      { src: DATA_IMG_B, alt: '2', label: '2' },
+    ];
+    expect(el.activeIndex).toBe(1);
+    expect(el.getAttribute('active-index')).toBe('1');
+
+    // Labels toggle hides Side-by-Side pane headers while keeping accessible pane label
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-labels"]')!.click();
+    expect(shadow.querySelector<HTMLElement>('.sbs-pane-header')!.hidden).toBe(true);
+
+    // Deduplicated y11n-images-change on single append() of 2 Light DOM images
+    const el3 = createComponent();
+    let changeEvents = 0;
+    el3.addEventListener('y11n-images-change', () => {
+      changeEvents++;
+    });
+    const img1 = document.createElement('img');
+    img1.src = DATA_IMG_A;
+    img1.alt = 'One';
+    const img2 = document.createElement('img');
+    img2.src = DATA_IMG_B;
+    img2.alt = 'Two';
+    el3.append(img1, img2);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(changeEvents).toBe(1);
+  });
 });

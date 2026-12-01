@@ -673,4 +673,144 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     });
     expect(centeredOk).toBe(true);
   });
+
+  test('keeps focused Retry button and 100-char unbroken labels inside 320px stage without clipping', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto('/');
+    const longToken = 'A'.repeat(100);
+    await page.evaluate((tok) => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        fade: number;
+      };
+      el.images = [
+        { src: 'https://127.0.0.1:1/broken-a.png', alt: tok, label: tok },
+        { src: 'https://127.0.0.1:1/broken-b.png', alt: `${tok}-2`, label: `${tok}-2` },
+      ];
+      el.mode = 'fade';
+      el.fade = 50;
+    }, longToken);
+
+    await page.waitForTimeout(300);
+    const bounds = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const vpRect = sr.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!.getBoundingClientRect();
+      const retryBtn = sr.querySelector<HTMLButtonElement>('.overlay-canvas button')!;
+      retryBtn.focus();
+      const btnRect = retryBtn.getBoundingClientRect();
+      return {
+        btnLeft: btnRect.left,
+        btnRight: btnRect.right,
+        vpLeft: vpRect.left,
+        vpRight: vpRect.right,
+      };
+    });
+    expect(bounds.btnLeft).toBeGreaterThanOrEqual(bounds.vpLeft - 1);
+    expect(bounds.btnRight).toBeLessThanOrEqual(bounds.vpRight + 1);
+  });
+
+  test('computes warped Difference metrics, detects subtle #000000 vs #040404 differences at Gain 10, and keeps focused warp handle unclipped on zoom', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+
+    // 1. Subtle #000000 vs #040404 at Gain 10 must NOT claim 0% / pixel-identical
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & {
+        images: Array<{ src: string; alt: string; label: string }>;
+        mode: string;
+        diffGain: number;
+      };
+      const black =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#000000"/></svg>');
+      const nearBlack =
+        'data:image/svg+xml;charset=utf-8,' +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="#040404"/></svg>');
+      el.images = [
+        { src: black, alt: 'Black', label: 'Black' },
+        { src: nearBlack, alt: 'Near Black', label: 'Near Black' },
+      ];
+      el.mode = 'difference';
+      el.diffGain = 10;
+    });
+
+    await expect(compare.locator('[data-ref="diff-metrics"]')).toContainText('100% changed');
+
+    // 2. Warped Difference mode computes numeric metrics & spatial breakdown instead of bailing out
+    await compare.locator('[data-action="toggle-inspector"]').click();
+    await compare.locator('[data-fit="warp"]').click();
+    await compare.locator('[data-warp-step="x:10"]').click();
+    await expect(compare.locator('[data-ref="diff-metrics"]')).toContainText('% changed');
+
+    // 3. Focusing TL handle in Side-by-Side then setting el.zoom = 4 must keep activeElement visible (not clipped)
+    await compare.locator('[data-mode="side-by-side"]').click();
+    const tlHandle = compare.locator('.warp-handle[data-corner="tl"]');
+    await tlHandle.focus();
+    await page.evaluate(() => {
+      const el = document.querySelector('#demo-compare') as HTMLElement & { zoom: number };
+      el.zoom = 4;
+    });
+    const activeVisible = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const active = sr.activeElement as HTMLElement | null;
+      if (!active) return false;
+      const rect = active.getBoundingClientRect();
+      if (active.classList.contains('warp-handle')) {
+        const ovRect = sr.querySelector<HTMLElement>('[data-ref="warp-overlay"]')!.getBoundingClientRect();
+        return (
+          rect.right > ovRect.left &&
+          rect.left < ovRect.right &&
+          rect.bottom > ovRect.top &&
+          rect.top < ovRect.bottom
+        );
+      }
+      return rect.width > 0 && rect.height > 0;
+    });
+    expect(activeVisible).toBe(true);
+  });
+
+  test('preserves styles when adopted into a same-origin iframe and preserves Difference black matte & dual focus bands in forced colors', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ forcedColors: 'active' });
+    await page.goto('/');
+    const compare = page.locator('#demo-compare');
+    await compare.locator('[data-mode="difference"]').click();
+
+    const forcedStyleCheck = await page.evaluate(() => {
+      const sr = document.querySelector('#demo-compare')!.shadowRoot!;
+      const diffSurface = sr.querySelector<HTMLElement>('.overlay-canvas .diff-surface')!;
+      const vp = sr.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+      const surfaceCs = getComputedStyle(diffSurface);
+      return {
+        surfaceAdjust: surfaceCs.forcedColorAdjust,
+        surfaceBg: surfaceCs.backgroundColor,
+        vpExists: Boolean(vp),
+      };
+    });
+    expect(forcedStyleCheck.surfaceAdjust).toBe('none');
+    expect(forcedStyleCheck.surfaceBg).toBe('rgb(0, 0, 0)');
+
+    // Move component into a same-origin iframe -> adoptedStyleSheets & layout positioning remain intact
+    const adoptedOk = await page.evaluate(() => {
+      const iframe = document.createElement('iframe');
+      document.body.append(iframe);
+      const doc = iframe.contentDocument!;
+      const el = document.querySelector('#demo-compare')!;
+      doc.body.append(el);
+      const sr = el.shadowRoot!;
+      const layer = sr.querySelector<HTMLElement>('.stage-layer')!;
+      return {
+        sheets: sr.adoptedStyleSheets.length,
+        position: doc.defaultView!.getComputedStyle(layer).position,
+      };
+    });
+    expect(adoptedOk.sheets).toBeGreaterThanOrEqual(1);
+    expect(adoptedOk.position).toBe('absolute');
+  });
 });

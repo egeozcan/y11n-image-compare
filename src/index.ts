@@ -5,6 +5,7 @@ export {
   computeCssMatrix3d,
   computeHomography,
   createDefaultQuad,
+  invertHomography3x3,
   isValidConvexQuad,
   parseCssMatrix3d,
   projectPoint,
@@ -40,6 +41,7 @@ export type {
   ImageLoadStatus,
   ImageOffset,
   ImagePlacement,
+  OffsetFieldError,
   OnionScope,
   Point2D,
   Quad,
@@ -48,10 +50,12 @@ export type {
   ToggleScope,
   ViewportTransform,
   WarpCornerKey,
+  WarpFieldError,
 } from './types';
 export {
   MAX_IMAGES,
   MAX_OFFSET,
+  MAX_WARP_COORD,
   MAX_ZOOM,
   MIN_IMAGES,
   MIN_OFFSET,

@@ -98,6 +98,7 @@ export function getComponentTemplate(): HTMLTemplateElement {
           <!-- Side-by-Side Controls -->
           <div class="mode-bar-section" data-panel="side-by-side">
             <button type="button" class="btn btn-compact" data-action="toggle-crosshair" aria-pressed="true">Sync Crosshair</button>
+            <button type="button" class="btn btn-compact" data-action="toggle-keyboard-crosshair" data-ref="keyboard-crosshair-btn" aria-pressed="false">Crosshair Cursor</button>
             <button type="button" class="btn btn-compact" data-action="toggle-crisp" aria-pressed="false">Crisp Pixels</button>
             <button type="button" class="btn btn-compact" data-action="toggle-wheel-zoom" aria-pressed="false" title="Allow plain scroll wheel to zoom instead of scrolling the page">Wheel Zoom</button>
           </div>
@@ -169,7 +170,7 @@ export function getComponentTemplate(): HTMLTemplateElement {
       <div class="workspace">
         <div class="stage-shell" part="stage">
           <p id="y11n-stage-instructions" class="visually-hidden">
-            Interactive comparison viewport. When focused, use arrow keys to pan, plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.
+            Interactive comparison viewport. When focused, use arrow keys to pan (or press C in Side-by-Side mode to enter keyboard crosshair cursor mode, move with arrows, and Escape to exit), plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.
           </p>
 
           <!-- Focusable Interactive Viewport -->
@@ -270,6 +271,7 @@ export function getComponentTemplate(): HTMLTemplateElement {
               <button type="button" class="btn btn-compact" data-offset-step="y:1" aria-label="+1 Y offset pixel">+1</button>
               <button type="button" class="btn btn-compact" data-offset-step="y:10" aria-label="+10 Y offset pixels">+10</button>
             </div>
+            <p id="y11n-offset-error" class="inline-warning" data-ref="offset-error" hidden></p>
             <button type="button" class="btn btn-compact" data-action="reset-offsets">Reset Offsets</button>
           </fieldset>
 
@@ -316,6 +318,7 @@ export function getComponentTemplate(): HTMLTemplateElement {
             </div>
             <p id="y11n-warp-error" class="inline-warning" data-ref="warp-error" hidden></p>
             <div class="segmented-wrap">
+              <button type="button" class="btn btn-compact" data-action="undo-warp" data-ref="undo-warp-btn" disabled>Undo</button>
               <button type="button" class="btn btn-compact" data-action="reset-selected-warp">Reset Target Warp</button>
               <button type="button" class="btn btn-compact" data-action="reset-all-warps">Reset All</button>
             </div>
@@ -359,7 +362,8 @@ export function getComponentTemplate(): HTMLTemplateElement {
             </tr>
           </thead>
           <tbody>
-            <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Pan viewport (hold <kbd>Shift</kbd> for faster pan)</td></tr>
+            <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Pan viewport (hold <kbd>Shift</kbd> for faster pan), or move inspection crosshair when Crosshair Cursor is active</td></tr>
+            <tr><td><kbd>c</kbd> / <kbd>Escape</kbd></td><td>Toggle / exit keyboard inspection crosshair in Side-by-Side mode (<kbd>Home</kbd> centers, <kbd>Shift</kbd>+Arrow moves 1px)</td></tr>
             <tr><td><kbd>+</kbd> / <kbd>-</kbd></td><td>Zoom in / Zoom out</td></tr>
             <tr><td><kbd>0</kbd> / <kbd>f</kbd> / <kbd>a</kbd></td><td>Reset view / Fit to stage / Actual 100%</td></tr>
             <tr><td><kbd>1</kbd>–<kbd>6</kbd></td><td>Jump directly to Image 1–6</td></tr>

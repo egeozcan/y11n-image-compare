@@ -1,7 +1,7 @@
-import type { Point2D, Quad } from '../types';
+import { MAX_WARP_COORD, type Point2D, type Quad } from '../types';
 
 const EPSILON = 1e-12;
-const MIN_QUAD_AREA = 16; // minimum 4x4 px area to avoid degenerate matrices
+const DEFAULT_MIN_QUAD_AREA = 16; // default floor for standard images; scale-aware callers pass smaller minArea for tiny images
 const MAX_CORNER_ERROR_PX = 0.5;
 
 /** Returns the default unwarped destination quad matching the full reference frame. */
@@ -28,12 +28,17 @@ function cross2D(a: Point2D, b: Point2D, c: Point2D): number {
 }
 
 /**
- * Validates that a 4-corner quad is finite, strictly convex, non-self-intersecting,
- * and has non-degenerate area.
+ * Validates that a 4-corner quad is finite, within supported coordinate bounds,
+ * strictly convex, non-self-intersecting, and has non-degenerate area.
  */
-export function isValidConvexQuad(quad: Quad): boolean {
+export function isValidConvexQuad(quad: Quad, minArea = DEFAULT_MIN_QUAD_AREA): boolean {
   for (const pt of quad) {
-    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+    if (
+      !Number.isFinite(pt.x) ||
+      !Number.isFinite(pt.y) ||
+      Math.abs(pt.x) > MAX_WARP_COORD ||
+      Math.abs(pt.y) > MAX_WARP_COORD
+    ) {
       return false;
     }
   }
@@ -44,17 +49,19 @@ export function isValidConvexQuad(quad: Quad): boolean {
     const p2 = quad[(i + 1) % 4]!;
     area2 += p1.x * p2.y - p2.x * p1.y;
   }
-  if (Math.abs(area2) * 0.5 < MIN_QUAD_AREA) {
+  const area = Math.abs(area2) * 0.5;
+  if (area < minArea) {
     return false;
   }
 
+  const minCross = Math.max(1e-6, area * 1e-5);
   let sign = 0;
   for (let i = 0; i < 4; i++) {
     const a = quad[i]!;
     const b = quad[(i + 1) % 4]!;
     const c = quad[(i + 2) % 4]!;
     const cp = cross2D(a, b, c);
-    if (Math.abs(cp) < 1e-3) {
+    if (Math.abs(cp) < minCross) {
       return false;
     }
     const currentSign = cp > 0 ? 1 : -1;
@@ -132,7 +139,7 @@ export function computeHomography(
     !Number.isFinite(srcHeight) ||
     srcWidth <= 0 ||
     srcHeight <= 0 ||
-    !isValidConvexQuad(dstQuad)
+    !isValidConvexQuad(dstQuad, Math.min(DEFAULT_MIN_QUAD_AREA, Math.max(0.25, srcWidth * srcHeight * 0.25)))
   ) {
     return null;
   }
@@ -324,4 +331,38 @@ export function projectPoint(
     x: (h[0] * pt.x + h[1] * pt.y + h[2]) / w,
     y: (h[3] * pt.x + h[4] * pt.y + h[5]) / w,
   };
+}
+
+/** Computes the exact 3x3 inverse of a projective homography (for inverse pixel sampling). */
+export function invertHomography3x3(
+  h: readonly [number, number, number, number, number, number, number, number, number],
+): readonly [number, number, number, number, number, number, number, number, number] | null {
+  const [a, b, c, d, e, f, g, i, j] = h;
+  const c00 = e * j - f * i;
+  const c01 = -(d * j - f * g);
+  const c02 = d * i - e * g;
+  const c10 = -(b * j - c * i);
+  const c11 = a * j - c * g;
+  const c12 = -(a * i - b * g);
+  const c20 = b * f - c * e;
+  const c21 = -(a * f - c * d);
+  const c22 = a * e - b * d;
+
+  const det = a * c00 + b * c01 + c * c02;
+  if (!Number.isFinite(det) || Math.abs(det) < EPSILON) {
+    return null;
+  }
+  const invDet = 1 / det;
+  const inv = [
+    c00 * invDet,
+    c10 * invDet,
+    c20 * invDet,
+    c01 * invDet,
+    c11 * invDet,
+    c21 * invDet,
+    c02 * invDet,
+    c12 * invDet,
+    c22 * invDet,
+  ] as const;
+  return inv.some((v) => !Number.isFinite(v)) ? null : inv;
 }

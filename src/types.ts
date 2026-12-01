@@ -74,6 +74,7 @@ export interface ResolvedImage {
   naturalWidth: number;
   naturalHeight: number;
   retryToken: number;
+  sourceIdentityKey: string;
   requestKey: string;
 }
 
@@ -105,8 +106,21 @@ export interface DiffRegionSummary {
   percentChanged: number;
 }
 
+export interface WarpFieldError {
+  message: string;
+  targetIndex: number;
+  corner: WarpCornerKey;
+  axis?: 'x' | 'y';
+}
+
+export interface OffsetFieldError {
+  message: string;
+  targetIndex: number;
+  axis: 'x' | 'y';
+}
+
 export interface CompareWarningDetail {
-  code: 'MAX_IMAGES_EXCEEDED' | 'INVALID_WARP_QUAD' | 'IMAGE_LOAD_ERROR';
+  code: 'MAX_IMAGES_EXCEEDED' | 'INVALID_WARP_QUAD' | 'IMAGE_LOAD_ERROR' | 'INVALID_IMAGE_INPUT';
   message: string;
   totalCount?: number;
   activeCount?: number;
@@ -124,6 +138,7 @@ export interface CompareState {
   theme: ThemeMode;
   accessibleLabel: string;
   diffDescription: string;
+  diffDescriptions: Record<string, string>;
 
   // Camera (world-space)
   zoom: number;
@@ -162,13 +177,15 @@ export interface CompareState {
   // Per-image alignment & warp
   offsetTargetIndex: number;
   offsets: Record<number, ImageOffset>;
+  offsetError: OffsetFieldError | null;
   warpTargetIndex: number;
   selectedWarpCorner: WarpCornerKey;
   warps: Record<number, Quad>;
-  warpError: string | null;
+  warpError: WarpFieldError | null;
 
-  // Live synced crosshair in world coordinates (null when pointer left)
+  // Live synced crosshair in world coordinates (null when pointer left & keyboard crosshair off)
   crosshairWorld: Point2D | null;
+  keyboardCrosshairActive: boolean;
 }
 
 export const MIN_IMAGES = 2;
@@ -177,6 +194,7 @@ export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 16;
 export const MIN_OFFSET = -4000;
 export const MAX_OFFSET = 4000;
+export const MAX_WARP_COORD = 1_000_000;
 
 export const VALID_MODES: readonly CompareMode[] = [
   'side-by-side',

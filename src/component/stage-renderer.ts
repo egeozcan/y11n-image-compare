@@ -36,6 +36,7 @@ export interface StageRendererCallbacks {
 
 interface PaneRecord {
   root: HTMLDivElement;
+  header: HTMLDivElement;
   headerIndex: HTMLSpanElement;
   headerName: HTMLSpanElement;
   headerDims: HTMLSpanElement;
@@ -51,6 +52,8 @@ interface PaneRecord {
   crosshairX: HTMLDivElement;
   crosshairY: HTMLDivElement;
   currentSrcKey: string;
+  currentIdentityKey: string;
+  loadGeneration: number;
 }
 
 interface OverlayLayerRecord {
@@ -58,6 +61,8 @@ interface OverlayLayerRecord {
   layer: HTMLDivElement;
   img: HTMLImageElement;
   currentSrcKey: string;
+  currentIdentityKey: string;
+  loadGeneration: number;
 }
 
 export class StageRenderer {
@@ -83,6 +88,11 @@ export class StageRenderer {
   private readonly overlayLayers: OverlayLayerRecord[] = [];
   private overlayErrorContainer: HTMLDivElement | null = null;
   private lastOverlayErrorSig = '';
+  private contributingFailedIndices: number[] = [];
+
+  public getContributingFailedIndices(): readonly number[] {
+    return this.contributingFailedIndices;
+  }
 
   constructor(shadow: ShadowRoot, callbacks: StageRendererCallbacks) {
     this.shadow = shadow;
@@ -211,6 +221,7 @@ export class StageRenderer {
     }
 
     if (!active) {
+      this.contributingFailedIndices = [];
       this.renderEmptyState(state);
       this.hideSafely(this.sbsGrid);
       this.hideSafely(this.overlayCanvas);
@@ -240,13 +251,15 @@ export class StageRenderer {
     this.renderWarpOverlay(state, ref);
   }
 
-  /** Clears retired pool image sources so late network errors from hidden pools cannot fire. */
+  /** Clears retired pool image sources and bumps generation so late/queued writes never fire. */
   private retireUnusedPools(activeCount: number, activePool: 'empty' | 'side-by-side' | 'overlay'): void {
     for (let i = 0; i < this.sbsPanes.length; i++) {
       const pane = this.sbsPanes[i]!;
       if (activePool !== 'side-by-side' || i >= activeCount) {
         if (pane.currentSrcKey !== '') {
+          pane.loadGeneration++;
           pane.currentSrcKey = '';
+          pane.currentIdentityKey = '';
           pane.img.removeAttribute('srcset');
           pane.img.removeAttribute('src');
         }
@@ -256,7 +269,9 @@ export class StageRenderer {
       const rec = this.overlayLayers[i]!;
       if (activePool !== 'overlay' || i >= activeCount) {
         if (rec.currentSrcKey !== '') {
+          rec.loadGeneration++;
           rec.currentSrcKey = '';
+          rec.currentIdentityKey = '';
           rec.img.removeAttribute('srcset');
           rec.img.removeAttribute('src');
         }
@@ -325,7 +340,13 @@ export class StageRenderer {
       preview.addEventListener('error', () => {
         this.callbacks.onImageError(0, reqKey);
       });
-      this.applyImageAttributes(preview, single, false);
+      this.applyImageAttributes(
+        { img: preview, currentSrcKey: single.requestKey, loadGeneration: 0 },
+        single,
+        false,
+        0,
+        single.requestKey,
+      );
       this.emptyState.append(heading, detail, preview);
     }
   }
@@ -396,6 +417,7 @@ export class StageRenderer {
 
     const record: PaneRecord = {
       root,
+      header,
       headerIndex,
       headerName,
       headerDims,
@@ -411,16 +433,18 @@ export class StageRenderer {
       crosshairX: document.createElement('div'),
       crosshairY: document.createElement('div'),
       currentSrcKey: '',
+      currentIdentityKey: '',
+      loadGeneration: 0,
     };
 
     img.addEventListener('load', () => {
-      if (!record.currentSrcKey) return;
+      if (!record.currentSrcKey || img.getAttribute('src') === null) return;
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
         this.callbacks.onImageLoad(index, record.currentSrcKey, img.naturalWidth, img.naturalHeight);
       }
     });
     img.addEventListener('error', () => {
-      if (!record.currentSrcKey) return;
+      if (!record.currentSrcKey || img.getAttribute('src') === null) return;
       this.callbacks.onImageError(index, record.currentSrcKey);
     });
 
@@ -461,9 +485,18 @@ export class StageRenderer {
     this.sbsGrid.dataset['count'] = String(count);
     this.ensureSideBySidePanes(count);
 
+    const failedIndices: number[] = [];
+
     for (let i = 0; i < count; i++) {
       const image = state.images[i]!;
       const pane = this.sbsPanes[i]!;
+
+      pane.root.setAttribute('aria-label', `${i + 1}. ${image.label}`);
+      if (!state.showLabels) {
+        this.hideSafely(pane.header);
+      } else {
+        pane.header.hidden = false;
+      }
 
       pane.headerName.textContent = image.label;
       pane.headerDims.textContent =
@@ -478,17 +511,12 @@ export class StageRenderer {
       pane.setBaseBtn.textContent = btnText;
       pane.setBaseBtn.setAttribute('aria-pressed', String(isBase));
       pane.setBaseBtn.setAttribute('aria-label', `${btnText}: ${image.label}`);
+      pane.retryBtn.setAttribute('aria-label', `Retry ${image.label}`);
 
-      this.syncImageSource(
-        pane.img,
-        image,
-        (key) => {
-          pane.currentSrcKey = key;
-        },
-        pane.currentSrcKey,
-      );
+      this.syncImageSource(pane, image);
 
       if (image.status === 'error') {
+        failedIndices.push(i);
         pane.errorCard.hidden = false;
         pane.errorText.textContent = `Failed to load ${image.label}`;
         pane.layer.hidden = true;
@@ -533,6 +561,7 @@ export class StageRenderer {
         pane.crosshairY.hidden = true;
       }
     }
+    this.contributingFailedIndices = failedIndices;
   }
 
   private ensureOverlayLayers(count: number): void {
@@ -549,16 +578,23 @@ export class StageRenderer {
       const img = document.createElement('img');
       img.decoding = 'async';
 
-      const rec: OverlayLayerRecord = { surface, layer, img, currentSrcKey: '' };
+      const rec: OverlayLayerRecord = {
+        surface,
+        layer,
+        img,
+        currentSrcKey: '',
+        currentIdentityKey: '',
+        loadGeneration: 0,
+      };
 
       img.addEventListener('load', () => {
-        if (!rec.currentSrcKey) return;
+        if (!rec.currentSrcKey || img.getAttribute('src') === null) return;
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
           this.callbacks.onImageLoad(idx, rec.currentSrcKey, img.naturalWidth, img.naturalHeight);
         }
       });
       img.addEventListener('error', () => {
-        if (!rec.currentSrcKey) return;
+        if (!rec.currentSrcKey || img.getAttribute('src') === null) return;
         this.callbacks.onImageError(idx, rec.currentSrcKey);
       });
 
@@ -617,6 +653,8 @@ export class StageRenderer {
       { diffCompare?: boolean; tintBase?: boolean; tintCompare?: boolean; fadeLayer?: boolean }
     >();
 
+    const failedCheckedOnionIndices: number[] = [];
+
     if (state.mode === 'toggle') {
       opacities.set(state.activeIndex, 1);
       zOrders.set(state.activeIndex, 2);
@@ -648,14 +686,21 @@ export class StageRenderer {
       }
 
       if (state.onionScope === 'all' && count > 2) {
-        const visibleOverlays: number[] = [];
+        const validOverlays: number[] = [];
         for (let i = 0; i < count; i++) {
           if (i !== state.activeIndex && state.onionLayerVisibility[i] !== false) {
-            visibleOverlays.push(i);
+            if (state.images[i]?.status === 'error') {
+              if (state.onionOpacity > 0) {
+                failedCheckedOnionIndices.push(i);
+              }
+            } else {
+              validOverlays.push(i);
+            }
           }
         }
-        const normalized = computeOnionAllLayerOpacities(visibleOverlays, state.onionOpacity);
-        visibleOverlays.forEach((imgIdx, orderIdx) => {
+        // Normalize ONLY layers that can contribute pixels so failed overlays never skew weights
+        const normalized = computeOnionAllLayerOpacities(validOverlays, state.onionOpacity);
+        validOverlays.forEach((imgIdx, orderIdx) => {
           opacities.set(imgIdx, normalized[imgIdx] ?? 0);
           zOrders.set(imgIdx, orderIdx + 2);
           if (state.onionTint) {
@@ -677,20 +722,13 @@ export class StageRenderer {
       classes.set(state.compareIndex, { diffCompare: true });
     }
 
-    const failedVisibleIndices: number[] = [];
+    const failedVisibleIndices: number[] = [...failedCheckedOnionIndices];
     let validVisibleCount = 0;
 
     for (let i = 0; i < count; i++) {
       const image = state.images[i]!;
       const rec = this.overlayLayers[i]!;
-      this.syncImageSource(
-        rec.img,
-        image,
-        (key) => {
-          rec.currentSrcKey = key;
-        },
-        rec.currentSrcKey,
-      );
+      this.syncImageSource(rec, image);
 
       const opacity = opacities.get(i);
       const isParticipating = opacity !== undefined;
@@ -698,7 +736,9 @@ export class StageRenderer {
 
       if (isContributing) {
         if (image.status === 'error') {
-          failedVisibleIndices.push(i);
+          if (!failedVisibleIndices.includes(i)) {
+            failedVisibleIndices.push(i);
+          }
         } else {
           validVisibleCount++;
         }
@@ -759,6 +799,7 @@ export class StageRenderer {
     this.overlayRefFrame.classList.toggle('is-clipped', anyClip || isDiff);
 
     // Render non-blocking per-image error banner for contributing failures only
+    this.contributingFailedIndices = failedVisibleIndices;
     this.renderOverlayErrors(state, failedVisibleIndices, validVisibleCount);
     this.renderStageBadge(state);
   }
@@ -945,19 +986,25 @@ export class StageRenderer {
   }
 
   private syncImageSource(
-    img: HTMLImageElement,
+    record: {
+      img: HTMLImageElement;
+      currentSrcKey: string;
+      currentIdentityKey: string;
+      loadGeneration: number;
+    },
     resolved: ResolvedImage,
-    setKey: (key: string) => void,
-    currentKey: string,
   ): void {
+    const { img } = record;
     const key = resolved.requestKey;
     img.alt = resolved.alt;
 
-    if (key === currentKey) {
-      if (resolved.status === 'loading' && img.complete) {
+    if (key === record.currentSrcKey) {
+      if (resolved.status === 'loading' && img.complete && img.getAttribute('src') !== null) {
         const expectedKey = key;
+        const expectedGen = record.loadGeneration;
         const idx = resolved.index;
         queueMicrotask(() => {
+          if (record.loadGeneration !== expectedGen || record.currentSrcKey !== expectedKey) return;
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
             this.callbacks.onImageLoad(idx, expectedKey, img.naturalWidth, img.naturalHeight);
           } else if (resolved.src) {
@@ -969,16 +1016,21 @@ export class StageRenderer {
     }
 
     const isRetry =
-      currentKey !== '' &&
-      currentKey.split('|').slice(0, 5).join('|') === key.split('|').slice(0, 5).join('|');
+      record.currentIdentityKey !== '' &&
+      record.currentIdentityKey === resolved.sourceIdentityKey;
 
-    setKey(key);
-    this.applyImageAttributes(img, resolved, isRetry);
+    record.loadGeneration++;
+    const gen = record.loadGeneration;
+    record.currentSrcKey = key;
+    record.currentIdentityKey = resolved.sourceIdentityKey;
+
+    this.applyImageAttributes(record, resolved, isRetry, gen, key);
 
     if (!isRetry && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
       const expectedKey = key;
       const idx = resolved.index;
       queueMicrotask(() => {
+        if (record.loadGeneration !== gen || record.currentSrcKey !== expectedKey) return;
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
           this.callbacks.onImageLoad(idx, expectedKey, img.naturalWidth, img.naturalHeight);
         }
@@ -987,10 +1039,17 @@ export class StageRenderer {
   }
 
   private applyImageAttributes(
-    img: HTMLImageElement,
+    record: {
+      img: HTMLImageElement;
+      currentSrcKey: string;
+      loadGeneration: number;
+    },
     resolved: ResolvedImage,
     forceReload: boolean,
+    expectedGen: number,
+    expectedKey: string,
   ): void {
+    const { img } = record;
     img.alt = resolved.alt;
 
     if (forceReload) {
@@ -1016,6 +1075,10 @@ export class StageRenderer {
     }
 
     const assignSources = () => {
+      // Guard against newer image replacements arriving before the retry microtask executes
+      if (record.loadGeneration !== expectedGen || record.currentSrcKey !== expectedKey) {
+        return;
+      }
       if (resolved.srcset !== undefined) {
         img.setAttribute('srcset', resolved.srcset);
       } else {

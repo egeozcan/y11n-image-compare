@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildImageRequestKey,
+  buildImageSourceIdentity,
   canCompare,
   createInitialState,
   hasActiveTransforms,
@@ -12,6 +14,7 @@ import {
   reconcileSelection,
   resolveImages,
 } from '../../src/core/state';
+import type { CompareImageInput } from '../../src/types';
 
 describe('state management & validation', () => {
   it('clamps images to maximum 6 and flags clampedCount', () => {
@@ -94,5 +97,19 @@ describe('state management & validation', () => {
     expect(hasActiveTransforms(state)).toBe(false);
     state.fit = 'stretch';
     expect(hasActiveTransforms(state)).toBe(true);
+  });
+
+  it('handles sparse arrays without throwing and avoids delimiter collisions in source/request keys', () => {
+    const sparse = new Array<CompareImageInput>(2);
+    sparse[1] = { src: 'valid.png', alt: 'Valid' };
+    const res = resolveImages(sparse, []);
+    expect(res.images).toHaveLength(1);
+    expect(res.droppedInvalidCount).toBe(1);
+    expect(res.images[0]!.src).toBe('valid.png');
+
+    const a = { src: '/first|third', srcset: '/first' };
+    const b = { src: '/first', srcset: 'third|/first' };
+    expect(buildImageSourceIdentity(a)).not.toBe(buildImageSourceIdentity(b));
+    expect(buildImageRequestKey(a, 0)).not.toBe(buildImageRequestKey(b, 0));
   });
 });

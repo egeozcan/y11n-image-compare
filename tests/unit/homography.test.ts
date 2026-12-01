@@ -3,6 +3,7 @@ import {
   computeCssMatrix3d,
   computeHomography,
   createDefaultQuad,
+  invertHomography3x3,
   isValidConvexQuad,
   parseCssMatrix3d,
   projectPoint,
@@ -108,5 +109,33 @@ describe('homography', () => {
     expect(Math.hypot(pTR.x - 800, pTR.y - 0)).toBeLessThan(0.1);
     expect(Math.hypot(pBR.x - 800, pBR.y - 600)).toBeLessThan(0.1);
     expect(Math.hypot(pBL.x - 0, pBL.y - 600)).toBeLessThan(0.1);
+  });
+
+  it('supports valid tiny 2x2 image warps, rejects extreme out-of-range quads, and inverts homographies accurately', () => {
+    const tinyQuad: Quad = [
+      { x: -1, y: 0 },
+      { x: 2, y: 0 },
+      { x: 2, y: 2 },
+      { x: 0, y: 2 },
+    ];
+    const tinyCss = computeCssMatrix3d(2, 2, tinyQuad);
+    expect(tinyCss).toMatch(/^matrix3d\(/);
+
+    const h = computeHomography(2, 2, tinyQuad)!;
+    const inv = invertHomography3x3(h);
+    expect(inv).not.toBeNull();
+    const mapped = projectPoint(h, { x: 1, y: 1 });
+    const back = projectPoint(inv!, mapped);
+    expect(back.x).toBeCloseTo(1, 5);
+    expect(back.y).toBeCloseTo(1, 5);
+
+    const hugeQuad: Quad = [
+      { x: -1e20, y: 0 },
+      { x: 800, y: 0 },
+      { x: 800, y: 520 },
+      { x: 0, y: 520 },
+    ];
+    expect(isValidConvexQuad(hugeQuad)).toBe(false);
+    expect(computeCssMatrix3d(800, 520, hugeQuad)).toBeNull();
   });
 });

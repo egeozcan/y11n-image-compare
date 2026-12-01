@@ -27,7 +27,8 @@ function makeImg(index: number, w: number, h: number, status: 'loaded' | 'error'
     naturalWidth: status === 'loaded' ? w : 0,
     naturalHeight: status === 'loaded' ? h : 0,
     retryToken: 0,
-    requestKey: `img-${index}.png||||0`,
+    sourceIdentityKey: JSON.stringify([`img-${index}.png`, '', '', '', '']),
+    requestKey: JSON.stringify([`img-${index}.png`, '', '', '', '', 0]),
   };
 }
 

@@ -20,6 +20,21 @@ import {
 } from '../types';
 import { clamp } from './math';
 
+export function buildImageSourceIdentity(
+  item: Pick<
+    CompareImageInput,
+    'src' | 'srcset' | 'sizes' | 'crossorigin' | 'referrerpolicy'
+  >,
+): string {
+  return JSON.stringify([
+    item.src,
+    item.srcset ?? '',
+    item.sizes ?? '',
+    item.crossorigin ?? '',
+    item.referrerpolicy ?? '',
+  ]);
+}
+
 export function buildImageRequestKey(
   item: Pick<
     CompareImageInput,
@@ -27,7 +42,14 @@ export function buildImageRequestKey(
   >,
   retryToken: number,
 ): string {
-  return `${item.src}|${item.srcset ?? ''}|${item.sizes ?? ''}|${item.crossorigin ?? ''}|${item.referrerpolicy ?? ''}|${retryToken}`;
+  return JSON.stringify([
+    item.src,
+    item.srcset ?? '',
+    item.sizes ?? '',
+    item.crossorigin ?? '',
+    item.referrerpolicy ?? '',
+    retryToken,
+  ]);
 }
 
 export function parseMode(value: string | null): CompareMode {
@@ -91,6 +113,7 @@ export function createInitialState(): CompareState {
     theme: 'auto',
     accessibleLabel: 'Image comparison',
     diffDescription: '',
+    diffDescriptions: {},
 
     zoom: 0,
     isFit: true,
@@ -124,19 +147,21 @@ export function createInitialState(): CompareState {
 
     offsetTargetIndex: 1,
     offsets: {},
+    offsetError: null,
     warpTargetIndex: 1,
     selectedWarpCorner: 'tl',
     warps: {},
     warpError: null,
 
     crosshairWorld: null,
+    keyboardCrosshairActive: false,
   };
 }
 
 /**
- * Resolves incoming image inputs, enforcing the maximum of 6 images while
- * preserving existing natural dimensions/load status only when the full
- * source identity (src, srcset, sizes, crossorigin, referrerpolicy) matches.
+ * Resolves incoming image inputs safely (handling sparse arrays and invalid entries
+ * atomically before clamping to MAX_IMAGES = 6), preserving natural dimensions/load
+ * status only when the full structured source identity matches.
  */
 export function resolveImages(
   inputs: readonly CompareImageInput[],
@@ -145,42 +170,63 @@ export function resolveImages(
   images: ResolvedImage[];
   totalSuppliedCount: number;
   clampedCount: boolean;
+  droppedInvalidCount: number;
 } {
-  const totalSuppliedCount = inputs.length;
+  const validInputs: CompareImageInput[] = [];
+  let droppedInvalidCount = 0;
+
+  if (Array.isArray(inputs)) {
+    for (let i = 0; i < inputs.length; i++) {
+      if (!(i in inputs)) {
+        droppedInvalidCount++;
+        continue;
+      }
+      const item = inputs[i];
+      if (!item || typeof item !== 'object' || typeof item.src !== 'string' || item.src.trim() === '') {
+        droppedInvalidCount++;
+        continue;
+      }
+      validInputs.push(item);
+    }
+  }
+
+  const totalSuppliedCount = validInputs.length;
   const clampedCount = totalSuppliedCount > MAX_IMAGES;
-  const slice = inputs.slice(0, MAX_IMAGES);
+  const slice = validInputs.slice(0, MAX_IMAGES);
 
   const prevByIdentity = new Map<string, ResolvedImage>();
   for (const prev of previous) {
-    const baseIdentity = buildImageRequestKey(prev, 0);
-    prevByIdentity.set(`${prev.index}:${baseIdentity}`, prev);
+    prevByIdentity.set(`${prev.index}:${prev.sourceIdentityKey}`, prev);
   }
 
   const images: ResolvedImage[] = slice.map((item, index) => {
-    const baseIdentity = buildImageRequestKey(item, 0);
-    const existing = prevByIdentity.get(`${index}:${baseIdentity}`);
-    const label = item.label?.trim() || item.alt.trim() || `Image ${index + 1}`;
-    const alt = item.alt.trim() || label;
+    const sourceIdentityKey = buildImageSourceIdentity(item);
+    const existing = prevByIdentity.get(`${index}:${sourceIdentityKey}`);
+    const altText = typeof item.alt === 'string' ? item.alt.trim() : '';
+    const labelText = typeof item.label === 'string' ? item.label.trim() : '';
+    const label = labelText || altText || `Image ${index + 1}`;
+    const alt = altText || label;
     const retryToken = existing ? existing.retryToken : 0;
     return {
-      id: item.id || `y11n-img-${index}`,
+      id: typeof item.id === 'string' && item.id.trim() ? item.id : `y11n-img-${index}`,
       index,
       src: item.src,
       alt,
       label,
-      srcset: item.srcset,
-      sizes: item.sizes,
-      crossorigin: item.crossorigin,
-      referrerpolicy: item.referrerpolicy,
+      srcset: typeof item.srcset === 'string' ? item.srcset : undefined,
+      sizes: typeof item.sizes === 'string' ? item.sizes : undefined,
+      crossorigin: typeof item.crossorigin === 'string' ? item.crossorigin : undefined,
+      referrerpolicy: typeof item.referrerpolicy === 'string' ? item.referrerpolicy : undefined,
       status: existing ? existing.status : 'loading',
       naturalWidth: existing ? existing.naturalWidth : 0,
       naturalHeight: existing ? existing.naturalHeight : 0,
       retryToken,
+      sourceIdentityKey,
       requestKey: buildImageRequestKey(item, retryToken),
     };
   });
 
-  return { images, totalSuppliedCount, clampedCount };
+  return { images, totalSuppliedCount, clampedCount, droppedInvalidCount };
 }
 
 /**

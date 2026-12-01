@@ -67,6 +67,7 @@ export interface ToolbarCallbacks {
   onDiffGainChange: (value: number) => void;
   onDiffInvertChange: () => void;
   onCrosshairToggle: () => void;
+  onKeyboardCrosshairToggle: () => void;
   onCrispToggle: () => void;
   onWheelZoomToggle: () => void;
   onFitChange: (fit: FitMode) => void;
@@ -75,12 +76,16 @@ export interface ToolbarCallbacks {
   onPanNudge: (dir: 'up' | 'down' | 'left' | 'right' | 'center') => void;
   onOffsetTargetChange: (index: number) => void;
   onOffsetSet: (axis: 'x' | 'y', value: number) => void;
+  onOffsetInvalidInput: (axis: 'x' | 'y') => void;
   onOffsetStep: (axis: 'x' | 'y', delta: number) => void;
   onResetOffsets: () => void;
   onWarpTargetChange: (index: number) => void;
   onWarpCornerSelect: (corner: WarpCornerKey) => void;
   onWarpCoordSet: (axis: 'x' | 'y', value: number) => void;
+  onWarpInvalidInput: (axis: 'x' | 'y') => void;
   onWarpCoordStep: (axis: 'x' | 'y', delta: number) => void;
+  onUndoWarp: () => void;
+  canUndoWarp: () => boolean;
   onResetSelectedWarp: () => void;
   onResetAllWarps: () => void;
 }
@@ -137,6 +142,7 @@ export class ToolbarController {
   private readonly diffRegionsBody: HTMLTableSectionElement;
 
   private readonly crosshairBtn: HTMLButtonElement;
+  private readonly keyboardCrosshairBtn: HTMLButtonElement;
   private readonly crispBtn: HTMLButtonElement;
   private readonly wheelZoomBtn: HTMLButtonElement;
   private readonly crispInsBtn: HTMLButtonElement;
@@ -146,6 +152,7 @@ export class ToolbarController {
   private readonly offsetTargetSelect: HTMLSelectElement;
   private readonly offsetXInput: HTMLInputElement;
   private readonly offsetYInput: HTMLInputElement;
+  private readonly offsetErrorEl: HTMLParagraphElement;
 
   private readonly warpFieldset: HTMLFieldSetElement;
   private readonly warpTargetSelect: HTMLSelectElement;
@@ -154,6 +161,7 @@ export class ToolbarController {
   private readonly warpXInput: HTMLInputElement;
   private readonly warpYInput: HTMLInputElement;
   private readonly warpErrorEl: HTMLParagraphElement;
+  private readonly undoWarpBtn: HTMLButtonElement;
 
   private readonly statusSummary: HTMLSpanElement;
   private readonly statusWarning: HTMLSpanElement;
@@ -234,6 +242,7 @@ export class ToolbarController {
     this.diffRegionsBody = shadow.querySelector('[data-ref="diff-regions-body"]')!;
 
     this.crosshairBtn = shadow.querySelector('[data-action="toggle-crosshair"]')!;
+    this.keyboardCrosshairBtn = shadow.querySelector('[data-ref="keyboard-crosshair-btn"]')!;
     this.crispBtn = shadow.querySelector('[data-action="toggle-crisp"]')!;
     this.wheelZoomBtn = shadow.querySelector('[data-action="toggle-wheel-zoom"]')!;
     this.crispInsBtn = shadow.querySelector('[data-action="toggle-crisp-ins"]')!;
@@ -243,6 +252,7 @@ export class ToolbarController {
     this.offsetTargetSelect = shadow.querySelector('[data-ref="offset-target-select"]')!;
     this.offsetXInput = shadow.querySelector('[data-ref="offset-x-input"]')!;
     this.offsetYInput = shadow.querySelector('[data-ref="offset-y-input"]')!;
+    this.offsetErrorEl = shadow.querySelector('[data-ref="offset-error"]')!;
 
     this.warpFieldset = shadow.querySelector('[data-ref="warp-fieldset"]')!;
     this.warpTargetSelect = shadow.querySelector('[data-ref="warp-target-select"]')!;
@@ -261,6 +271,7 @@ export class ToolbarController {
     this.warpXInput = shadow.querySelector('[data-ref="warp-x-input"]')!;
     this.warpYInput = shadow.querySelector('[data-ref="warp-y-input"]')!;
     this.warpErrorEl = shadow.querySelector('[data-ref="warp-error"]')!;
+    this.undoWarpBtn = shadow.querySelector('[data-ref="undo-warp-btn"]')!;
 
     this.statusSummary = shadow.querySelector('[data-ref="status-summary"]')!;
     this.statusWarning = shadow.querySelector('[data-ref="status-warning"]')!;
@@ -331,14 +342,23 @@ export class ToolbarController {
       },
       { signal },
     );
+    const parseStrictNumericInput = (input: HTMLInputElement): number | null => {
+      if (input.validity?.badInput) return null;
+      const raw = input.value.trim();
+      if (raw === '') return null;
+      const val = Number(raw);
+      return Number.isFinite(val) ? Math.round(val) : null;
+    };
+
     this.offsetXInput.addEventListener(
       'change',
       () => {
-        const val = Number(this.offsetXInput.value);
-        if (Number.isFinite(val)) {
-          this.cb.onOffsetSet('x', Math.round(val));
+        const val = parseStrictNumericInput(this.offsetXInput);
+        if (val === null) {
+          this.cb.onOffsetInvalidInput('x');
+        } else {
+          this.cb.onOffsetSet('x', val);
         }
-        // Always reflect actual clamped/applied value immediately
         const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
         this.offsetXInput.value = String(Math.round(applied.x));
       },
@@ -347,9 +367,11 @@ export class ToolbarController {
     this.offsetYInput.addEventListener(
       'change',
       () => {
-        const val = Number(this.offsetYInput.value);
-        if (Number.isFinite(val)) {
-          this.cb.onOffsetSet('y', Math.round(val));
+        const val = parseStrictNumericInput(this.offsetYInput);
+        if (val === null) {
+          this.cb.onOffsetInvalidInput('y');
+        } else {
+          this.cb.onOffsetSet('y', val);
         }
         const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
         this.offsetYInput.value = String(Math.round(applied.y));
@@ -367,9 +389,11 @@ export class ToolbarController {
     this.warpXInput.addEventListener(
       'change',
       () => {
-        const val = Number(this.warpXInput.value);
-        if (Number.isFinite(val)) {
-          this.cb.onWarpCoordSet('x', Math.round(val));
+        const val = parseStrictNumericInput(this.warpXInput);
+        if (val === null) {
+          this.cb.onWarpInvalidInput('x');
+        } else {
+          this.cb.onWarpCoordSet('x', val);
         }
         this.syncWarpNumericInputs(this.cb.getState(), true);
       },
@@ -378,24 +402,36 @@ export class ToolbarController {
     this.warpYInput.addEventListener(
       'change',
       () => {
-        const val = Number(this.warpYInput.value);
-        if (Number.isFinite(val)) {
-          this.cb.onWarpCoordSet('y', Math.round(val));
+        const val = parseStrictNumericInput(this.warpYInput);
+        if (val === null) {
+          this.cb.onWarpInvalidInput('y');
+        } else {
+          this.cb.onWarpCoordSet('y', val);
         }
         this.syncWarpNumericInputs(this.cb.getState(), true);
       },
       { signal },
     );
 
-    for (const numInput of [this.offsetXInput, this.offsetYInput, this.warpXInput, this.warpYInput]) {
-      numInput.addEventListener(
-        'blur',
-        () => {
-          this.sync(this.cb.getState());
-        },
-        { signal },
-      );
-    }
+    const handleNumericBlur = (
+      input: HTMLInputElement,
+      kind: 'offset' | 'warp',
+      axis: 'x' | 'y',
+    ) => {
+      if (input.validity?.badInput || input.value.trim() === '') {
+        if (kind === 'offset') {
+          this.cb.onOffsetInvalidInput(axis);
+        } else {
+          this.cb.onWarpInvalidInput(axis);
+        }
+      }
+      this.sync(this.cb.getState());
+    };
+
+    this.offsetXInput.addEventListener('blur', () => handleNumericBlur(this.offsetXInput, 'offset', 'x'), { signal });
+    this.offsetYInput.addEventListener('blur', () => handleNumericBlur(this.offsetYInput, 'offset', 'y'), { signal });
+    this.warpXInput.addEventListener('blur', () => handleNumericBlur(this.warpXInput, 'warp', 'x'), { signal });
+    this.warpYInput.addEventListener('blur', () => handleNumericBlur(this.warpYInput, 'warp', 'y'), { signal });
 
     this.shortcutsCheckbox.addEventListener(
       'change',
@@ -428,11 +464,27 @@ export class ToolbarController {
       () => {
         const invoker = this.dialogInvoker;
         this.dialogInvoker = null;
-        if (invoker && invoker.isConnected && !(invoker as HTMLButtonElement).disabled && !invoker.hidden) {
+        const isFocusable = (el: HTMLElement): boolean => {
+          if (!el.isConnected || el.hidden || (el as HTMLButtonElement).disabled) return false;
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'a') {
+            return el.tabIndex >= 0;
+          }
+          return el.hasAttribute('tabindex') && el.tabIndex >= 0;
+        };
+        if (invoker && isFocusable(invoker)) {
           invoker.focus();
-        } else if (this.helpBtn.isConnected) {
-          this.helpBtn.focus();
+          if (this.shadow.activeElement === invoker) {
+            return;
+          }
         }
+        if (isFocusable(this.helpBtn)) {
+          this.helpBtn.focus();
+          if (this.shadow.activeElement === this.helpBtn) {
+            return;
+          }
+        }
+        this.focusFallback();
       },
       { signal },
     );
@@ -660,6 +712,9 @@ export class ToolbarController {
       case 'toggle-crosshair':
         this.cb.onCrosshairToggle();
         break;
+      case 'toggle-keyboard-crosshair':
+        this.cb.onKeyboardCrosshairToggle();
+        break;
       case 'toggle-crisp':
       case 'toggle-crisp-ins':
         this.cb.onCrispToggle();
@@ -670,6 +725,9 @@ export class ToolbarController {
         break;
       case 'reset-offsets':
         this.cb.onResetOffsets();
+        break;
+      case 'undo-warp':
+        this.cb.onUndoWarp();
         break;
       case 'reset-selected-warp':
         this.cb.onResetSelectedWarp();
@@ -798,6 +856,7 @@ export class ToolbarController {
     this.selectCompare.value = String(state.compareIndex);
 
     this.crosshairBtn.setAttribute('aria-pressed', String(state.syncCrosshair));
+    this.keyboardCrosshairBtn.setAttribute('aria-pressed', String(state.keyboardCrosshairActive));
     this.crispBtn.setAttribute('aria-pressed', String(state.crispPixels));
     this.wheelZoomBtn.setAttribute('aria-pressed', String(state.wheelToZoom));
     this.crispInsBtn.setAttribute('aria-pressed', String(state.crispPixels));
@@ -887,23 +946,59 @@ export class ToolbarController {
     if (this.shadow.activeElement !== this.offsetYInput) {
       this.offsetYInput.value = String(Math.round(offset.y));
     }
+    const activeOffsetErr =
+      state.offsetError && state.offsetError.targetIndex === state.offsetTargetIndex
+        ? state.offsetError
+        : null;
+    this.offsetErrorEl.hidden = !activeOffsetErr;
+    this.offsetErrorEl.textContent = activeOffsetErr?.message ?? '';
+    if (activeOffsetErr?.axis === 'x') {
+      this.offsetXInput.setAttribute('aria-invalid', 'true');
+      this.offsetXInput.setAttribute('aria-describedby', 'y11n-offset-error');
+    } else {
+      this.offsetXInput.removeAttribute('aria-invalid');
+      this.offsetXInput.removeAttribute('aria-describedby');
+    }
+    if (activeOffsetErr?.axis === 'y') {
+      this.offsetYInput.setAttribute('aria-invalid', 'true');
+      this.offsetYInput.setAttribute('aria-describedby', 'y11n-offset-error');
+    } else {
+      this.offsetYInput.removeAttribute('aria-invalid');
+      this.offsetYInput.removeAttribute('aria-describedby');
+    }
 
     // Warp inspector
     this.warpFieldset.hidden = !enabled || state.fit !== 'warp';
     if (enabled && state.fit === 'warp') {
       this.warpTargetSelect.value = String(state.warpTargetIndex);
       this.syncWarpNumericInputs(state, false);
-      this.warpErrorEl.hidden = !state.warpError;
-      this.warpErrorEl.textContent = state.warpError ?? '';
-      if (state.warpError) {
+      const canUndo = this.cb.canUndoWarp();
+      if (!canUndo) this.preserveFocusBeforeDisable(this.undoWarpBtn);
+      this.undoWarpBtn.disabled = !canUndo;
+
+      const activeWarpErr =
+        state.warpError &&
+        state.warpError.targetIndex === state.warpTargetIndex &&
+        state.warpError.corner === state.selectedWarpCorner
+          ? state.warpError
+          : null;
+      this.warpErrorEl.hidden = !activeWarpErr;
+      this.warpErrorEl.textContent = activeWarpErr?.message ?? '';
+
+      const invalidX = Boolean(activeWarpErr && (!activeWarpErr.axis || activeWarpErr.axis === 'x'));
+      const invalidY = Boolean(activeWarpErr && (!activeWarpErr.axis || activeWarpErr.axis === 'y'));
+      if (invalidX) {
         this.warpXInput.setAttribute('aria-invalid', 'true');
-        this.warpYInput.setAttribute('aria-invalid', 'true');
         this.warpXInput.setAttribute('aria-describedby', 'y11n-warp-error');
-        this.warpYInput.setAttribute('aria-describedby', 'y11n-warp-error');
       } else {
         this.warpXInput.removeAttribute('aria-invalid');
-        this.warpYInput.removeAttribute('aria-invalid');
         this.warpXInput.removeAttribute('aria-describedby');
+      }
+      if (invalidY) {
+        this.warpYInput.setAttribute('aria-invalid', 'true');
+        this.warpYInput.setAttribute('aria-describedby', 'y11n-warp-error');
+      } else {
+        this.warpYInput.removeAttribute('aria-invalid');
         this.warpYInput.removeAttribute('aria-describedby');
       }
     }
@@ -934,6 +1029,26 @@ export class ToolbarController {
     }
   }
 
+  private resolvePairDiffDescription(state: CompareState): string {
+    const aIdx = state.activeIndex;
+    const bIdx = state.compareIndex;
+    const imgA = state.images[aIdx];
+    const imgB = state.images[bIdx];
+    const map = state.diffDescriptions;
+    const candidates = [
+      `${aIdx}:${bIdx}`,
+      `${bIdx}:${aIdx}`,
+      imgA && imgB ? `${imgA.id}:${imgB.id}` : '',
+      imgA && imgB ? `${imgB.id}:${imgA.id}` : '',
+    ];
+    for (const key of candidates) {
+      if (key && map[key] && map[key]!.trim()) {
+        return map[key]!.trim();
+      }
+    }
+    return state.diffDescription.trim();
+  }
+
   private syncDiffSummary(state: CompareState): void {
     if (state.diffPercent !== null) {
       this.diffMetricsBadge.hidden = false;
@@ -945,9 +1060,16 @@ export class ToolbarController {
       this.diffMetricsBadge.hidden = true;
     }
 
-    const combinedText = [state.diffDescription, state.diffSpatialSummary]
-      .filter((s) => Boolean(s && s.trim()))
-      .join(' ');
+    const authorDesc = this.resolvePairDiffDescription(state);
+    const parts: string[] = [];
+    if (authorDesc) parts.push(authorDesc);
+    if (state.diffSpatialSummary) parts.push(state.diffSpatialSummary);
+    if (parts.length === 0 && state.diffUnavailableReason) {
+      parts.push(
+        'Pixel metrics unavailable for cross-origin images without CORS. Provide crossorigin="anonymous" or set diffDescriptions / diffDescription for a text alternative.',
+      );
+    }
+    const combinedText = parts.join(' ');
 
     if (!combinedText && state.diffRegions.length === 0) {
       this.preserveFocusBeforeHide(this.diffSummaryDetails);
@@ -1099,7 +1221,7 @@ export class ToolbarController {
 
     if (state.warpError && !state.inspectorOpen) {
       this.statusWarning.hidden = false;
-      this.statusWarning.textContent = state.warpError;
+      this.statusWarning.textContent = state.warpError.message;
     } else if (state.clampedCount) {
       this.statusWarning.hidden = false;
       this.statusWarning.textContent = `Showing first ${state.images.length} of ${state.totalSuppliedCount} images (max 6)`;

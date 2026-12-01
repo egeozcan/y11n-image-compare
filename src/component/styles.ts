@@ -314,6 +314,10 @@ select {
   align-items: center;
   gap: 0.375rem;
   min-block-size: 32px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   cursor: pointer;
   user-select: none;
 }
@@ -321,8 +325,16 @@ select {
 .check-label input[type="checkbox"] {
   width: 1rem;
   height: 1rem;
+  flex-shrink: 0;
   accent-color: var(--_accent);
   margin: 0;
+}
+
+.check-label span {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Focus indicators */
@@ -479,6 +491,13 @@ input[type="range"]:focus-visible {
   max-inline-size: 100%;
 }
 
+.mode-bar-section > span {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .image-chips {
   display: flex;
   flex-wrap: wrap;
@@ -597,6 +616,8 @@ input[type="range"]:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .tint-legend {
@@ -756,6 +777,7 @@ input[type="range"]:focus-visible {
   isolation: isolate;
   overflow: hidden;
   background: #000000;
+  forced-color-adjust: none;
   filter: brightness(var(--_diff-gain, 1)) invert(var(--_diff-invert, 0));
 }
 
@@ -764,6 +786,7 @@ input[type="range"]:focus-visible {
   inset: 0;
   overflow: hidden;
   background: #000000;
+  forced-color-adjust: none;
   isolation: isolate;
   pointer-events: none;
 }
@@ -845,22 +868,40 @@ input[type="range"]:focus-visible {
   display: none;
 }
 
-/* Error banner / card inside stage / pane */
+/* Error banner / card inside stage / pane — constrained strictly inside viewport so Retry never clips */
 .error-card {
   position: absolute;
   inset: 0.75rem;
   z-index: 6;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
+  justify-content: safe center;
   gap: 0.5rem;
-  padding: 1rem;
+  padding: 0.75rem;
+  max-inline-size: calc(100% - 1.5rem);
+  max-block-size: calc(100% - 1.5rem);
+  overflow-y: auto;
+  overflow-x: hidden;
   border-radius: 0.375rem;
   border: 1px solid var(--_danger);
   background: var(--_danger-bg);
   color: var(--_danger);
   text-align: center;
+}
+
+.error-card > p,
+.error-card > span {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.error-card > .btn {
+  align-self: center;
+  flex-shrink: 0;
 }
 
 .error-banner {
@@ -869,10 +910,15 @@ input[type="range"]:focus-visible {
   left: 0.5rem;
   right: 0.5rem;
   z-index: 6;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 0.375rem;
   padding: 0.5rem 0.625rem;
+  max-inline-size: calc(100% - 1rem);
+  max-block-size: calc(100% - 1rem);
+  overflow-y: auto;
+  overflow-x: hidden;
   border-radius: 0.375rem;
   border: 1px solid var(--_danger);
   background: var(--_danger-bg);
@@ -885,7 +931,22 @@ input[type="range"]:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.375rem 0.5rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.error-banner-row > span {
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: left;
+}
+
+.error-banner-row > .btn {
+  flex: 0 0 auto;
 }
 
 /* ---------- Side-by-Side Grid ---------- */
@@ -1482,8 +1543,11 @@ dialog.shortcuts-dialog::backdrop {
   }
 
   .stage-viewport:focus-visible::after {
+    forced-color-adjust: none;
     border: 3px solid Highlight;
-    box-shadow: none;
+    outline: 2px solid Canvas;
+    outline-offset: -5px;
+    box-shadow: inset 0 0 0 3px Canvas;
   }
 
   .warp-handle:focus-visible,
@@ -1505,31 +1569,43 @@ dialog.shortcuts-dialog::backdrop {
 }
 `;
 
-let sharedSheet: CSSStyleSheet | null = null;
+const sheetCache = new WeakMap<Document, CSSStyleSheet>();
 
 /**
- * Attaches the shared constructed CSSStyleSheet to a shadow root,
- * with an automatic `<style>` fallback for runtimes/test environments without adoptedStyleSheets.
+ * Attaches the shared constructed CSSStyleSheet (scoped to the shadow root's current
+ * ownerDocument so cross-document / iframe adoption preserves styles), with an automatic
+ * `<style>` fallback for runtimes without adoptedStyleSheets.
  */
 export function attachComponentStyles(shadowRoot: ShadowRoot): void {
+  const doc = shadowRoot.ownerDocument;
+  const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : undefined);
+  const SheetCtor = win?.CSSStyleSheet ?? (typeof CSSStyleSheet !== 'undefined' ? CSSStyleSheet : undefined);
+
   if (
-    typeof CSSStyleSheet !== 'undefined' &&
-    'replaceSync' in CSSStyleSheet.prototype &&
+    SheetCtor &&
+    'replaceSync' in SheetCtor.prototype &&
     'adoptedStyleSheets' in shadowRoot
   ) {
     try {
-      if (!sharedSheet) {
-        sharedSheet = new CSSStyleSheet();
-        sharedSheet.replaceSync(COMPONENT_CSS);
+      let sheet = sheetCache.get(doc);
+      if (!sheet) {
+        sheet = new SheetCtor();
+        sheet.replaceSync(COMPONENT_CSS);
+        sheetCache.set(doc, sheet);
       }
-      shadowRoot.adoptedStyleSheets = [sharedSheet];
+      if (shadowRoot.adoptedStyleSheets.length !== 1 || shadowRoot.adoptedStyleSheets[0] !== sheet) {
+        shadowRoot.adoptedStyleSheets = [sheet];
+      }
       return;
     } catch {
       // Fall through to inline <style>
     }
   }
 
-  const style = document.createElement('style');
-  style.textContent = COMPONENT_CSS;
-  shadowRoot.append(style);
+  if (!shadowRoot.querySelector('style[data-y11n-styles]')) {
+    const style = doc.createElement('style');
+    style.setAttribute('data-y11n-styles', '');
+    style.textContent = COMPONENT_CSS;
+    shadowRoot.prepend(style);
+  }
 }

@@ -341,4 +341,159 @@ describe('<y11n-image-compare> accessibility invariants', () => {
     helpBtn.click();
     expect(dialog.open).toBe(true);
   });
+
+  it('throttles rapid Difference Invert activations below WCAG 2.3.1 3-flashes/sec threshold', () => {
+    const el = setup(2);
+    el.mode = 'difference';
+    const shadow = el.shadowRoot!;
+    const invertBtn = shadow.querySelector<HTMLButtonElement>('[data-ref="diff-invert-btn"]')!;
+
+    invertBtn.click();
+    expect(invertBtn.getAttribute('aria-pressed')).toBe('true');
+    invertBtn.click();
+    expect(invertBtn.getAttribute('aria-pressed')).toBe('false');
+    // 3rd rapid toggle within 1s must be rate-limited
+    invertBtn.click();
+    expect(invertBtn.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('provides a keyboard-operated synced inspection crosshair in Side-by-Side mode (WCAG 2.1.1)', () => {
+    const el = setup(2);
+    el.mode = 'side-by-side';
+    const shadow = el.shadowRoot!;
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    const btn = shadow.querySelector<HTMLButtonElement>('[data-ref="keyboard-crosshair-btn"]')!;
+
+    viewport.focus();
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+    expect(btn.getAttribute('aria-pressed')).toBe('true');
+    const cx0 = shadow.querySelector<HTMLElement>('.sbs-pane[data-pane-index="0"] .crosshair-x')!;
+    const cy0 = shadow.querySelector<HTMLElement>('.sbs-pane[data-pane-index="0"] .crosshair-y')!;
+    expect(cx0.hidden).toBe(false);
+    expect(cy0.hidden).toBe(false);
+
+    const prevLeft = cy0.style.left;
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(cy0.style.left).not.toBe(prevLeft);
+
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    expect(cx0.hidden).toBe(true);
+  });
+
+  it('cancels touch warp selection & geometry on out-of-stage release, ignores 2nd finger, and supports Undo (WCAG 2.5.2)', () => {
+    const el = setup(2);
+    el.mode = 'toggle';
+    el.fit = 'warp';
+    const shadow = el.shadowRoot!;
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    viewport.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+
+    const tlHandle = shadow.querySelector<HTMLButtonElement>('.warp-handle[data-corner="tl"]')!;
+    const trHandle = shadow.querySelector<HTMLButtonElement>('.warp-handle[data-corner="tr"]')!;
+    expect(tlHandle.getAttribute('aria-pressed')).toBe('true');
+
+    // Touch TR, drag outside stage bounds, release -> TL must remain selected and geometry unchanged
+    trHandle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 10, pointerType: 'touch', clientX: 380, clientY: 10, bubbles: true }));
+    trHandle.dispatchEvent(new PointerEvent('pointermove', { pointerId: 10, pointerType: 'touch', clientX: 500, clientY: 10, bubbles: true }));
+    trHandle.dispatchEvent(new PointerEvent('pointerup', { pointerId: 10, pointerType: 'touch', clientX: 500, clientY: 10, bubbles: true }));
+    expect(tlHandle.getAttribute('aria-pressed')).toBe('true');
+    expect(trHandle.getAttribute('aria-pressed')).toBe('false');
+
+    // Multi-touch: drag TL with finger 1, touch TR with finger 2, cancel finger 1 -> TL restores cleanly
+    const warpX = shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+    const startVal = warpX.value;
+    tlHandle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, pointerType: 'touch', clientX: 20, clientY: 20, bubbles: true }));
+    tlHandle.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, pointerType: 'touch', clientX: 60, clientY: 20, bubbles: true }));
+    trHandle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 12, pointerType: 'touch', clientX: 380, clientY: 20, bubbles: true }));
+    tlHandle.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 11, pointerType: 'touch', bubbles: true }));
+    expect(warpX.value).toBe(startVal);
+
+    // Touch-accessible Undo button reverts committed warp nudge
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+    shadow.querySelector<HTMLButtonElement>('[data-warp-step="x:10"]')!.click();
+    expect(warpX.value).toBe('10');
+    const undoBtn = shadow.querySelector<HTMLButtonElement>('[data-ref="undo-warp-btn"]')!;
+    expect(undoBtn.disabled).toBe(false);
+    undoBtn.click();
+    expect(warpX.value).toBe('0');
+  });
+
+  it('scopes numeric validation errors strictly to the affected field and preserves committed values on blank/badInput (WCAG 3.3.1)', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!.click();
+
+    const offsetX = shadow.querySelector<HTMLInputElement>('[data-ref="offset-x-input"]')!;
+    const offsetY = shadow.querySelector<HTMLInputElement>('[data-ref="offset-y-input"]')!;
+    offsetX.value = '20';
+    offsetX.dispatchEvent(new Event('change'));
+    expect(offsetX.value).toBe('20');
+
+    // Empty / bad input must NOT commit 0; must keep 20 and mark ONLY offsetX invalid
+    offsetX.value = '';
+    offsetX.dispatchEvent(new Event('change'));
+    expect(offsetX.value).toBe('20');
+    expect(offsetX.getAttribute('aria-invalid')).toBe('true');
+    expect(offsetY.hasAttribute('aria-invalid')).toBe(false);
+
+    // Reject TL X=5000 -> only warpX invalid on TL; switching to TR clears aria-invalid on TR
+    shadow.querySelector<HTMLButtonElement>('[data-fit="warp"]')!.click();
+    const warpX = shadow.querySelector<HTMLInputElement>('[data-ref="warp-x-input"]')!;
+    const warpY = shadow.querySelector<HTMLInputElement>('[data-ref="warp-y-input"]')!;
+    warpX.value = '5000';
+    warpX.dispatchEvent(new Event('change'));
+    expect(warpX.getAttribute('aria-invalid')).toBe('true');
+    expect(warpY.hasAttribute('aria-invalid')).toBe(false);
+
+    shadow.querySelector<HTMLButtonElement>('[data-select-corner="tr"]')!.click();
+    expect(warpX.hasAttribute('aria-invalid')).toBe(false);
+    expect(warpY.hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  it('clears obsolete Difference live status on dataset clear and publishes newly visible contributing failures (WCAG 4.1.3)', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    const diffLive = shadow.querySelector<HTMLElement>('[data-ref="diff-status-live"]')!;
+    const datasetLive = shadow.querySelector<HTMLElement>('[data-ref="dataset-status-live"]')!;
+
+    el.mode = 'difference';
+    diffLive.textContent = 'Difference Sample 1 vs Sample 2: 50% changed';
+    el.images = [];
+    expect(diffLive.textContent).toBe('');
+
+    // Image B fails while hidden at Fade 0%, then moving Fade to 50% reveals it and updates live status
+    el.images = [
+      { src: IMG_1, alt: 'Good A', label: 'Good A' },
+      { src: 'https://invalid.example/b.png', alt: 'Broken B', label: 'Broken B' },
+    ];
+    el.mode = 'fade';
+    el.fade = 0;
+    const imgB = shadow.querySelector<HTMLImageElement>('.overlay-canvas .stage-layer[data-image-index="1"] img')!;
+    imgB.dispatchEvent(new Event('error'));
+    datasetLive.textContent = '';
+
+    el.fade = 50;
+    expect(datasetLive.textContent).toContain('Failed to load Broken B');
+  });
+
+  it('restores focus to Help button when closing Help after viewport becomes unfocusable (WCAG 2.4.3)', () => {
+    const el = setup(2);
+    const shadow = el.shadowRoot!;
+    const viewport = shadow.querySelector<HTMLElement>('[data-ref="stage-viewport"]')!;
+    const dialog = shadow.querySelector<HTMLDialogElement>('[data-ref="shortcuts-dialog"]')!;
+    const helpBtn = shadow.querySelector<HTMLButtonElement>('[data-action="open-help"]')!;
+
+    viewport.focus();
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }));
+    expect(dialog.open).toBe(true);
+
+    // Clear images while dialog is open -> stageViewport loses tabindex="0"
+    el.images = [];
+    expect(viewport.hasAttribute('tabindex')).toBe(false);
+
+    dialog.dispatchEvent(new Event('close'));
+    expect(shadow.activeElement).toBe(helpBtn);
+  });
 });
