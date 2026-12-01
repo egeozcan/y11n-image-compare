@@ -257,6 +257,9 @@ export function resolveImages(
       sourceIdentityKey,
       requestKey: buildImageRequestKey({ ...item, src: normalizedSrc }, retryToken),
       generation: existing ? existing.generation : nextImageGeneration(),
+      // Same source in the same slot (metadata-only edit): keep what inspection learned about it
+      mediaKind: existing ? existing.mediaKind : undefined,
+      kindCheckedSrc: existing ? existing.kindCheckedSrc : undefined,
       authorAnimated: typeof item.animated === 'boolean' ? item.animated : undefined,
       animated:
         typeof item.animated === 'boolean'

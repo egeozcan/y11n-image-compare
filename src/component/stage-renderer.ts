@@ -64,7 +64,8 @@ export interface StageRendererCallbacks {
     currentSrc: string,
     imgEl?: HTMLImageElement,
   ) => void;
-  onImageError: (index: number, requestKey: string) => void;
+  /** `failedUrl` is the request the browser actually made (selected srcset candidate or src). */
+  onImageError: (index: number, requestKey: string, failedUrl?: string) => void;
   onRetryImage: (index: number) => void;
   onSetBaseImage: (index: number) => void;
   onPreserveFocus: (exitingContainer: Element) => void;
@@ -590,7 +591,7 @@ export class StageRenderer {
           }
         });
         preview.addEventListener('error', () => {
-          this.callbacks.onImageError(0, reqKey);
+          this.callbacks.onImageError(0, reqKey, preview.currentSrc || preview.src);
         });
         this.applyImageAttributes(
           { img: preview, currentSrcKey: single.requestKey, loadGeneration: 0 },
@@ -734,7 +735,7 @@ export class StageRenderer {
     });
     img.addEventListener('error', () => {
       if (!record.currentSrcKey || (img.getAttribute('src') === null && img.getAttribute('srcset') === null)) return;
-      this.callbacks.onImageError(index, record.currentSrcKey);
+      this.callbacks.onImageError(index, record.currentSrcKey, img.currentSrc || img.src);
     });
 
     layer.append(img);
@@ -900,7 +901,7 @@ export class StageRenderer {
       });
       img.addEventListener('error', () => {
         if (!rec.currentSrcKey || (img.getAttribute('src') === null && img.getAttribute('srcset') === null)) return;
-        this.callbacks.onImageError(idx, rec.currentSrcKey);
+        this.callbacks.onImageError(idx, rec.currentSrcKey, img.currentSrc || img.src);
       });
 
       layer.append(img);
@@ -1383,7 +1384,7 @@ export class StageRenderer {
               img,
             );
           } else if (resolved.src || resolved.srcset) {
-            this.callbacks.onImageError(idx, expectedKey);
+            this.callbacks.onImageError(idx, expectedKey, img.currentSrc || img.src);
           }
         });
       }

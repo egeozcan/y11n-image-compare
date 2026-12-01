@@ -154,6 +154,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #programmaticImages: CompareImageInput[] | null = null;
   #realmWarningDoc: Document | null = null;
   #savedTogglePairB: number | null = null;
+  readonly #retryPending = new WeakSet<ResolvedImage>();
   #slotImageElements: HTMLImageElement[] = [];
   readonly #slotRetryOverrides = new WeakMap<HTMLImageElement, SlotRetryOverride>();
   #mutationObserver: MutationObserver | null = null;
@@ -206,7 +207,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#renderer = new StageRenderer(this.#shadow, {
       onImageLoad: (index, requestKey, width, height, currentSrc, imgEl) =>
         this.#handleImageLoad(index, requestKey, width, height, currentSrc, imgEl),
-      onImageError: (index, requestKey) => this.#handleImageError(index, requestKey),
+      onImageError: (index, requestKey, failedUrl) => this.#handleImageError(index, requestKey, failedUrl),
       onRetryImage: (index) => this.#retryImage(index),
       onSetBaseImage: (index) => this.#setBaseFromUser(index),
       onPreserveFocus: (el) => this.#toolbar.focusFallback(el),
@@ -1641,6 +1642,34 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
   }
 
+  /** Media-kind-only inspection for author-declared sources (animation verdict is ignored). */
+  #detectMediaKindOnly(index: number, url: string): void {
+    const img = this.#state.images[index];
+    if (!img || !url || img.kindCheckedSrc === url) return;
+    img.kindCheckedSrc = url;
+    img.mediaKind = undefined;
+    if (/^data:/i.test(url)) {
+      img.mediaKind = /^data:image\/svg\+xml/i.test(url) ? 'svg' : 'raster';
+      return;
+    }
+    const expectedGeneration = img.generation;
+    const win = this.ownerDocument.defaultView;
+    void detectImageAnimationAsync(url, {
+      crossorigin: img.crossorigin,
+      referrerpolicy: img.referrerpolicy,
+      fetchImpl: win?.fetch ? win.fetch.bind(win) : undefined,
+      baseHref: this.ownerDocument.baseURI,
+      origin: win?.location?.origin,
+      onKind: (kind) => {
+        const cur = this.#state.images[index];
+        if (!cur || cur.generation !== expectedGeneration || cur.kindCheckedSrc !== url) return;
+        if (cur.mediaKind === kind) return;
+        cur.mediaKind = kind;
+        if (this.#state.mode === 'difference') this.#invalidateAndScheduleDiffMetrics();
+      },
+    }).catch(() => undefined);
+  }
+
   #inspectAnimationsForDataset(): void {
     for (let i = 0; i < this.#state.images.length; i++) {
       const img = this.#state.images[i]!;
@@ -1663,10 +1692,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (!img || !url) return;
     if (typeof img.authorAnimated === 'boolean') {
       img.animated = img.authorAnimated;
+      // The author decided animation, but Difference still needs the media kind (vector vs raster)
+      this.#detectMediaKindOnly(index, url);
       return;
     }
     if (img.animatedCheckedSrc === url) return;
     img.animatedCheckedSrc = url;
+    // A different selected source: its media kind is unknown until inspected
+    img.mediaKind = undefined;
     const syncResult = detectImageAnimationSync(url);
     if (syncResult !== null) {
       img.animated = syncResult;
@@ -1724,8 +1757,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     _imgEl?: HTMLImageElement,
   ): void {
     const img = this.#state.images[index];
-    // Ignore stale completions from retired pools or superseded requests
-    if (!img || img.requestKey !== requestKey) return;
+    // Ignore stale completions from retired pools or superseded requests (incl. a pending Retry)
+    if (!img || img.requestKey !== requestKey || this.#retryPending.has(img)) return;
     if (
       img.status === 'loaded' &&
       img.naturalWidth === width &&
@@ -1773,10 +1806,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#render();
   }
 
-  #handleImageError(index: number, requestKey: string): void {
+  #handleImageError(index: number, requestKey: string, failedUrl?: string): void {
     const img = this.#state.images[index];
-    // Ignore stale errors from retired pools or superseded requests
+    // Ignore stale errors from retired pools or superseded requests, and the OLD element's error
+    // replayed while a Retry is revalidating (before the new request generation is installed)
     if (!img || img.requestKey !== requestKey || img.status === 'error') return;
+    if (this.#retryPending.has(img)) return;
+    if (failedUrl) img.lastFailedUrl = failedUrl;
     const version = this.#datasetVersion;
     img.status = 'error';
     img.naturalWidth = 0;
@@ -1880,12 +1916,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
     img.status = 'loading';
     img.currentSrc = '';
     img.generation = nextImageGeneration();
+    this.#retryPending.add(img);
     const retryGeneration = img.generation;
     const retryVersion = this.#datasetVersion;
     this.#announce(`Retrying ${img.label}`);
     this.#render();
 
     const reload = (): void => {
+      this.#retryPending.delete(img);
       // Abandon if the dataset or this image changed while revalidating
       if (
         this.#datasetVersion !== retryVersion ||
@@ -1903,7 +1941,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     // A cached failure (e.g. 404 with Cache-Control: max-age) would be replayed by simply re-setting
     // src: revalidate the URL against the network first so Retry really contacts the server
     const win = this.ownerDocument.defaultView;
-    const url = img.src;
+    // Revalidate the request that actually failed (selected srcset candidate), unless the
+    // listener supplied a new source, in which case the new src is fetched fresh anyway
+    const url = (!sourceUpdated && img.lastFailedUrl) || img.src;
+    img.lastFailedUrl = undefined;
     let isHttp = false;
     try {
       isHttp = Boolean(url) && /^https?:$/i.test(new URL(url, this.ownerDocument.baseURI).protocol);
@@ -2541,6 +2582,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #panNudgeFromUser(dir: 'up' | 'down' | 'left' | 'right' | 'center'): void {
     if (dir === 'center') {
+      // Center can jump back across a high-contrast pattern: same reversal-only flash rule
+      if (
+        !this.#guardContinuousChange('kpan-x', this.#state.panX, 0, Number.POSITIVE_INFINITY, false) ||
+        !this.#guardContinuousChange('kpan-y', this.#state.panY, 0, Number.POSITIVE_INFINITY, false)
+      ) {
+        return;
+      }
       this.#state.panX = 0;
       this.#state.panY = 0;
       this.#render();

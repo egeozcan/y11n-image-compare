@@ -84,8 +84,12 @@ export interface ResolvedImage {
    * URL (never reused), preserved across metadata-only edits, bumped on every Retry.
    */
   generation: number;
+  /** URL of the request that last failed (selected srcset candidate or src); Retry revalidates it. */
+  lastFailedUrl?: string;
   /** Media kind read by animation inspection ('svg' => compared as vector in Difference). */
   mediaKind?: 'svg' | 'raster';
+  /** Source URL whose media kind was inspected for an author-declared (animated) image. */
+  kindCheckedSrc?: string;
   authorAnimated?: boolean;
   animated?: boolean;
   animatedCheckedSrc?: string;
