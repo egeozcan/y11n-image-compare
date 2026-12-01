@@ -56,6 +56,7 @@ import {
   type ImageOffset,
   type Point2D,
   type Quad,
+  type ResolvedImage,
   type ThemeMode,
   type WarpCornerKey,
 } from '../types';
@@ -152,6 +153,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #programmaticImages: CompareImageInput[] | null = null;
   #realmWarningDoc: Document | null = null;
+  #savedTogglePairB: number | null = null;
   #slotImageElements: HTMLImageElement[] = [];
   readonly #slotRetryOverrides = new WeakMap<HTMLImageElement, SlotRetryOverride>();
   #mutationObserver: MutationObserver | null = null;
@@ -280,6 +282,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onFadeScopeChange: () => {
         if (!this.#guardFrameReplacement()) return;
         this.#state.fadeScope = this.#state.fadeScope === 'pair' ? 'sequence' : 'pair';
+        if (this.#state.fadeScope === 'pair') {
+          // Leaving Sequence: the alignment base follows Pair A again (frozen only within Sequence)
+          this.#state.referenceIndex = this.#state.activeIndex;
+        }
         this.#syncSequenceSelectionToFade();
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
@@ -1419,6 +1425,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const prevCount = this.#state.totalSuppliedCount;
 
     const resolved = resolveImages(inputs, prevImages);
+    // Index-based memories refer to specific images: drop them when the sources change
+    if (
+      prevImages.length !== resolved.images.length ||
+      prevImages.some((p, i) => p.sourceIdentityKey !== resolved.images[i]?.sourceIdentityKey)
+    ) {
+      this.#savedTogglePairB = null;
+    }
 
     // Keep an active warp drag intact on metadata-only edits to the same source target;
     // otherwise roll back uncommitted preview geometry cleanly before mutating state (WCAG 2.5.2)
@@ -1674,6 +1687,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       fetchImpl: win?.fetch ? win.fetch.bind(win) : undefined,
       baseHref: doc.baseURI,
       origin: win?.location?.origin,
+      onKind: (kind) => {
+        const cur = this.#state.images[index];
+        if (!cur || cur.generation !== expectedGeneration || cur.animatedCheckedSrc !== url) return;
+        if (cur.mediaKind === kind) return;
+        cur.mediaKind = kind;
+        if (this.#state.mode === 'difference') this.#invalidateAndScheduleDiffMetrics();
+      },
       expectedWidth: img.status === 'loaded' && img.currentSrc === url ? img.naturalWidth : undefined,
       expectedHeight: img.status === 'loaded' && img.currentSrc === url ? img.naturalHeight : undefined,
     }).then((isAnim) => {
@@ -1859,12 +1879,62 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     img.status = 'loading';
     img.currentSrc = '';
-    img.retryToken += 1;
     img.generation = nextImageGeneration();
-    img.requestKey = buildImageRequestKey(img, img.retryToken);
-    this.#inspectAnimationsForDataset();
+    const retryGeneration = img.generation;
+    const retryVersion = this.#datasetVersion;
     this.#announce(`Retrying ${img.label}`);
     this.#render();
+
+    const reload = (): void => {
+      // Abandon if the dataset or this image changed while revalidating
+      if (
+        this.#datasetVersion !== retryVersion ||
+        this.#state.images[index] !== img ||
+        img.generation !== retryGeneration
+      ) {
+        return;
+      }
+      img.retryToken += 1;
+      img.requestKey = buildImageRequestKey(img, img.retryToken);
+      this.#inspectAnimationsForDataset();
+      this.#render();
+    };
+
+    // A cached failure (e.g. 404 with Cache-Control: max-age) would be replayed by simply re-setting
+    // src: revalidate the URL against the network first so Retry really contacts the server
+    const win = this.ownerDocument.defaultView;
+    const url = img.src;
+    let isHttp = false;
+    try {
+      isHttp = Boolean(url) && /^https?:$/i.test(new URL(url, this.ownerDocument.baseURI).protocol);
+    } catch {
+      isHttp = false;
+    }
+    if (win?.fetch && isHttp) {
+      const init: RequestInit = {
+        cache: 'reload',
+        mode: 'no-cors',
+        credentials: img.crossorigin === 'use-credentials' ? 'include' : 'same-origin',
+      };
+      const policy = (img.referrerpolicy ?? '').toLowerCase();
+      if (policy) init.referrerPolicy = policy as ReferrerPolicy;
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        reload();
+      };
+      const timer = win.setTimeout(finish, 3000);
+      win
+        .fetch(url, init)
+        .catch(() => undefined)
+        .finally(() => {
+          win.clearTimeout(timer);
+          finish();
+        });
+    } else {
+      reload();
+    }
   }
 
   // ---------- User Interaction Handlers ----------
@@ -1966,9 +2036,20 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #reconcileOnEnterTogglePair(): void {
     const st = this.#state;
     if (st.mode !== 'toggle' || st.toggleScope !== 'pair' || st.images.length < 2) return;
-    if (st.activeIndex === st.referenceIndex || st.activeIndex === st.compareIndex) return;
-    st.activeIndex = st.referenceIndex;
+    const n = st.images.length;
+    st.referenceIndex = clamp(st.referenceIndex, 0, n - 1);
+    // Pair A and Pair B must be two distinct images: prefer the B the user last had in Toggle Pair
+    const saved = this.#savedTogglePairB;
+    if (saved !== null && saved >= 0 && saved < n && saved !== st.referenceIndex) {
+      st.compareIndex = saved;
+    } else if (st.compareIndex === st.referenceIndex || st.compareIndex < 0 || st.compareIndex >= n) {
+      st.compareIndex = (st.referenceIndex + 1) % n;
+    }
+    if (st.activeIndex !== st.referenceIndex && st.activeIndex !== st.compareIndex) {
+      st.activeIndex = st.referenceIndex;
+    }
     this.#reflectAttribute('active-index', String(st.activeIndex));
+    this.#reflectAttribute('compare-index', String(st.compareIndex));
   }
 
   #reconcileOnLeaveToggle(prevMode: CompareMode, nextMode: CompareMode): void {
@@ -1977,6 +2058,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     // `compare-index`), never reconcile or reflect placeholder indices over the author's request
     if (this.#state.images.length < 2) return;
     if (prevMode === 'toggle' && this.#state.toggleScope === 'pair' && this.#state.images.length >= 2) {
+      // Remember Pair B so returning to Toggle Pair restores the user's pair even if another mode
+      // (e.g. Fade Sequence) moves compareIndex in the meantime
+      this.#savedTogglePairB = this.#state.compareIndex;
       // Restore Pair A (referenceIndex) so leaving Toggle Pair never collapses A and B to the same image
       this.#state.activeIndex = this.#state.referenceIndex;
     }
@@ -2485,6 +2569,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
     );
     const vp = this.#renderer.getViewportDimensions(this.#state);
     const clamped = clampPan(this.#state.panX + dx, this.#state.panY + dy, vp, ref, scale, bounds);
+    // Pan Pad is the single-pointer alternative to dragging: same reversal-only flash rule as
+    // keyboard pan (WCAG 2.3.1); steady panning in one direction is never throttled
+    if (
+      !this.#guardContinuousChange('kpan-x', this.#state.panX, clamped.panX, Number.POSITIVE_INFINITY, false) ||
+      !this.#guardContinuousChange('kpan-y', this.#state.panY, clamped.panY, Number.POSITIVE_INFINITY, false)
+    ) {
+      return;
+    }
     this.#state.panX = clamped.panX;
     this.#state.panY = clamped.panY;
     this.#render();
@@ -3060,9 +3152,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.diffGain,
       this.#state.crispPixels,
       // Vector (SVG) pairs are compared at the display resolution, so they re-measure on zoom
-      a && b && (isVectorUrl(a.currentSrc || a.src) || isVectorUrl(b.currentSrc || b.src))
-        ? Math.round(this.#diffDisplayScale() * 100) / 100
-        : 0,
+      this.#isVectorPair() ? Math.round(this.#diffDisplayScale() * 100) / 100 : 0,
       a?.animated ?? null,
       b?.animated ?? null,
       a?.requestKey ?? '',
@@ -3087,6 +3177,17 @@ export class Y11nImageCompare extends BaseHTMLElement {
       warpA ?? null,
       warpB ?? null,
     ]);
+  }
+
+  /** True when either compared image is an SVG (by inspected media kind, else by URL). */
+  #isVectorPair(): boolean {
+    const isVector = (img: ResolvedImage | undefined): boolean =>
+      Boolean(img) &&
+      (img!.mediaKind === 'svg' || (img!.mediaKind === undefined && isVectorUrl(img!.currentSrc || img!.src)));
+    return (
+      isVector(this.#state.images[this.#state.activeIndex]) ||
+      isVector(this.#state.images[this.#state.compareIndex])
+    );
   }
 
   /** Device pixels per reference pixel as currently displayed (zoom × devicePixelRatio). */
@@ -3216,6 +3317,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.diffGain,
         this.#state.crispPixels,
         this.#diffDisplayScale(),
+        this.#isVectorPair(),
       );
       if (this.#computeDiffStateKey() !== scheduledKey) return;
 
@@ -3288,6 +3390,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #render(): void {
     this.#toolbar.syncLayoutPanels(this.#state);
     this.#renderer.render(this.#state);
+    // After layout: any change that affects the measured raster (e.g. zoom/resize changing the
+    // display scale of a vector pair) must invalidate a settled Difference result (WCAG 1.1.1)
+    if (this.#state.mode === 'difference' && this.#computeDiffStateKey() !== this.#lastDiffKey) {
+      this.#invalidateAndScheduleDiffMetrics();
+    }
     this.#toolbar.sync(this.#state);
     this.#syncContributingErrorStatus();
     this.#syncCustomStates();

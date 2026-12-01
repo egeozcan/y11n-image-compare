@@ -386,6 +386,8 @@ export interface AnimationFetchContext {
   expectedHeight?: number;
   /** Deadline after which the source is reported unverified (default 4000 ms). */
   timeoutMs?: number;
+  /** Reports the media kind actually read (lets Difference treat blob:/extensionless SVGs as vector). */
+  onKind?: (kind: 'svg' | 'raster') => void;
 }
 
 /** Accept header Chromium sends for <img> requests, so negotiated URLs return the same representation. */
@@ -463,6 +465,7 @@ export async function detectImageAnimationAsync(
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     const bytes = new Uint8Array(await res.arrayBuffer());
     const isSvg = contentType.includes('svg') || /\.svg(\?|#|$)/i.test(url) || looksLikeSvgOrXml(bytes);
+    ctx.onKind?.(isSvg ? 'svg' : 'raster');
     if (isSvg) {
       const text = decodeSvgBytes(bytes);
       if (text === null || isAnimatedSvgText(text)) return true;

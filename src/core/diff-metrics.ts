@@ -223,6 +223,7 @@ function renderMattedLayer(
   placement?: ImagePlacement,
   crispPixels = false,
   sampling: { undersampled: boolean } = { undersampled: false },
+  vector = false,
 ): Uint8ClampedArray | null {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -245,9 +246,15 @@ function renderMattedLayer(
     // pixels its naturalWidth reports), so Retina detail survives into the warp sampler
     const raster = rasterDensityOf(img);
     const dims = getSourceDimensions(img);
-    const texelsPerUnit =
+    let texelsPerUnit =
       raster.density *
       Math.max(dims.width / Math.max(1, placement.width), dims.height / Math.max(1, placement.height));
+    // Vector sources have no intrinsic grid: rasterize them at least as densely as the output grid
+    // (scaled by the warp's magnification) so sub-pixel strokes survive into the sampler
+    if (vector) {
+      const footprint = warpFootprint(placement);
+      texelsPerUnit = Math.max(texelsPerUnit, scale / Math.max(0.05, Math.min(1, footprint)));
+    }
     const srcScale = Math.min(texelsPerUnit, srcMaxEdge / Math.max(1, placement.width, placement.height));
     const srcW = Math.max(1, Math.round(placement.width * srcScale));
     const srcH = Math.max(1, Math.round(placement.height * srcScale));
@@ -414,6 +421,7 @@ export function computePixelDiffMetrics(
   diffGain = 1,
   crispPixels = false,
   displayScale = 1,
+  vectorHint?: boolean,
 ): DiffMetricsResult {
   const empty: DiffMetricsResult = {
     percentChanged: null,
@@ -495,7 +503,7 @@ export function computePixelDiffMetrics(
     }
     // Vector sources (SVG) have no intrinsic pixel grid: the map shows them rasterized at the current
     // display scale, so compare at least at that resolution (bounded by the pixel budget below)
-    const vector = isVectorSource(imgA) || isVectorSource(imgB);
+    const vector = vectorHint ?? (isVectorSource(imgA) || isVectorSource(imgB));
     const wanted = vector ? Math.max(density, displayScale) : density;
     const targetScale = Math.ceil(wanted / align - 1e-9) * align;
     const scale = Math.min(targetScale, capScale);
@@ -518,8 +526,8 @@ export function computePixelDiffMetrics(
     const regionTotal = new Uint32Array(9);
 
     if (hasWarp) {
-      const dataA = renderMattedLayer(imgA, width, height, scale, placementA, crispPixels, warpSampling);
-      const dataB = renderMattedLayer(imgB, width, height, scale, placementB, crispPixels, warpSampling);
+      const dataA = renderMattedLayer(imgA, width, height, scale, placementA, crispPixels, warpSampling, vector);
+      const dataB = renderMattedLayer(imgB, width, height, scale, placementB, crispPixels, warpSampling, vector);
       // Sampled warps that could not cover every source texel are approximate, never definitive
       if (warpSampling.undersampled) wasDownsampled = true;
       if (!dataA || !dataB) {

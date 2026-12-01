@@ -84,6 +84,8 @@ export interface ResolvedImage {
    * URL (never reused), preserved across metadata-only edits, bumped on every Retry.
    */
   generation: number;
+  /** Media kind read by animation inspection ('svg' => compared as vector in Difference). */
+  mediaKind?: 'svg' | 'raster';
   authorAnimated?: boolean;
   animated?: boolean;
   animatedCheckedSrc?: string;
