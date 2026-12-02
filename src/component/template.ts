@@ -1,3 +1,5 @@
+import { addPart, syncStateParts } from '../core/dom-utils';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 type Child = Node | string | null | undefined;
@@ -54,6 +56,7 @@ function iconSvg(doc: Document, shapes: readonly SVGElement[]): SVGSVGElement {
     'svg',
     {
       'aria-hidden': 'true',
+      part: 'icon',
       viewBox: '0 0 20 20',
       fill: 'none',
       stroke: 'currentColor',
@@ -114,6 +117,29 @@ const ANCHOR_ITEMS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'bottom-right', label: 'Align bottom right' },
 ];
 
+/**
+ * Part names applied by selector to every matching control in the static template, so repeated
+ * control types share one styling hook. Elements created at runtime (image chips, Side-by-Side
+ * panes, error cards, onion layer checkboxes) get the same names where they are built.
+ */
+const CONTROL_PARTS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['.btn', ['button']],
+  ['.mode-btn', ['mode-button']],
+  ['.anchor-btn', ['anchor-button']],
+  ['[data-pan]', ['pan-button']],
+  ['[data-fit]', ['fit-button']],
+  ['.warp-corner-btn', ['warp-corner-button']],
+  ['.warp-handle', ['warp-handle']],
+  ['input[type="range"]', ['slider']],
+  ['.slider-label', ['slider-label']],
+  ['.slider-value', ['slider-value']],
+  ['select', ['select']],
+  ['input[type="number"]', ['number-input']],
+  ['input[type="checkbox"]', ['checkbox']],
+  ['.inspector-fieldset', ['inspector-section']],
+  ['.inspector-fieldset > legend', ['inspector-legend']],
+];
+
 const templateCache = new WeakMap<Document, HTMLTemplateElement>();
 
 /**
@@ -133,7 +159,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
   ]);
 
   // Primary Toolbar
-  const modeGroup = h(doc, 'div', { class: 'mode-group', role: 'group', 'aria-label': 'Comparison mode' }, [
+  const modeGroup = h(doc, 'div', { class: 'mode-group', part: 'mode-group', role: 'group', 'aria-label': 'Comparison mode' }, [
     h(doc, 'button', { type: 'button', class: 'btn mode-btn', 'data-mode': 'side-by-side', 'aria-pressed': 'true' }, [
       icons.sbs,
       h(doc, 'span', undefined, ['Side-by-Side']),
@@ -156,7 +182,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ]),
   ]);
 
-  const zoomControls = h(doc, 'div', { class: 'toolbar-section', role: 'group', 'aria-label': 'Zoom and view controls' }, [
+  const zoomControls = h(doc, 'div', { class: 'toolbar-section', part: 'view-controls', role: 'group', 'aria-label': 'Zoom and view controls' }, [
     h(doc, 'button', { type: 'button', class: 'btn btn-icon', 'data-action': 'zoom-out', 'aria-label': 'Zoom out', title: 'Zoom out (-)' }, ['−']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact zoom-readout tabular', 'data-action': 'zoom-toggle', 'aria-label': 'Toggle Fit and 100% zoom', title: 'Toggle Fit / 100%' }, ['Fit']),
     h(doc, 'button', { type: 'button', class: 'btn btn-icon', 'data-action': 'zoom-in', 'aria-label': 'Zoom in', title: 'Zoom in (+)' }, ['+']),
@@ -166,7 +192,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-inspector', 'aria-expanded': 'false', 'aria-controls': 'y11n-inspector' }, [
       icons.sliders,
       h(doc, 'span', undefined, ['Transform & Align']),
-      h(doc, 'span', { class: 'indicator-dot', 'data-ref': 'transform-dot', hidden: true, 'aria-hidden': 'true' }),
+      h(doc, 'span', { class: 'indicator-dot', part: 'indicator', 'data-ref': 'transform-dot', hidden: true, 'aria-hidden': 'true' }),
     ]),
     h(doc, 'button', { type: 'button', class: 'btn btn-icon', 'data-action': 'open-help', 'aria-label': 'Keyboard shortcuts and help', title: 'Keyboard shortcuts (?)' }, [
       icons.help,
@@ -180,8 +206,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
 
   // Mode bar
   const selectionArea = h(doc, 'div', { class: 'mode-bar-section', 'data-ref': 'selection-area' }, [
-    h(doc, 'div', { class: 'image-chips', role: 'group', 'aria-label': 'Images', 'data-ref': 'image-chips' }),
-    h(doc, 'div', { class: 'pair-pickers', 'data-ref': 'pair-pickers', hidden: true }, [
+    h(doc, 'div', { class: 'image-chips', part: 'image-chips', role: 'group', 'aria-label': 'Images', 'data-ref': 'image-chips' }),
+    h(doc, 'div', { class: 'pair-pickers', part: 'pair-pickers', 'data-ref': 'pair-pickers', hidden: true }, [
       h(doc, 'span', { class: 'inline-field' }, [
         h(doc, 'label', { for: 'y11n-select-base' }, ['Base (A)']),
         h(doc, 'select', { id: 'y11n-select-base', class: 'select', 'data-ref': 'select-base' }),
@@ -226,10 +252,10 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-onion-scope', 'aria-pressed': 'false', 'data-ref': 'onion-scope-btn', hidden: true }, ['All Layers']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-onion-tint', 'aria-pressed': 'false', 'data-ref': 'onion-tint-btn' }, ['Color Tint']),
     h(doc, 'span', { class: 'tint-legend', 'data-ref': 'tint-legend', hidden: true }, [
-      h(doc, 'span', { class: 'tint-badge' }, ['A: Warm']),
-      h(doc, 'span', { class: 'tint-badge', 'data-ref': 'tint-compare-badge' }, ['B: Cool']),
+      h(doc, 'span', { class: 'tint-badge', part: 'tint-badge' }, ['A: Warm']),
+      h(doc, 'span', { class: 'tint-badge', part: 'tint-badge', 'data-ref': 'tint-compare-badge' }, ['B: Cool']),
     ]),
-    h(doc, 'div', { class: 'onion-layers', role: 'group', 'aria-label': 'Visible onion skin layers', 'data-ref': 'onion-layers', hidden: true }),
+    h(doc, 'div', { class: 'onion-layers', part: 'onion-layers', role: 'group', 'aria-label': 'Visible onion skin layers', 'data-ref': 'onion-layers', hidden: true }),
   ]);
 
   const diffPanel = h(doc, 'div', { class: 'mode-bar-section', 'data-panel': 'difference', hidden: true }, [
@@ -239,8 +265,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'span', { class: 'slider-value tabular', 'data-ref': 'diff-value' }, ['1×']),
     ]),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-diff-invert', 'aria-pressed': 'false', 'data-ref': 'diff-invert-btn' }, ['Invert']),
-    h(doc, 'span', { class: 'diff-badge tabular', 'data-ref': 'diff-metrics', hidden: true }),
-    h(doc, 'details', { class: 'diff-details', 'data-ref': 'diff-summary-details', hidden: true }, [
+    h(doc, 'span', { class: 'diff-badge tabular', part: 'diff-metrics', 'data-ref': 'diff-metrics', hidden: true }),
+    h(doc, 'details', { class: 'diff-details', part: 'diff-details', 'data-ref': 'diff-summary-details', hidden: true }, [
       h(doc, 'summary', undefined, ['Diff Breakdown']),
       h(doc, 'div', { class: 'diff-breakdown-panel' }, [
         h(doc, 'p', { class: 'diff-spatial-text', 'data-ref': 'diff-spatial-text' }),
@@ -270,7 +296,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
   ]);
 
   // Stage & Warp Overlay
-  const warpSvg = s(doc, 'svg', { class: 'warp-quad-svg', 'aria-hidden': 'true', 'data-ref': 'warp-quad-svg' }, [
+  const warpSvg = s(doc, 'svg', { class: 'warp-quad-svg', part: 'warp-quad', 'aria-hidden': 'true', 'data-ref': 'warp-quad-svg' }, [
     s(doc, 'polygon', { class: 'warp-quad-outer', 'data-ref': 'warp-poly-outer', points: '' }),
     s(doc, 'polygon', { class: 'warp-quad-inner', 'data-ref': 'warp-poly-inner', points: '' }),
   ]);
@@ -288,6 +314,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', {
       type: 'button',
       class: 'btn btn-compact stage-unlock-btn',
+      part: 'unlock-button',
       'data-action': 'zoom-fit-unlock',
       'data-ref': 'stage-scroll-unlock-btn',
       title: 'Reset zoom to Fit and unlock page scrolling',
@@ -300,6 +327,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ]),
     h(doc, 'div', {
       class: 'stage-viewport',
+      part: 'viewport',
       role: 'group',
       'aria-roledescription': 'interactive image viewport',
       'aria-label': 'Comparison viewport',
@@ -307,7 +335,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       tabindex: '0',
       'data-ref': 'stage-viewport',
     }, [
-      h(doc, 'div', { class: 'empty-state', 'data-ref': 'empty-state', hidden: true }),
+      h(doc, 'div', { class: 'empty-state', part: 'empty-state', 'data-ref': 'empty-state', hidden: true }),
       h(doc, 'div', { class: 'sbs-grid', 'data-ref': 'sbs-grid', hidden: true }),
       h(doc, 'div', { class: 'overlay-canvas', 'data-ref': 'overlay-canvas', hidden: true }),
       h(doc, 'div', { class: 'stage-badge tabular', part: 'image-label', 'data-ref': 'stage-badge', hidden: true }),
@@ -343,7 +371,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(
       doc,
       'div',
-      { class: 'anchor-grid', role: 'group', 'aria-label': '9-point anchor alignment' },
+      { class: 'anchor-grid', part: 'anchor-grid', role: 'group', 'aria-label': '9-point anchor alignment' },
       ANCHOR_ITEMS.map((item) =>
         h(doc, 'button', {
           type: 'button',
@@ -359,7 +387,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
 
   const panFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset' }, [
     h(doc, 'legend', undefined, ['Viewport Pan']),
-    h(doc, 'div', { class: 'pan-pad', role: 'group', 'aria-label': 'Single-pointer pan controls' }, [
+    h(doc, 'div', { class: 'pan-pad', part: 'pan-pad', role: 'group', 'aria-label': 'Single-pointer pan controls' }, [
       h(doc, 'button', { type: 'button', class: 'btn btn-icon pan-up', 'data-pan': 'up', 'aria-label': 'Pan up', title: 'Pan up' }, ['↑']),
       h(doc, 'button', { type: 'button', class: 'btn btn-icon pan-left', 'data-pan': 'left', 'aria-label': 'Pan left', title: 'Pan left' }, ['←']),
       h(doc, 'button', { type: 'button', class: 'btn btn-icon pan-center', 'data-pan': 'center', 'aria-label': 'Center view', title: 'Center pan' }, ['•']),
@@ -404,7 +432,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'label', { for: 'y11n-warp-target' }, ['Target ', h(doc, 'span', { class: 'visually-hidden' }, ['image for warp'])]),
       h(doc, 'select', { id: 'y11n-warp-target', class: 'select', 'data-ref': 'warp-target-select' }),
     ]),
-    h(doc, 'div', { class: 'warp-corner-grid', role: 'group', 'aria-label': 'Select warp corner' }, [
+    h(doc, 'div', { class: 'warp-corner-grid', part: 'warp-corner-grid', role: 'group', 'aria-label': 'Select warp corner' }, [
       h(doc, 'button', { type: 'button', class: 'btn warp-corner-btn', 'data-select-corner': 'tl', 'aria-pressed': 'true' }, [
         h(doc, 'span', undefined, ['Top-Left (TL)']),
         h(doc, 'span', { class: 'warp-corner-coords tabular', 'data-ref': 'warp-readout-tl' }, ['0, 0']),
@@ -454,12 +482,12 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     warpFieldset,
   ]);
 
-  const workspace = h(doc, 'div', { class: 'workspace' }, [stageShell, inspector]);
+  const workspace = h(doc, 'div', { class: 'workspace', part: 'workspace' }, [stageShell, inspector]);
 
   const statusBar = h(doc, 'div', { class: 'status-bar', part: 'status-bar' }, [
     h(doc, 'div', { class: 'status-group' }, [
       h(doc, 'span', { class: 'tabular', 'data-ref': 'status-summary' }, ['Side-by-Side · Fit']),
-      h(doc, 'span', { class: 'status-warning', 'data-ref': 'status-warning', hidden: true }),
+      h(doc, 'span', { class: 'status-warning', part: 'status-warning', 'data-ref': 'status-warning', hidden: true }),
     ]),
     h(doc, 'div', { class: 'status-group' }, [
       h(doc, 'span', { class: 'tabular', 'data-ref': 'status-dimensions' }),
@@ -514,8 +542,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ],
   ];
 
-  const dialog = h(doc, 'dialog', { class: 'shortcuts-dialog', 'aria-labelledby': 'y11n-shortcuts-title', 'data-ref': 'shortcuts-dialog' }, [
-    h(doc, 'div', { class: 'dialog-header' }, [
+  const dialog = h(doc, 'dialog', { class: 'shortcuts-dialog', part: 'dialog', 'aria-labelledby': 'y11n-shortcuts-title', 'data-ref': 'shortcuts-dialog' }, [
+    h(doc, 'div', { class: 'dialog-header', part: 'dialog-header' }, [
       h(doc, 'h2', { id: 'y11n-shortcuts-title' }, ['Keyboard Shortcuts & Accessibility']),
       h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'close-help' }, ['Close']),
     ]),
@@ -523,7 +551,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'input', { type: 'checkbox', checked: true, 'data-ref': 'shortcuts-enabled-checkbox' }),
       h(doc, 'span', undefined, ['Enable single-character shortcuts when viewport is focused']),
     ]),
-    h(doc, 'table', { class: 'shortcuts-table' }, [
+    h(doc, 'table', { class: 'shortcuts-table', part: 'shortcuts-table' }, [
       h(doc, 'caption', { class: 'visually-hidden' }, ['Viewport keyboard shortcuts']),
       h(doc, 'thead', undefined, [
         h(doc, 'tr', undefined, [
@@ -545,7 +573,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ]),
   ]);
 
-  const root = h(doc, 'div', { class: 'root', role: 'region', 'aria-label': 'Image comparison' }, [
+  const root = h(doc, 'div', { class: 'root', part: 'base', role: 'region', 'aria-label': 'Image comparison' }, [
     toolbar,
     modeBar,
     workspace,
@@ -555,6 +583,11 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     datasetStatusLive,
     dialog,
   ]);
+
+  for (const [selector, parts] of CONTROL_PARTS) {
+    for (const el of root.querySelectorAll(selector)) addPart(el, ...parts);
+  }
+  syncStateParts(root);
 
   tpl.content.append(slotSink, root);
   templateCache.set(doc, tpl);

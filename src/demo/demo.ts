@@ -118,3 +118,14 @@ if (compareEl) {
     compareEl.addEventListener(evt, logEvent);
   }
 }
+
+// Styled examples: share the two-image preset and print each example's own <style> block as its source
+for (const el of document.querySelectorAll<Y11nImageCompare>('y11n-image-compare[data-styled-example]')) {
+  el.images = PRESET_TWO_IMAGES;
+  el.diffDescription =
+    'Revision B shifts the target circle right and up in the lower-right area and widens the central progress bar compared to Revision A.';
+}
+for (const code of document.querySelectorAll<HTMLElement>('code[data-css-for]')) {
+  const style = document.querySelector(`style[data-example="${code.dataset['cssFor']}"]`);
+  code.textContent = style?.textContent?.trim() ?? '';
+}

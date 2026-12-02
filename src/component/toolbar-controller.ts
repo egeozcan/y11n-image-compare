@@ -1,4 +1,4 @@
-import { closestInShadow, isElementNode } from '../core/dom-utils';
+import { addPart, closestInShadow, isElementNode, syncStateParts } from '../core/dom-utils';
 import { createDefaultQuad } from '../core/homography';
 import { computeFadeSequence, computeReferenceDimensions } from '../core/math';
 import {
@@ -1274,6 +1274,8 @@ export class ToolbarController {
 
     this.syncStatusBar(state, zoomPct);
     this.shortcutsCheckbox.checked = state.shortcutsEnabled;
+    // Mirror aria-pressed / aria-expanded into part names (covers stage panes and warp handles too)
+    syncStateParts(this.rootEl);
   }
 
   private syncWarpNumericInputs(state: CompareState, forceFocused: boolean): void {
@@ -1420,9 +1422,11 @@ export class ToolbarController {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-compact';
+      addPart(btn, 'button', 'chip');
       btn.dataset['chipIndex'] = String(idx);
       const badge = document.createElement('span');
       badge.className = 'chip-index tabular';
+      addPart(badge, 'index-badge');
       badge.textContent = String(idx + 1);
       const name = document.createElement('span');
       btn.append(badge, document.createTextNode(' '), name);
@@ -1490,6 +1494,7 @@ export class ToolbarController {
       label.className = 'check-label';
       const input = document.createElement('input');
       input.type = 'checkbox';
+      addPart(input, 'checkbox');
       input.checked = true;
       input.addEventListener(
         'change',

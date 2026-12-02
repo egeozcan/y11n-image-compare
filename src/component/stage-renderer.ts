@@ -1,3 +1,4 @@
+import { addPart } from '../core/dom-utils';
 import { createDefaultQuad } from '../core/homography';
 import {
   computeFadePairOpacities,
@@ -175,10 +176,12 @@ export class StageRenderer {
 
     this.overlayErrorContainer = document.createElement('div');
     this.overlayErrorContainer.className = 'error-banner';
+    addPart(this.overlayErrorContainer, 'error');
     this.overlayErrorContainer.hidden = true;
 
     this.overlayCorsNotice = document.createElement('div');
     this.overlayCorsNotice.className = 'error-card';
+    addPart(this.overlayCorsNotice, 'error');
     this.overlayCorsNotice.hidden = true;
     const corsMsg = document.createElement('p');
     corsMsg.style.margin = '0';
@@ -187,6 +190,7 @@ export class StageRenderer {
     const sbsBtn = document.createElement('button');
     sbsBtn.type = 'button';
     sbsBtn.className = 'btn btn-compact';
+    addPart(sbsBtn, 'button');
     sbsBtn.textContent = 'Switch to Side-by-Side';
     sbsBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -562,6 +566,7 @@ export class StageRenderer {
         const retryBtn = document.createElement('button');
         retryBtn.type = 'button';
         retryBtn.className = 'btn btn-compact';
+        addPart(retryBtn, 'button', 'retry-button');
         retryBtn.textContent = 'Retry';
         retryBtn.setAttribute('aria-label', `Retry ${single.label}`);
         retryBtn.addEventListener('click', (e) => {
@@ -652,15 +657,19 @@ export class StageRenderer {
   private createPaneRecord(index: number): PaneRecord {
     const root = document.createElement('div');
     root.className = 'sbs-pane';
+    addPart(root, 'pane');
     root.dataset['paneIndex'] = String(index);
 
     const header = document.createElement('div');
     header.className = 'sbs-pane-header';
+    addPart(header, 'pane-header');
 
     const title = document.createElement('div');
     title.className = 'sbs-pane-title';
+    addPart(title, 'pane-title');
     const headerIndex = document.createElement('span');
     headerIndex.className = 'chip-index tabular';
+    addPart(headerIndex, 'index-badge');
     headerIndex.textContent = String(index + 1);
     const headerName = document.createElement('span');
     headerName.className = 'sbs-pane-name';
@@ -670,9 +679,11 @@ export class StageRenderer {
     meta.className = 'sbs-pane-meta';
     const headerDims = document.createElement('span');
     headerDims.className = 'tabular';
+    addPart(headerDims, 'pane-dimensions');
     const setBaseBtn = document.createElement('button');
     setBaseBtn.type = 'button';
     setBaseBtn.className = 'btn btn-compact';
+    addPart(setBaseBtn, 'button', 'set-base-button');
     setBaseBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onSetBaseImage(index);
@@ -682,6 +693,7 @@ export class StageRenderer {
 
     const viewport = document.createElement('div');
     viewport.className = 'sbs-pane-viewport';
+    addPart(viewport, 'pane-viewport');
     viewport.dataset['paneIndex'] = String(index);
 
     const camera = document.createElement('div');
@@ -743,9 +755,11 @@ export class StageRenderer {
     camera.append(refFrame);
 
     record.errorCard.className = 'error-card';
+    addPart(record.errorCard, 'error');
     record.errorCard.hidden = true;
     record.retryBtn.type = 'button';
     record.retryBtn.className = 'btn btn-compact';
+    addPart(record.retryBtn, 'button', 'retry-button');
     record.retryBtn.textContent = 'Retry';
     record.retryBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -757,10 +771,12 @@ export class StageRenderer {
     record.errorCard.append(record.errorText, record.retryBtn);
 
     record.crosshairX.className = 'crosshair-x';
+    addPart(record.crosshairX, 'crosshair', 'crosshair-x');
     record.crosshairX.hidden = true;
     record.crosshairX.setAttribute('aria-hidden', 'true');
 
     record.crosshairY.className = 'crosshair-y';
+    addPart(record.crosshairY, 'crosshair', 'crosshair-y');
     record.crosshairY.hidden = true;
     record.crosshairY.setAttribute('aria-hidden', 'true');
 
@@ -1206,6 +1222,7 @@ export class StageRenderer {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-compact';
+      addPart(btn, 'button', 'retry-button');
       btn.textContent = 'Retry';
       btn.setAttribute('aria-label', `Retry ${img.label}`);
       btn.addEventListener('click', (e) => {

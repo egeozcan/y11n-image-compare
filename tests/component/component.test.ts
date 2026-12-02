@@ -22,6 +22,49 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
     expect(el.shadowRoot).not.toBeNull();
   });
 
+  it('exposes CSS Shadow Parts and mirrors pressed/expanded state into part names', () => {
+    const el = createComponent();
+    el.images = [
+      { src: DATA_IMG_A, alt: 'First', label: 'A' },
+      { src: DATA_IMG_B, alt: 'Second', label: 'B' },
+    ];
+    const shadow = el.shadowRoot!;
+    const partsOf = (node: Element | null): string[] => (node?.getAttribute('part') ?? '').split(/\s+/).filter(Boolean);
+    const byPart = (name: string): Element[] => [...shadow.querySelectorAll('[part]')].filter((n) => partsOf(n).includes(name));
+
+    for (const name of [
+      'base', 'toolbar', 'mode-group', 'view-controls', 'controls', 'image-chips', 'workspace', 'stage',
+      'viewport', 'inspector', 'inspector-section', 'inspector-legend', 'anchor-grid', 'pan-pad', 'status-bar',
+      'dialog', 'icon', 'slider', 'select', 'number-input', 'checkbox', 'warp-handle',
+    ]) {
+      expect(byPart(name).length, `part "${name}"`).toBeGreaterThan(0);
+    }
+
+    // Every styled button exposes the generic part, including runtime-created chips and pane buttons
+    for (const btn of shadow.querySelectorAll('.btn')) {
+      expect(partsOf(btn), btn.textContent ?? '').toContain('button');
+    }
+    expect(byPart('mode-button')).toHaveLength(5);
+    expect(byPart('chip')).toHaveLength(2);
+    expect(byPart('pane')).toHaveLength(2);
+    expect(byPart('pane-header')).toHaveLength(2);
+    expect(byPart('set-base-button')).toHaveLength(2);
+
+    const sbsBtn = shadow.querySelector('.mode-btn[data-mode="side-by-side"]')!;
+    const fadeBtn = shadow.querySelector<HTMLButtonElement>('.mode-btn[data-mode="fade"]')!;
+    expect(partsOf(sbsBtn)).toEqual(['button', 'mode-button', 'pressed']);
+    expect(partsOf(fadeBtn)).not.toContain('pressed');
+
+    fadeBtn.click();
+    expect(partsOf(fadeBtn)).toContain('pressed');
+    expect(partsOf(sbsBtn)).not.toContain('pressed');
+
+    const inspectorBtn = shadow.querySelector<HTMLButtonElement>('[data-action="toggle-inspector"]')!;
+    expect(partsOf(inspectorBtn)).not.toContain('expanded');
+    inspectorBtn.click();
+    expect(partsOf(inspectorBtn)).toContain('expanded');
+  });
+
   it('shows empty state for 0 or 1 images and enables comparison at 2-6 images', () => {
     const el = createComponent();
     const shadow = el.shadowRoot!;

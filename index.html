@@ -135,6 +135,62 @@
         overflow-wrap: anywhere;
       }
 
+      .styling-section {
+        margin-top: 2.5rem;
+      }
+
+      .styling-section > h2 {
+        margin: 0 0 0.25rem;
+        font-size: clamp(1.15rem, 2vw, 1.45rem);
+      }
+
+      .styling-section > p {
+        margin: 0 0 1.25rem;
+        color: var(--page-muted);
+      }
+
+      .styled-example {
+        margin-bottom: 2rem;
+      }
+
+      .styled-example h3 {
+        margin: 0 0 0.25rem;
+        font-size: 1.05rem;
+      }
+
+      .styled-example > p {
+        margin: 0 0 0.75rem;
+        color: var(--page-muted);
+        font-size: 0.9375rem;
+      }
+
+      .styled-example details {
+        margin-top: 0.75rem;
+        border: 1px solid var(--page-border);
+        border-radius: 0.5rem;
+        background: var(--page-surface);
+      }
+
+      .styled-example summary {
+        padding: 0.5rem 0.75rem;
+        cursor: pointer;
+        font-weight: 600;
+      }
+
+      .styled-example summary:focus-visible {
+        outline: 2px solid var(--page-focus-ring);
+        outline-offset: 2px;
+      }
+
+      .styled-example pre {
+        margin: 0;
+        padding: 0.75rem;
+        overflow-x: auto;
+        border-top: 1px solid var(--page-border);
+        font-size: 0.8125rem;
+        line-height: 1.5;
+      }
+
       y11n-image-compare:not(:defined) {
         visibility: hidden;
         opacity: 0;
@@ -195,6 +251,206 @@
         <strong>Last event:</strong>
         <span id="demo-event-log">None yet</span>
       </div>
+      <section class="styling-section" aria-labelledby="styling-heading">
+        <h2 id="styling-heading">Styling with CSS Shadow Parts</h2>
+        <p>
+          The same component restyled from the page stylesheet, using <code>--y11n-*</code> custom properties for
+          colors and <code>::part()</code> for shape and typography. Toggle buttons expose a <code>pressed</code>
+          part while active, so <code>::part(button pressed)</code> styles the selected state.
+        </p>
+
+        <article class="styled-example" aria-labelledby="example-pill-heading">
+          <h3 id="example-pill-heading">Soft pills</h3>
+          <p>Rounded pill buttons, a floating card frame, rounded panes, and a square-thumbed slider.</p>
+          <style data-example="pill">
+.styled-pill {
+  --y11n-bg: #f5f3ff;
+  --y11n-surface: #ffffff;
+  --y11n-surface-elevated: #ede9fe;
+  --y11n-border: #7c3aed;
+  --y11n-text: #1e1b4b;
+  --y11n-text-muted: #4c1d95;
+  --y11n-accent: #6d28d9;
+  --y11n-accent-hover: #5b21b6;
+  --y11n-accent-text: #ffffff;
+  --y11n-focus-ring: #6d28d9;
+  --y11n-radius: 1.25rem;
+}
+.styled-pill::part(base) {
+  border-color: transparent;
+  box-shadow: 0 18px 40px -18px rgb(76 29 149 / 0.55);
+}
+.styled-pill::part(button) {
+  border-radius: 999px;
+  padding-inline: 0.9rem;
+}
+.styled-pill::part(mode-group) {
+  padding: 0.25rem;
+  border-radius: 999px;
+  background: #ffffff;
+}
+.styled-pill::part(mode-button) {
+  border-color: transparent;
+}
+.styled-pill::part(pane) {
+  border-radius: 1rem;
+  overflow: hidden;
+}
+.styled-pill::part(index-badge),
+.styled-pill::part(image-label) {
+  border-radius: 999px;
+}
+.styled-pill::part(slider) {
+  --slider-thumb-size: 1.25rem;
+  --slider-thumb-radius: 0.375rem;
+}
+          </style>
+          <y11n-image-compare
+            class="styled-pill"
+            data-styled-example
+            theme="light"
+            mode="side-by-side"
+            label="Soft pills styling example"
+          ></y11n-image-compare>
+          <details>
+            <summary>Show CSS</summary>
+            <pre><code data-css-for="pill"></code></pre>
+          </details>
+        </article>
+
+        <article class="styled-example" aria-labelledby="example-blueprint-heading">
+          <h3 id="example-blueprint-heading">Blueprint</h3>
+          <p>Dark theme, monospace type, square corners, a grid behind the images, and a pink crosshair.</p>
+          <style data-example="blueprint">
+.styled-blueprint {
+  --y11n-bg: #071426;
+  --y11n-surface: #0b1d36;
+  --y11n-surface-elevated: #12294a;
+  --y11n-border: #3b82f6;
+  --y11n-text: #e0f2fe;
+  --y11n-text-muted: #93c5fd;
+  --y11n-accent: #22d3ee;
+  --y11n-accent-hover: #67e8f9;
+  --y11n-accent-text: #04111f;
+  --y11n-focus-ring: #fde047;
+  --y11n-radius: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.styled-blueprint::part(button) {
+  border-radius: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.75rem;
+}
+.styled-blueprint::part(viewport),
+.styled-blueprint::part(pane-viewport) {
+  background:
+    linear-gradient(rgb(59 130 246 / 0.18) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(90deg, rgb(59 130 246 / 0.18) 1px, transparent 1px) 0 0 / 24px 24px,
+    #071426;
+}
+.styled-blueprint::part(pane-header) {
+  border-bottom: 1px dashed #3b82f6;
+}
+.styled-blueprint::part(crosshair-x) {
+  border-top-color: #f472b6;
+}
+.styled-blueprint::part(crosshair-y) {
+  border-left-color: #f472b6;
+}
+.styled-blueprint::part(index-badge),
+.styled-blueprint::part(image-label),
+.styled-blueprint::part(warp-handle) {
+  border-radius: 0;
+}
+.styled-blueprint::part(inspector-legend) {
+  color: #22d3ee;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+.styled-blueprint::part(slider) {
+  --slider-track-radius: 0;
+  --slider-thumb-radius: 0;
+}
+          </style>
+          <y11n-image-compare
+            class="styled-blueprint"
+            data-styled-example
+            theme="dark"
+            mode="side-by-side"
+            label="Blueprint styling example"
+          ></y11n-image-compare>
+          <details>
+            <summary>Show CSS</summary>
+            <pre><code data-css-for="blueprint"></code></pre>
+          </details>
+        </article>
+
+        <article class="styled-example" aria-labelledby="example-editorial-heading">
+          <h3 id="example-editorial-heading">Editorial</h3>
+          <p>
+            Serif type on warm paper, borderless text buttons, and an underline for the pressed or expanded state.
+          </p>
+          <style data-example="editorial">
+.styled-editorial {
+  --y11n-bg: #f3ede1;
+  --y11n-surface: #fbf8f1;
+  --y11n-surface-elevated: #f3ede1;
+  --y11n-border: #78716c;
+  --y11n-text: #1c1917;
+  --y11n-text-muted: #57534e;
+  --y11n-accent: #9a3412;
+  --y11n-accent-hover: #7c2d12;
+  --y11n-accent-text: #ffffff;
+  --y11n-focus-ring: #9a3412;
+  --y11n-radius: 0;
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+}
+.styled-editorial::part(base) {
+  border-width: 2px 0;
+  border-color: #1c1917;
+}
+.styled-editorial::part(toolbar) {
+  border-bottom: 1px solid #1c1917;
+}
+.styled-editorial::part(button) {
+  border-radius: 0;
+  border-color: transparent;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #1c1917;
+}
+.styled-editorial::part(button):hover {
+  background: #ebe3d3;
+}
+.styled-editorial::part(button pressed),
+.styled-editorial::part(button expanded) {
+  background: transparent;
+  color: #9a3412;
+  border-bottom-color: #9a3412;
+  font-weight: 700;
+}
+.styled-editorial::part(pane-title),
+.styled-editorial::part(image-label) {
+  font-style: italic;
+}
+.styled-editorial::part(index-badge) {
+  border-radius: 50%;
+}
+          </style>
+          <y11n-image-compare
+            class="styled-editorial"
+            data-styled-example
+            theme="light"
+            mode="fade"
+            label="Editorial styling example"
+          ></y11n-image-compare>
+          <details>
+            <summary>Show CSS</summary>
+            <pre><code data-css-for="editorial"></code></pre>
+          </details>
+        </article>
+      </section>
     </main>
 
     <script type="module" src="/src/demo/demo.ts"></script>

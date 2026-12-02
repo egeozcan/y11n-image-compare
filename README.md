@@ -121,7 +121,36 @@ The element is `display: block` and fills its container's width in normal flow. 
 
 ### Theming
 
-Customize via inherited CSS custom properties (`--y11n-bg`, `--y11n-surface`, `--y11n-surface-elevated`, `--y11n-border`, `--y11n-text`, `--y11n-text-muted`, `--y11n-accent`, `--y11n-accent-text`, `--y11n-focus-ring`, `--y11n-radius`, `--y11n-stage-min-height`) or `::part()` hooks (`toolbar`, `controls`, `stage`, `inspector`, `status-bar`, `image-label`, `warp-overlay`) and `:state()` hooks (`zoomed`, `dragging`, `warping`, `empty`, `loading`).
+Customize via inherited CSS custom properties (`--y11n-bg`, `--y11n-surface`, `--y11n-surface-elevated`, `--y11n-border`, `--y11n-text`, `--y11n-text-muted`, `--y11n-accent`, `--y11n-accent-text`, `--y11n-focus-ring`, `--y11n-radius`, `--y11n-stage-min-height`), `::part()` hooks (below) and `:state()` hooks (`zoomed`, `dragging`, `warping`, `empty`, `loading`).
+
+#### CSS Shadow Parts
+
+Elements can carry several part names, from generic to specific. For example, a mode button is `button mode-button` (plus `pressed` while selected), so `::part(button)` styles every button and `::part(mode-button)` only the mode switcher.
+
+| Area | Parts |
+| --- | --- |
+| Layout | `base` (outer frame), `toolbar`, `controls` (mode options bar), `workspace` (stage + inspector), `stage`, `viewport` (focusable comparison area), `inspector`, `status-bar` |
+| Toolbar | `mode-group`, `mode-button`, `view-controls`, `indicator` (Transform & Align change dot) |
+| Mode options bar | `image-chips`, `chip`, `index-badge` (number on chips and pane headers), `pair-pickers`, `slider-label`, `slider-value`, `tint-badge`, `onion-layers`, `diff-metrics`, `diff-details` |
+| Stage | `pane`, `pane-header`, `pane-title`, `pane-dimensions`, `pane-viewport`, `set-base-button` (Side-by-Side), `image-label` (overlay badge), `crosshair` / `crosshair-x` / `crosshair-y`, `empty-state`, `error`, `retry-button`, `unlock-button` |
+| Warp | `warp-overlay`, `warp-quad`, `warp-handle`, `warp-corner-grid`, `warp-corner-button` |
+| Inspector | `inspector-section`, `inspector-legend`, `fit-button`, `anchor-grid`, `anchor-button`, `pan-pad`, `pan-button` |
+| Form controls | `button` (every button), `icon`, `slider`, `select`, `number-input`, `checkbox` |
+| Status | `status-warning` |
+| Help dialog | `dialog`, `dialog-header`, `shortcuts-table` |
+| State | `pressed` (any toggle button with `aria-pressed="true"`), `expanded` (the Transform & Align button while the inspector is open) |
+
+`::part()` can't be combined with attribute selectors, which is why the `pressed` and `expanded` states are exposed as part names. Pseudo-classes such as `:hover`, `:focus-visible`, `:disabled` and `:checked` work directly:
+
+```css
+y11n-image-compare::part(button) { border-radius: 999px; }
+y11n-image-compare::part(button pressed) { background: rebeccapurple; color: white; }
+y11n-image-compare::part(button):focus-visible { outline: 3px solid orange; }
+y11n-image-compare::part(pane-header) { font-weight: 600; }
+y11n-image-compare::part(crosshair) { background: magenta; }
+```
+
+Keep the stage parts (`viewport`, `pane-viewport`, `pane`, `warp-handle`) to visual changes such as colors, borders, shadows and outlines. Changing their size, padding or position can throw off zoom, pan and warp-handle placement.
 
 ## Known Issues
 
