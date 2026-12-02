@@ -4,6 +4,7 @@
   "description": "Accessible, zero-dependency Web Component for comparing 2 to 6 images with side-by-side, toggle, fade, onion-skin, difference, zoom, anchor alignment, stretch, and 4-corner warp.",
   "type": "module",
   "license": "MIT",
+  "author": "Yavuz Ege Özcan",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/egeozcan/y11n-image-compare.git"
