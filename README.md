@@ -17,6 +17,18 @@ A zero-runtime-dependency, framework-agnostic, accessibility-first Web Component
 - **Accessibility First (built to WCAG 2.2 AA)**: Open Shadow DOM, native semantic controls, strict stage-scoped keyboard shortcuts (WCAG 2.1.4) with disable toggle, single-pointer alternatives for every drag gesture (WCAG 2.5.7), `>= 32px` / `44px` coarse targets (WCAG 2.5.8), dual-contrast overlays, default paused still previews with Play/Pause controls for animated GIF/APNG/WebP/SVG inputs (WCAG 2.2.2), an opt-in WCAG 2.3.1 flash limiter (`flash-guard`; off by default, see [Known Issues](#known-issues)), light/dark themes, Forced Colors Mode, Reduced Motion, and automated `@axe-core/playwright` audits across every mode.
 - **CSP & Trusted Types**: Uses pure DOM construction (zero `innerHTML` sinks) and constructable `CSSStyleSheet` (`adoptedStyleSheets`) so `require-trusted-types-for 'script'` and `style-src 'self'` work without `'unsafe-inline'`. For legacy runtimes without `adoptedStyleSheets`, pass `nonce="..."` or `style-href="/path/to/y11n.css"` on `<y11n-image-compare>`.
 
+**[Live demo](https://egeozcan.github.io/y11n-image-compare/)**
+
+## Installation
+
+```bash
+npm install y11n-image-compare
+```
+
+```js
+import 'y11n-image-compare'; // registers <y11n-image-compare>
+```
+
 ## Usage
 
 ### Declarative HTML

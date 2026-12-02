@@ -4,6 +4,26 @@
   "description": "Accessible, zero-dependency Web Component for comparing 2 to 6 images with side-by-side, toggle, fade, onion-skin, difference, zoom, anchor alignment, stretch, and 4-corner warp.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/egeozcan/y11n-image-compare.git"
+  },
+  "homepage": "https://egeozcan.github.io/y11n-image-compare/",
+  "bugs": {
+    "url": "https://github.com/egeozcan/y11n-image-compare/issues"
+  },
+  "keywords": [
+    "web-component",
+    "custom-element",
+    "image-compare",
+    "image-comparison",
+    "before-after",
+    "diff",
+    "onion-skin",
+    "accessibility",
+    "a11y",
+    "wcag"
+  ],
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -15,7 +35,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "sideEffects": [
     "./dist/index.js",
@@ -29,7 +50,8 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "check": "pnpm typecheck && pnpm test && pnpm build",
-    "build:site": "vite build --config vite.site.config.ts"
+    "build:site": "vite build --config vite.site.config.ts",
+    "prepublishOnly": "pnpm check"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.2",
