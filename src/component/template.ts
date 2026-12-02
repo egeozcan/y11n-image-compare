@@ -499,46 +499,61 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
   const diffStatusLive = h(doc, 'div', { class: 'visually-hidden', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-ref': 'diff-status-live' });
   const datasetStatusLive = h(doc, 'div', { class: 'visually-hidden', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-ref': 'dataset-status-live' });
 
-  const shortcutRows: Array<[Child[], Child[]]> = [
+  const shortcutRows: Array<[Child[], Child[], string]> = [
     [
       [h(doc, 'kbd', undefined, ['↑']), ' ', h(doc, 'kbd', undefined, ['↓']), ' ', h(doc, 'kbd', undefined, ['←']), ' ', h(doc, 'kbd', undefined, ['→'])],
-      ['Pan viewport (hold ', h(doc, 'kbd', undefined, ['Shift']), ' for faster pan), or move inspection crosshair when Crosshair Cursor is active'],
+      ['Pan viewport (hold ', h(doc, 'kbd', undefined, ['Shift']), ' for faster pan)'],
+      'pan',
     ],
     [
-      [h(doc, 'kbd', undefined, ['c']), ' / ', h(doc, 'kbd', undefined, ['Escape'])],
-      ['Toggle / exit keyboard inspection crosshair in Side-by-Side mode (', h(doc, 'kbd', undefined, ['Home']), ' centers, ', h(doc, 'kbd', undefined, ['Shift']), '+Arrow moves 1px)'],
+      [h(doc, 'kbd', undefined, ['c'])],
+      ['Turn the keyboard inspection crosshair (Crosshair Cursor) on or off in Side-by-Side mode'],
+      'crosshair shortcuts mode:side-by-side',
+    ],
+    [
+      [h(doc, 'kbd', undefined, ['↑']), ' ', h(doc, 'kbd', undefined, ['↓']), ' ', h(doc, 'kbd', undefined, ['←']), ' ', h(doc, 'kbd', undefined, ['→']), ' / ', h(doc, 'kbd', undefined, ['Home']), ' / ', h(doc, 'kbd', undefined, ['Escape'])],
+      ['While Crosshair Cursor is active: move the crosshair 10px (', h(doc, 'kbd', undefined, ['Shift']), '+Arrow 1px), center it, or turn it off'],
+      'crosshair mode:side-by-side controls|shortcuts',
     ],
     [
       [h(doc, 'kbd', undefined, ['+']), ' / ', h(doc, 'kbd', undefined, ['-'])],
       ['Zoom in / Zoom out'],
+      'zoom shortcuts',
     ],
     [
       [h(doc, 'kbd', undefined, ['0']), ' / ', h(doc, 'kbd', undefined, ['f']), ' / ', h(doc, 'kbd', undefined, ['a'])],
       ['Reset view / Fit to stage / Actual 100%'],
+      'zoom shortcuts',
     ],
     [
       [h(doc, 'kbd', undefined, ['1']), '–', h(doc, 'kbd', undefined, ['6'])],
       ['Jump directly to Image 1–6'],
+      'shortcuts',
     ],
     [
       [h(doc, 'kbd', undefined, ['[']), ' / ', h(doc, 'kbd', undefined, [']'])],
       ['Previous / Next image'],
+      'shortcuts',
     ],
     [
       [h(doc, 'kbd', undefined, ['Space']), ' / ', h(doc, 'kbd', undefined, ['Enter'])],
       ['Toggle next image (in Toggle mode)'],
+      'mode:toggle',
     ],
     [
       [h(doc, 'kbd', undefined, ['Ctrl']), '/', h(doc, 'kbd', undefined, ['⌘']), ' + Wheel'],
       ['Zoom around cursor'],
+      'zoom',
     ],
     [
       [h(doc, 'kbd', undefined, ['↑']), ' ', h(doc, 'kbd', undefined, ['↓']), ' ', h(doc, 'kbd', undefined, ['←']), ' ', h(doc, 'kbd', undefined, ['→']), ' / ', h(doc, 'kbd', undefined, ['Backspace'])],
       ['When a warp corner handle is focused: move 1px (', h(doc, 'kbd', undefined, ['Shift']), ' 10px) or reset corner'],
+      'inspector',
     ],
     [
       [h(doc, 'kbd', undefined, ['?'])],
       ['Open this shortcuts dialog'],
+      'help shortcuts',
     ],
   ];
 
@@ -563,12 +578,18 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
         doc,
         'tbody',
         undefined,
-        shortcutRows.map(([keys, desc]) =>
-          h(doc, 'tr', undefined, [
-            h(doc, 'td', undefined, keys),
-            h(doc, 'td', undefined, desc),
+        [
+          // `data-requires`: features (or `mode:<name>`) the row's keys need; Help hides the rest
+          ...shortcutRows.map(([keys, desc, requires]) =>
+            h(doc, 'tr', { 'data-requires': requires }, [
+              h(doc, 'td', undefined, keys),
+              h(doc, 'td', undefined, desc),
+            ]),
+          ),
+          h(doc, 'tr', { 'data-ref': 'shortcuts-empty', hidden: true }, [
+            h(doc, 'td', { colspan: '2' }, ['No keyboard shortcuts are available in this comparison.']),
           ]),
-        ),
+        ],
       ),
     ]),
   ]);

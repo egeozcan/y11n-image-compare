@@ -124,6 +124,50 @@
         font-size: 0.875rem;
       }
 
+      .demo-features {
+        margin: 0 0 1rem;
+        padding: 0.5rem 0.75rem 0.75rem;
+        background: var(--page-surface);
+        border: 1px solid var(--page-border);
+        border-radius: 0.5rem;
+        font-size: 0.875rem;
+      }
+
+      .demo-features legend {
+        padding: 0 0.25rem;
+        font-weight: 600;
+      }
+
+      .demo-features-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem 1rem;
+      }
+
+      .demo-features label {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        min-height: 32px;
+        cursor: pointer;
+      }
+
+      .demo-features input {
+        width: 1.125rem;
+        height: 1.125rem;
+        margin: 0;
+        accent-color: var(--page-focus-ring);
+      }
+
+      .demo-features input:focus-visible {
+        outline: 2px solid var(--page-focus-ring);
+        outline-offset: 2px;
+      }
+
+      .demo-features code {
+        font-size: 0.8125rem;
+      }
+
       .event-log-box {
         margin-top: 1rem;
         padding: 0.625rem 0.75rem;
@@ -238,6 +282,35 @@
           <input id="demo-file-upload" type="file" accept="image/*" multiple />
         </span>
       </section>
+
+      <fieldset class="demo-features">
+        <legend>Turn features off</legend>
+        <div class="demo-features-list">
+          <label><input type="checkbox" data-feature-attr="barebones" /><code>barebones</code></label>
+          <label><input type="checkbox" data-feature-attr="no-toolbar" /><code>no-toolbar</code></label>
+          <label><input type="checkbox" data-feature-attr="no-mode-switcher" /><code>no-mode-switcher</code></label>
+          <label><input type="checkbox" data-feature-attr="no-controls" /><code>no-controls</code></label>
+          <label><input type="checkbox" data-feature-attr="no-inspector" /><code>no-inspector</code></label>
+          <label><input type="checkbox" data-feature-attr="no-status-bar" /><code>no-status-bar</code></label>
+          <label><input type="checkbox" data-feature-attr="no-labels" /><code>no-labels</code></label>
+          <label><input type="checkbox" data-feature-attr="no-help" /><code>no-help</code></label>
+          <label><input type="checkbox" data-feature-attr="no-zoom" /><code>no-zoom</code></label>
+          <label><input type="checkbox" data-feature-attr="no-pan" /><code>no-pan</code></label>
+          <label><input type="checkbox" data-feature-attr="no-shortcuts" /><code>no-shortcuts</code></label>
+          <label><input type="checkbox" data-feature-attr="no-crosshair" /><code>no-crosshair</code></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="demo-features">
+        <legend>Allowed modes (<code>modes</code>)</legend>
+        <div class="demo-features-list">
+          <label><input type="checkbox" data-allowed-mode="side-by-side" checked />Side-by-Side</label>
+          <label><input type="checkbox" data-allowed-mode="toggle" checked />Toggle</label>
+          <label><input type="checkbox" data-allowed-mode="fade" checked />Fade</label>
+          <label><input type="checkbox" data-allowed-mode="onion-skin" checked />Onion Skin</label>
+          <label><input type="checkbox" data-allowed-mode="difference" checked />Difference</label>
+        </div>
+      </fieldset>
 
       <y11n-image-compare
         id="demo-compare"

@@ -10,14 +10,24 @@ import {
   computeReferenceDimensions,
   worldToScreen,
 } from '../core/math';
-import { canCompare, getImageOffset, getImageWarp, hasDimensionMismatch, isAnimationFrozen } from '../core/state';
-import type {
-  CompareState,
-  Dimensions,
-  Point2D,
-  Quad,
-  ResolvedImage,
-  WarpCornerKey,
+import {
+  canCompare,
+  getImageOffset,
+  getImageWarp,
+  hasDimensionMismatch,
+  inspectorAvailable,
+  isAnimationFrozen,
+  isFeatureOn,
+  shortcutsActive,
+} from '../core/state';
+import {
+  VALID_MODES,
+  type CompareState,
+  type Dimensions,
+  type Point2D,
+  type Quad,
+  type ResolvedImage,
+  type WarpCornerKey,
 } from '../types';
 
 const CORNER_KEYS: readonly WarpCornerKey[] = ['tl', 'tr', 'br', 'bl'];
@@ -121,6 +131,8 @@ export class StageRenderer {
   private readonly stageBadge: HTMLDivElement;
   private readonly stageFloatingControls: HTMLDivElement;
   private readonly warpOverlay: HTMLDivElement;
+  /** "Switch to Side-by-Side" in the Difference CORS notice */
+  private corsSwitchBtn!: HTMLButtonElement;
   private readonly warpPolyOuter: SVGPolygonElement;
   private readonly warpPolyInner: SVGPolygonElement;
   private readonly warpHandles: Record<WarpCornerKey, HTMLButtonElement>;
@@ -188,6 +200,7 @@ export class StageRenderer {
     corsMsg.textContent =
       'Difference mode is unavailable for cross-origin images without CORS or an author-provided diffDescription / diffDescriptions text alternative.';
     const sbsBtn = document.createElement('button');
+    this.corsSwitchBtn = sbsBtn;
     sbsBtn.type = 'button';
     sbsBtn.className = 'btn btn-compact';
     addPart(sbsBtn, 'button');
@@ -404,26 +417,62 @@ export class StageRenderer {
     const active = canCompare(state);
     this.stageViewport.classList.toggle('is-crisp', state.crispPixels);
     this.stageViewport.classList.toggle('is-toggle-cursor', active && state.mode === 'toggle');
-    this.stageViewport.classList.toggle('is-pannable', active && state.mode !== 'toggle');
-    this.stageViewport.classList.toggle('is-zoomed', active && !state.isFit);
+    const panOn = isFeatureOn(state, 'pan');
+    this.stageViewport.classList.toggle('is-pannable', active && panOn && state.mode !== 'toggle');
+    // A zoomed stage reserves touch for panning (touch-action: none), and the Fit (Unlock Scroll)
+    // button is the way out. Without pan, or without zoom (no unlock button), keep vertical touch
+    // scrolling for the page instead so it can never be trapped.
+    // Component zoom off: let the browser's own pinch-zoom through (it is the user's only zoom).
+    // Neither pan nor zoom: the stage handles no touch gesture, so leave all of them to the page
+    // (e.g. a horizontal scroller around a barebones comparison). Taps still reach Toggle.
+    const zoomOn = isFeatureOn(state, 'zoom');
+    this.stageViewport.classList.toggle('native-pinch', !zoomOn);
+    this.stageViewport.classList.toggle('native-touch', !zoomOn && !panOn);
+    this.stageViewport.classList.toggle(
+      'is-zoomed',
+      active && panOn && isFeatureOn(state, 'zoom') && !state.isFit,
+    );
 
-    if (active) {
-      if (!this.stageViewport.hasAttribute('tabindex')) {
+    // The stage is a tab stop only while it has keyboard input (author opt-outs can remove all of it)
+    const hasKeyboardInput =
+      panOn ||
+      shortcutsActive(state) ||
+      state.mode === 'toggle' ||
+      (state.mode === 'side-by-side' && state.keyboardCrosshairActive);
+
+    // Instructions for keys that do nothing would only mislead screen-reader users
+    this.stageInstructions.hidden = active && !hasKeyboardInput;
+
+    if (active && hasKeyboardInput) {
+      if (this.stageViewport.getAttribute('tabindex') !== '0') {
         this.stageViewport.setAttribute('tabindex', '0');
       }
       this.stageViewport.setAttribute('aria-roledescription', 'interactive image viewport');
       this.stageViewport.setAttribute('aria-describedby', 'y11n-stage-instructions');
-      this.stageInstructions.textContent =
-        state.mode === 'side-by-side' && state.keyboardCrosshairActive
-          ? 'Crosshair cursor active in comparison viewport. Use arrow keys to move crosshair 10 pixels, Shift plus arrow keys for 1 pixel, Home to center, and Escape to exit crosshair mode.'
-          : state.shortcutsEnabled
-            ? 'Interactive comparison viewport. When focused, use arrow keys to pan (or press C in Side-by-Side mode for keyboard crosshair cursor), plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.'
-            : 'Interactive comparison viewport. When focused, use arrow keys to pan and Space or Enter in Toggle mode to switch images. Single-character shortcuts are currently disabled. Single-pointer pan and alignment buttons are available in Transform and Align.';
+      this.stageInstructions.textContent = this.describeStageKeyboard(state);
+    } else if (active) {
+      // Only when the stage *leaves* the Tab order; a stage clicked while out of it keeps focus
+      if (
+        this.shadow.activeElement === this.stageViewport &&
+        this.stageViewport.getAttribute('tabindex') === '0'
+      ) {
+        this.callbacks.onPreserveFocus(this.stageViewport);
+      }
+      // Out of the Tab order, but still able to hold focus when no other control is left
+      this.stageViewport.setAttribute('tabindex', '-1');
+      this.stageViewport.removeAttribute('aria-roledescription');
+      this.stageViewport.removeAttribute('aria-describedby');
     } else {
       if (this.shadow.activeElement === this.stageViewport) {
         this.callbacks.onPreserveFocus(this.stageViewport);
       }
-      this.stageViewport.removeAttribute('tabindex');
+      // Empty stage: not a Tab stop. If nothing else could take focus (e.g. `barebones` while the
+      // app swaps datasets), keep holding it programmatically so it isn't dropped to <body>.
+      if (this.shadow.activeElement === this.stageViewport) {
+        this.stageViewport.setAttribute('tabindex', '-1');
+      } else {
+        this.stageViewport.removeAttribute('tabindex');
+      }
       this.stageViewport.removeAttribute('aria-roledescription');
       this.stageViewport.removeAttribute('aria-describedby');
     }
@@ -450,7 +499,12 @@ export class StageRenderer {
         this.stageViewport.focus();
       }
     }
-    if (state.isFit) {
+    // Without pan the stage never reserves touch, so there is no scroll to unlock: just "Fit"
+    const unlockBtn = this.stageFloatingControls.querySelector<HTMLButtonElement>('button')!;
+    const reservesTouch = isFeatureOn(state, 'pan');
+    unlockBtn.textContent = reservesTouch ? 'Fit (Unlock Scroll)' : 'Fit';
+    unlockBtn.title = reservesTouch ? 'Reset zoom to Fit and unlock page scrolling' : 'Reset zoom to Fit';
+    if (state.isFit || !isFeatureOn(state, 'zoom')) {
       this.hideSafely(this.stageFloatingControls);
     } else {
       this.stageFloatingControls.hidden = false;
@@ -504,6 +558,45 @@ export class StageRenderer {
         }
       }
     }
+  }
+
+  /** Screen-reader instructions for the focused stage, listing only the keys that currently work. */
+  private describeStageKeyboard(state: CompareState): string {
+    if (state.mode === 'side-by-side' && state.keyboardCrosshairActive) {
+      return 'Crosshair cursor active in comparison viewport. Use arrow keys to move crosshair 10 pixels, Shift plus arrow keys for 1 pixel, Home to center, and Escape to exit crosshair mode.';
+    }
+    if (state.disabledFeatures.size === 0 && state.allowedModes.length === VALID_MODES.length) {
+      return state.shortcutsEnabled
+        ? 'Interactive comparison viewport. When focused, use arrow keys to pan (or press C in Side-by-Side mode for keyboard crosshair cursor), plus and minus to zoom, 0 to reset view, 1 through 6 to select images, and Space or Enter in Toggle mode to switch images. Single-pointer pan and alignment buttons are available in Transform and Align.'
+        : 'Interactive comparison viewport. When focused, use arrow keys to pan and Space or Enter in Toggle mode to switch images. Single-character shortcuts are currently disabled. Single-pointer pan and alignment buttons are available in Transform and Align.';
+    }
+
+    const shortcuts = shortcutsActive(state);
+    const keys: string[] = [];
+    if (isFeatureOn(state, 'pan')) keys.push('arrow keys to pan');
+    if (shortcuts && isFeatureOn(state, 'crosshair') && state.mode === 'side-by-side') {
+      keys.push('C for keyboard crosshair cursor');
+    }
+    if (shortcuts && isFeatureOn(state, 'zoom')) keys.push('plus and minus to zoom, 0 to reset view');
+    if (shortcuts) keys.push('1 through 6 to select images');
+    if (state.mode === 'toggle') keys.push('Space or Enter to switch images');
+    // Without the toolbar's Help button, `?` is the only way into Help: say so
+    if (shortcuts && isFeatureOn(state, 'help') && !isFeatureOn(state, 'toolbar')) {
+      keys.push('question mark for help');
+    }
+
+    let text = 'Interactive comparison viewport.';
+    if (keys.length > 0) {
+      const list = keys.length > 1 ? `${keys.slice(0, -1).join(', ')}, and ${keys[keys.length - 1]}` : keys[0];
+      text += ` When focused, use ${list}.`;
+    }
+    if (!state.shortcutsEnabled && isFeatureOn(state, 'shortcuts')) {
+      text += ' Single-character shortcuts are currently disabled.';
+    }
+    if (inspectorAvailable(state) && isFeatureOn(state, 'pan')) {
+      text += ' Single-pointer pan and alignment buttons are available in Transform and Align.';
+    }
+    return text;
   }
 
   /** Fast path for synced crosshair updates during pointermove without full layout/homography re-render. */
@@ -799,7 +892,7 @@ export class StageRenderer {
       const pane = this.sbsPanes[i]!;
 
       pane.root.setAttribute('aria-label', `${i + 1}. ${image.label}`);
-      if (!state.showLabels) {
+      if (!state.showLabels || !isFeatureOn(state, 'labels')) {
         this.hideSafely(pane.header);
       } else {
         pane.header.hidden = false;
@@ -957,6 +1050,13 @@ export class StageRenderer {
     if (this.overlayCorsNotice) {
       if (diffVis.showCorsNotice) {
         this.overlayCorsNotice.hidden = false;
+        // Offer the way out only when the user may switch modes and `modes` allows Side-by-Side
+        const canSwitch =
+          state.allowedModes.includes('side-by-side') &&
+          isFeatureOn(state, 'mode-switcher') &&
+          isFeatureOn(state, 'toolbar');
+        if (!canSwitch) this.hideSafely(this.corsSwitchBtn);
+        else this.corsSwitchBtn.hidden = false;
       } else {
         this.hideSafely(this.overlayCorsNotice);
       }
@@ -1238,7 +1338,7 @@ export class StageRenderer {
   }
 
   private renderStageBadge(state: CompareState): void {
-    if (!state.showLabels) {
+    if (!state.showLabels || !isFeatureOn(state, 'labels')) {
       this.stageBadge.hidden = true;
       return;
     }
@@ -1276,7 +1376,12 @@ export class StageRenderer {
 
   private renderWarpOverlay(state: CompareState, ref: Dimensions): void {
     const diffVis = this.getDifferenceVisibility(state);
-    const showWarp = state.fit === 'warp' && canCompare(state) && !diffVis.hideCameraVisual;
+    // Warp handles edit the transform, so they go with the Transform & Align panel (`no-inspector`)
+    const showWarp =
+      state.fit === 'warp' &&
+      canCompare(state) &&
+      !diffVis.hideCameraVisual &&
+      isFeatureOn(state, 'inspector');
     if (!showWarp) {
       this.hideSafely(this.warpOverlay);
       return;
@@ -1343,6 +1448,9 @@ export class StageRenderer {
       const wp = quad[idx]!;
       btn.style.left = `${sp.x}px`;
       btn.style.top = `${sp.y}px`;
+      // With `no-pan` nothing can bring an off-screen handle into view: keep it out of the Tab order
+      const clipped = sp.x < 0 || sp.x > vpDims.width || sp.y < 0 || sp.y > vpDims.height;
+      btn.tabIndex = !isFeatureOn(state, 'pan') && clipped ? -1 : 0;
       btn.setAttribute('aria-pressed', String(state.selectedWarpCorner === key));
       btn.setAttribute(
         'aria-label',

@@ -30,6 +30,7 @@ export {
 export type {
   AnchorPoint,
   Bounds2D,
+  CompareFeature,
   CompareImageInput,
   CompareMode,
   CompareState,
@@ -54,6 +55,7 @@ export type {
   WarpFieldError,
 } from './types';
 export {
+  FEATURES,
   MAX_IMAGES,
   MAX_OFFSET,
   MAX_WARP_COORD,

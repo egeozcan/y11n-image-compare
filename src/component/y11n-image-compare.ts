@@ -18,6 +18,7 @@ import {
   computeImagePlacement,
   computeReferenceDimensions,
   getVisibleImageIndices,
+  screenToWorld,
   worldToScreen,
 } from '../core/math';
 import {
@@ -25,6 +26,8 @@ import {
   buildImageSourceIdentity,
   canCompare,
   createInitialState,
+  inspectorAvailable,
+  isFeatureOn,
   getImageOffset,
   getImageWarp,
   isValidImageInput,
@@ -33,6 +36,7 @@ import {
   parseFit,
   parseFitReference,
   parseMode,
+  parseModes,
   parseNumberClamped,
   parseTheme,
   parseZoom,
@@ -40,6 +44,7 @@ import {
   resolveImages,
 } from '../core/state';
 import {
+  FEATURES,
   MAX_IMAGES,
   MAX_OFFSET,
   MAX_WARP_COORD,
@@ -47,6 +52,7 @@ import {
   MIN_OFFSET,
   MIN_ZOOM,
   type AnchorPoint,
+  type CompareFeature,
   type CompareImageInput,
   type CompareMode,
   type CompareState,
@@ -61,7 +67,7 @@ import {
   type WarpCornerKey,
 } from '../types';
 import { PointerController, ZOOM_FACTOR } from './pointer-controller';
-import { StageRenderer } from './stage-renderer';
+import { resolvePairDiffDescription, StageRenderer } from './stage-renderer';
 import { attachComponentStyles } from './styles';
 import { getComponentTemplate } from './template';
 import { ToolbarController, type SliderKey } from './toolbar-controller';
@@ -123,6 +129,7 @@ const BaseHTMLElement: typeof HTMLElement =
 export class Y11nImageCompare extends BaseHTMLElement {
   public static readonly observedAttributes = [
     'mode',
+    'modes',
     'fit',
     'fit-reference',
     'anchor',
@@ -139,6 +146,18 @@ export class Y11nImageCompare extends BaseHTMLElement {
     'nonce',
     'style-nonce',
     'flash-guard',
+    'barebones',
+    'no-toolbar',
+    'no-mode-switcher',
+    'no-controls',
+    'no-inspector',
+    'no-status-bar',
+    'no-labels',
+    'no-help',
+    'no-zoom',
+    'no-pan',
+    'no-shortcuts',
+    'no-crosshair',
   ] as const;
 
   readonly #shadow: ShadowRoot;
@@ -194,6 +213,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
   readonly #recentModeVisits = new Map<CompareMode, number>();
   /** Opt-in WCAG 2.3.1 flash budget (`flash-guard` attribute); off by default, see README Known Issues */
   #flashGuard = false;
+  /** `modes` value last warned about, so re-applying it on connect doesn't warn twice */
+  #lastModesWarning: string | null = null;
+  /** Warnings raised while applying an attribute, dispatched once render and focus repair are done */
+  #pendingWarnings: CompareWarningDetail[] = [];
 
   #warpDragSnapshot: {
     targetIndex: number;
@@ -700,8 +723,48 @@ export class Y11nImageCompare extends BaseHTMLElement {
     newVal: string | null,
   ): void {
     if (oldVal === newVal || this.#reflectingAttribute) return;
+    // Attributes can remove the focused control (opt-outs, `modes`): if focus was inside and has
+    // nowhere left once the new state is rendered, move it to the first usable control
+    const hadFocus = this.#hasFocusInside();
     this.#applyAttribute(name, newVal);
     this.#render();
+    this.#repairFocus(hadFocus);
+    // Last, so a listener that moves focus (or changes attributes again) has the final say
+    this.#flushPendingWarnings();
+  }
+
+  #flushPendingWarnings(): void {
+    const pending = this.#pendingWarnings;
+    this.#pendingWarnings = [];
+    for (const detail of pending) this.#dispatch('y11n-warning', detail);
+  }
+
+  /** Focus snapshot before a state change: whether focus is inside, and whether the stage is a Tab stop */
+  #hasFocusInside(): { inside: boolean; stageTabStop: boolean } {
+    return {
+      inside: this.isConnected && this.#shadow.activeElement !== null,
+      stageTabStop: this.#renderer.getStageViewport().getAttribute('tabindex') === '0',
+    };
+  }
+
+  /**
+   * After a state change, focus that was inside the component must not end on <body>, in a hidden
+   * part, or in a just-closed Help dialog (opt-outs, `modes` and mode changes can remove the
+   * focused control or the stage's tab stop): move it to the first usable control.
+   */
+  #repairFocus(before: { inside: boolean; stageTabStop: boolean }): void {
+    if (!before.inside || !this.isConnected) return;
+    const active = this.#shadow.activeElement;
+    if (active === null || active.closest('[hidden], dialog:not([open])') !== null) {
+      this.#toolbar.focusFallback(active ?? undefined);
+      return;
+    }
+    // A focused stage that just left the Tab order (tabindex -1) keeps focus only if nothing else
+    // can take it (a stage the user clicked while already out of the Tab order is left alone)
+    const stage = this.#renderer.getStageViewport();
+    if (active === stage && before.stageTabStop && stage.getAttribute('tabindex') === '-1') {
+      this.#toolbar.focusFallback();
+    }
   }
 
   // ---------- Public Properties ----------
@@ -744,9 +807,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return this.#state.mode;
   }
   public set mode(value: CompareMode) {
-    const parsed = parseMode(value);
+    const parsed = this.#coerceMode(value);
     const prevMode = this.#state.mode;
-    if (prevMode === parsed) return;
+    if (prevMode === parsed) {
+      // A disallowed request falls back to the current mode: keep the attribute truthful
+      if (this.hasAttribute('modes')) this.#reflectAttribute('mode', parsed);
+      return;
+    }
     this.#cancelActiveWarpDrag();
     this.#state.mode = parsed;
     if (parsed !== 'side-by-side') {
@@ -858,6 +925,26 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.toggleAttribute('flash-guard', Boolean(value));
   }
 
+  /**
+   * Modes the user can switch between (`modes` attribute), in the order given. Every mode when
+   * unset. Assign an array or a space-separated string; `null` allows every mode again.
+   */
+  public get modes(): CompareMode[] {
+    return [...this.#state.allowedModes];
+  }
+  public set modes(value: readonly CompareMode[] | string | null) {
+    if (value === null || value === undefined) {
+      this.removeAttribute('modes');
+      return;
+    }
+    this.setAttribute('modes', typeof value === 'string' ? value : value.join(' '));
+  }
+
+  /** Features the author turned off with `no-<feature>` attributes or `barebones` */
+  public get disabledFeatures(): CompareFeature[] {
+    return FEATURES.filter((f) => this.#state.disabledFeatures.has(f));
+  }
+
   public get diffGain(): number {
     return this.#state.diffGain;
   }
@@ -923,6 +1010,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const clean = value?.trim() ?? '';
     this.#state.diffDescription = clean;
     this.#reflectAttribute('diff-description', clean);
+    this.#republishDiffStatusIfNeeded();
     this.#render();
   }
 
@@ -939,6 +1027,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
     }
     this.#state.diffDescriptions = next;
+    this.#republishDiffStatusIfNeeded();
     this.#render();
   }
 
@@ -1074,6 +1163,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #upgradeProperties(): void {
     const props = [
       'images',
+      'modes',
       'mode',
       'fit',
       'fitReference',
@@ -1105,27 +1195,51 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#applyAttribute(attr, this.getAttribute(attr));
       }
     }
+    this.#flushPendingWarnings();
   }
 
   #applyAttribute(name: string, value: string | null): void {
     switch (name) {
       case 'mode': {
-        const prevMode = this.#state.mode;
-        const parsed = parseMode(value);
-        if (prevMode !== parsed) {
-          this.#cancelActiveWarpDrag();
+        // During upgrade `mode` can run before `modes`: read the allowlist from the attribute
+        this.#state.allowedModes = parseModes(this.getAttribute('modes')).modes;
+        // Unknown names fall back like unlisted ones (first allowed mode; Side-by-Side by default)
+        const requested = parseMode(value);
+        const parsed = this.#coerceMode(value ?? requested);
+        this.#applyModeFromAuthor(parsed);
+        // A mode outside `modes` (or an unknown name, while `modes` is set) falls back to an
+        // allowed one: keep the attribute truthful
+        if (parsed !== requested || (this.hasAttribute('modes') && value !== null && value !== parsed)) {
+          this.#reflectAttribute('mode', parsed);
         }
-        this.#state.mode = parsed;
-        if (this.#state.mode !== 'side-by-side') {
-          this.#state.keyboardCrosshairActive = false;
-          this.#state.crosshairWorld = null;
+        break;
+      }
+      case 'modes': {
+        const { modes, unknown } = parseModes(value);
+        this.#state.allowedModes = modes;
+        // During upgrade `modes` can run before `mode`: honor the author's `mode` attribute, not
+        // the default state, so attribute order never changes the starting mode
+        const requested = this.hasAttribute('mode')
+          ? parseMode(this.getAttribute('mode'))
+          : this.#state.mode;
+        const next = this.#coerceMode(this.getAttribute('mode') ?? this.#state.mode);
+        if (next !== this.#state.mode) this.#applyModeFromAuthor(next);
+        const rawMode = this.getAttribute('mode');
+        if (next !== requested || (rawMode !== null && rawMode !== next)) {
+          this.#reflectAttribute('mode', next);
         }
-        this.#reconcileOnLeaveToggle(prevMode, this.#state.mode);
-        this.#reconcileOnEnterTogglePair();
-        this.#syncSequenceSelectionToFade(false);
-        this.#ensureVisibleWarpTarget();
-        this.#reclampPan();
-        this.#invalidateAndScheduleDiffMetrics();
+        // Warn after the mode settles, rendering and focus repair (queued), so listeners see the
+        // final state. Connecting re-applies attributes: warn once per value (recorded before
+        // dispatch, in case a listener sets `modes` again).
+        const warnKey = unknown.length > 0 ? value : null;
+        const shouldWarn = warnKey !== null && warnKey !== this.#lastModesWarning;
+        this.#lastModesWarning = warnKey;
+        if (shouldWarn) {
+          this.#pendingWarnings.push({
+            code: 'INVALID_MODES',
+            message: `Ignored unknown mode${unknown.length === 1 ? '' : 's'} in "modes": ${unknown.join(', ')}.`,
+          });
+        }
         break;
       }
       case 'fit': {
@@ -1208,8 +1322,23 @@ export class Y11nImageCompare extends BaseHTMLElement {
           this.#continuousDirections.clear();
         }
         break;
+      case 'barebones':
+      case 'no-toolbar':
+      case 'no-mode-switcher':
+      case 'no-controls':
+      case 'no-inspector':
+      case 'no-status-bar':
+      case 'no-labels':
+      case 'no-help':
+      case 'no-zoom':
+      case 'no-pan':
+      case 'no-shortcuts':
+      case 'no-crosshair':
+        this.#syncDisabledFeatures();
+        break;
       case 'diff-description':
         this.#state.diffDescription = value?.trim() ?? '';
+        this.#republishDiffStatusIfNeeded();
         break;
       case 'style-href':
       case 'nonce':
@@ -1217,6 +1346,92 @@ export class Y11nImageCompare extends BaseHTMLElement {
         attachComponentStyles(this.#shadow, this);
         break;
     }
+  }
+
+  /**
+   * The author's Difference description when `no-controls` hides the on-screen breakdown that
+   * normally shows it (the status region carries it instead), else ''
+   */
+  #hiddenAuthorDiffText(prefix = ''): string {
+    if (isFeatureOn(this.#state, 'controls')) return '';
+    const text = resolvePairDiffDescription(this.#state);
+    return text ? `${prefix}${text}` : '';
+  }
+
+  /** Re-announce the Difference status when the text it carries depends on what just changed */
+  #republishDiffStatusIfNeeded(): void {
+    if (this.#state.mode === 'difference' && !isFeatureOn(this.#state, 'controls')) {
+      this.#invalidateAndScheduleDiffMetrics();
+    }
+  }
+
+  /** `mode` if the `modes` attribute allows it, else the first allowed mode */
+  #coerceMode(mode: string | null): CompareMode {
+    const allowed = this.#state.allowedModes;
+    return allowed.includes(mode as CompareMode) ? (mode as CompareMode) : allowed[0]!;
+  }
+
+  /** Mode change requested by the author (attribute); no event, no flash budget */
+  #applyModeFromAuthor(next: CompareMode): void {
+    const prevMode = this.#state.mode;
+    if (prevMode !== next) {
+      this.#cancelActiveWarpDrag();
+    }
+    this.#state.mode = next;
+    if (next !== 'side-by-side') {
+      this.#state.keyboardCrosshairActive = false;
+      this.#state.crosshairWorld = null;
+    }
+    this.#reconcileOnLeaveToggle(prevMode, next);
+    this.#reconcileOnEnterTogglePair();
+    this.#syncSequenceSelectionToFade(false);
+    this.#ensureVisibleWarpTarget();
+    this.#reclampPan();
+    this.#invalidateAndScheduleDiffMetrics();
+  }
+
+  #isBooleanAttributeOn(name: string): boolean {
+    const value = this.getAttribute(name);
+    return value !== null && value !== 'false';
+  }
+
+  /** Recomputes the author's feature opt-outs (`barebones` turns every feature off) */
+  #syncDisabledFeatures(): void {
+    const all = this.#isBooleanAttributeOn('barebones');
+    const disabled = new Set<CompareFeature>();
+    for (const feature of FEATURES) {
+      if (all || this.#isBooleanAttributeOn(`no-${feature}`)) disabled.add(feature);
+    }
+    const prev = this.#state.disabledFeatures;
+    this.#state.disabledFeatures = disabled;
+
+    // A gesture already in progress must not keep panning, zooming or warping past an opt-out
+    if ((['pan', 'zoom', 'inspector'] as const).some((f) => prev.has(f) !== disabled.has(f))) {
+      this.#pointer.resetInteractionState();
+    }
+    // The Play/Pause control lives in the toolbar: without it, animations must not keep playing
+    if (!isFeatureOn(this.#state, 'toolbar')) {
+      this.#state.animationsPlaying = false;
+      // Help hides its shortcuts switch without the toolbar (see ToolbarController): don't leave
+      // the user's earlier "off" stuck with no way to turn it back on
+      this.#state.shortcutsEnabled = true;
+    }
+    // The status region carries the author's Difference description only while controls are off
+    if (prev.has('controls') !== disabled.has('controls') && this.#state.mode === 'difference') {
+      this.#invalidateAndScheduleDiffMetrics();
+    }
+
+    if (!isFeatureOn(this.#state, 'crosshair')) {
+      this.#state.keyboardCrosshairActive = false;
+      this.#state.crosshairWorld = null;
+    }
+    if (!isFeatureOn(this.#state, 'pan')) this.#cancelDeferredPan();
+    // Hidden sliders must not commit a value the flash guard deferred
+    if (!isFeatureOn(this.#state, 'controls')) {
+      for (const key of [...this.#deferredSliderTimers.keys()]) this.#cancelDeferredSlider(key);
+    }
+    if (!isFeatureOn(this.#state, 'help')) this.#toolbar.closeShortcutsDialog(false);
+    if (!inspectorAvailable(this.#state)) this.#state.inspectorOpen = false;
   }
 
   #reflectAttribute(name: string, value: string): void {
@@ -2221,6 +2436,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #setModeFromUser(mode: CompareMode): void {
     const prevMode = this.#state.mode;
     if (prevMode === mode) return;
+    if (!this.#state.allowedModes.includes(mode)) return;
 
     // Apply WCAG 2.3.1 flash limiter when entering/leaving Difference or oscillating back to a recently visited mode
     const now = Date.now();
@@ -2329,7 +2545,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       if (index !== this.#state.referenceIndex && index !== this.#state.compareIndex) {
         this.#announce(
-          `Pair A and B only is active (images ${this.#state.referenceIndex + 1} and ${this.#state.compareIndex + 1}). Turn off Pair only to view other images.`,
+          `Pair A and B only is active (images ${this.#state.referenceIndex + 1} and ${this.#state.compareIndex + 1}).${
+            isFeatureOn(this.#state, 'controls') ? ' Turn off Pair only to view other images.' : ''
+          }`,
         );
         return;
       }
@@ -2453,6 +2671,41 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.panY,
       scale,
     );
+    if (!isFeatureOn(this.#state, 'pan')) {
+      // `no-pan`: the camera never moves; keep the crosshair inside the visible area instead
+      // Clamp to what every synced pane shows (panes can differ in height, e.g. wrapped labels),
+      // inset by the stroke width so the crosshair is never drawn just outside a pane
+      const inset = 2;
+      let minX = -Infinity;
+      let minY = -Infinity;
+      let maxX = Infinity;
+      let maxY = Infinity;
+      for (let i = 0; i < this.#state.images.length; i++) {
+        const pvp = this.#renderer.getViewportDimensions(this.#state, i);
+        const ps = this.#renderer.getEffectiveScale(this.#state, i);
+        if (pvp.width <= 0 || pvp.height <= 0) continue;
+        const tl = screenToWorld({ x: inset, y: inset }, pvp, ref, this.#state.panX, this.#state.panY, ps);
+        const br = screenToWorld(
+          { x: pvp.width - inset, y: pvp.height - inset },
+          pvp,
+          ref,
+          this.#state.panX,
+          this.#state.panY,
+          ps,
+        );
+        minX = Math.max(minX, tl.x);
+        minY = Math.max(minY, tl.y);
+        maxX = Math.min(maxX, br.x);
+        maxY = Math.min(maxY, br.y);
+      }
+      if (Number.isFinite(minX) && minX <= maxX && minY <= maxY) {
+        this.#state.crosshairWorld = {
+          x: clamp(this.#state.crosshairWorld.x, Math.ceil(minX), Math.floor(maxX)),
+          y: clamp(this.#state.crosshairWorld.y, Math.ceil(minY), Math.floor(maxY)),
+        };
+      }
+      return false;
+    }
     const margin = Math.min(24, Math.floor(Math.min(vp.width, vp.height) * 0.15));
     let deltaScreenX = 0;
     let deltaScreenY = 0;
@@ -2550,7 +2803,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     } else {
       this.#renderer.renderCrosshair(this.#state);
     }
-    this.#announce(`Crosshair at X ${next.x}, Y ${next.y}`);
+    const at = this.#state.crosshairWorld ?? next;
+    this.#announce(`Crosshair at X ${at.x}, Y ${at.y}`);
   }
 
   #centerKeyboardCrosshair(): void {
@@ -2560,10 +2814,26 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.fitReference,
       this.#state.referenceIndex,
     );
-    this.#state.crosshairWorld = {
-      x: Math.round(ref.width / 2),
-      y: Math.round(ref.height / 2),
-    };
+    const panOn = isFeatureOn(this.#state, 'pan');
+    if (panOn) {
+      this.#state.crosshairWorld = {
+        x: Math.round(ref.width / 2),
+        y: Math.round(ref.height / 2),
+      };
+    } else {
+      // `no-pan`: the camera can't bring the image center into view, so center in the view
+      const vp = this.#renderer.getViewportDimensions(this.#state, this.#state.activeIndex);
+      const scale = this.#renderer.getEffectiveScale(this.#state, this.#state.activeIndex);
+      const mid = screenToWorld(
+        { x: vp.width / 2, y: vp.height / 2 },
+        vp,
+        ref,
+        this.#state.panX,
+        this.#state.panY,
+        scale,
+      );
+      this.#state.crosshairWorld = { x: Math.round(mid.x), y: Math.round(mid.y) };
+    }
     const panned = this.#ensureCrosshairVisible();
     if (panned) {
       this.#render();
@@ -2572,7 +2842,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#renderer.renderCrosshair(this.#state);
     }
     this.#announce(
-      `Crosshair centered at X ${this.#state.crosshairWorld.x}, Y ${this.#state.crosshairWorld.y}`,
+      `Crosshair centered${panOn ? '' : ' in view'} at X ${this.#state.crosshairWorld!.x}, Y ${this.#state.crosshairWorld!.y}`,
     );
   }
 
@@ -2981,14 +3251,22 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const scale = this.#renderer.getEffectiveScale(this.#state, paneIdx);
     const screenPt = worldToScreen(worldPt, vp, ref, this.#state.panX, this.#state.panY, scale);
 
-    // Keep margin strictly smaller than computeFitScale padding (16px) so default Fit corners never spuriously auto-pan
-    const margin = 10;
+    // Keep margin strictly smaller than computeFitScale padding (16px) so default Fit corners never spuriously auto-pan.
+    // With `no-pan` (no auto-pan to nudge it) only a handle outside the viewport counts, the same
+    // rule the renderer uses to keep clipped handles out of the Tab order.
+    const margin = isFeatureOn(this.#state, 'pan') ? 10 : 0;
     if (
       screenPt.x < margin ||
       screenPt.x > vp.width - margin ||
       screenPt.y < margin ||
       screenPt.y > vp.height - margin
     ) {
+      if (!isFeatureOn(this.#state, 'pan')) {
+        // `no-pan`: never move the camera. Edit the off-screen corner through the inspector's
+        // inputs (with that corner selected) or, without the inspector, leave the invisible handle.
+        if (fallbackToInputIfUnreachable) this.#moveFocusOffUnreachableWarpHandle(corner, false);
+        return;
+      }
       const bounds = computeContentBounds(
         this.#state.images,
         ref,
@@ -3010,9 +3288,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       if (fallbackToInputIfUnreachable) {
         const after = worldToScreen(worldPt, vp, ref, this.#state.panX, this.#state.panY, scale);
         if (after.x < 0 || after.x > vp.width || after.y < 0 || after.y > vp.height) {
-          this.#state.inspectorOpen = true;
-          this.#render();
-          this.#toolbar.focusWarpXInput();
+          this.#moveFocusOffUnreachableWarpHandle(corner, false);
           return;
         }
       }
@@ -3086,32 +3362,83 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const win = this.ownerDocument.defaultView;
     if (!win) return;
     const bar = this.#shadow.querySelector<HTMLElement>('[data-ref="stage-floating-controls"]');
-    const isObscured = (): boolean => {
+    const scroller = this.#findScrollContainer();
+    /**
+     * 'partial': clipped or partly covered; 'full': less than a quarter of the handle shows (a
+     * sliver beside the sticky bar or a scroll container's edge cannot be seen or aimed at)
+     */
+    const obscured = (): 'none' | 'partial' | 'full' => {
       const r = handle.getBoundingClientRect();
-      if (r.width === 0 && r.height === 0) return false;
+      if (r.width === 0 && r.height === 0) return 'none';
       const vw = win.innerWidth || this.ownerDocument.documentElement.clientWidth;
       const vh = win.innerHeight || this.ownerDocument.documentElement.clientHeight;
-      if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return true;
-      if (r.top < 0 || r.bottom > vh || r.left < 0 || r.right > vw) return true;
-      if (bar && !bar.hidden) {
-        const b = bar.getBoundingClientRect();
-        const overlapX = Math.min(r.right, b.right) - Math.max(r.left, b.left);
-        const overlapY = Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top);
-        if (overlapX > 0 && overlapY > 0) return true;
+      // Visible part: inside the window and the nearest scroll container, minus the sticky bar
+      let top = Math.max(r.top, 0);
+      let bottom = Math.min(r.bottom, vh);
+      let left = Math.max(r.left, 0);
+      let right = Math.min(r.right, vw);
+      if (scroller) {
+        const c = scroller.getBoundingClientRect();
+        top = Math.max(top, c.top);
+        bottom = Math.min(bottom, c.bottom);
+        left = Math.max(left, c.left);
+        right = Math.min(right, c.right);
       }
-      return false;
+      let visible = Math.max(0, bottom - top) * Math.max(0, right - left);
+      if (visible > 0 && bar && !bar.hidden) {
+        const b = bar.getBoundingClientRect();
+        const overlapX = Math.min(right, b.right) - Math.max(left, b.left);
+        const overlapY = Math.min(bottom, b.bottom) - Math.max(top, b.top);
+        if (overlapX > 0 && overlapY > 0) visible -= overlapX * overlapY;
+      }
+      const total = r.width * r.height;
+      if (visible < total / 4) return 'full';
+      return visible < total - 0.5 ? 'partial' : 'none';
     };
-    if (!isObscured()) return;
-    try {
-      handle.scrollIntoView({ block: 'center', inline: 'center' });
-    } catch {
-      // Older engines: ignore
-    }
-    if (isObscured()) {
+    // With the inspector, any obscuring moves editing there (WCAG 2.4.11 is met with room to
+    // spare). Without it, only a handle that cannot be seen at all gives up focus: a partly
+    // visible handle stays focusable, matching the renderer's Tab-order rule.
+    const tooHidden = (): boolean => {
+      const o = obscured();
+      return inspectorAvailable(this.#state) ? o !== 'none' : o === 'full';
+    };
+    const reveal = (): void => {
+      if (this.#shadow.activeElement !== handle || handle.hidden || !tooHidden()) return;
+      try {
+        handle.scrollIntoView({ block: 'center', inline: 'center' });
+      } catch {
+        // Older engines: ignore
+      }
+      if (tooHidden()) this.#moveFocusOffUnreachableWarpHandle(corner, true);
+    };
+    reveal();
+    // The browser's own focus scrolling runs after focus events and can move the handle back
+    // under the sticky bar or a scroll container's edge: check the settled position too
+    win.requestAnimationFrame(reveal);
+  }
+
+  /**
+   * A focused warp handle that cannot be shown: edit that corner through the inspector's
+   * coordinate inputs, or, when the inspector is unavailable (`no-inspector`, `no-toolbar`), move
+   * focus off the handles (to a visible control or the stage) without opening the hidden inspector.
+   */
+  #moveFocusOffUnreachableWarpHandle(corner: WarpCornerKey, announce: boolean): void {
+    this.#state.selectedWarpCorner = corner;
+    if (inspectorAvailable(this.#state)) {
       this.#state.inspectorOpen = true;
       this.#render();
       this.#toolbar.focusWarpXInput();
-      this.#announce(`${corner.toUpperCase()} handle is out of view; editing its coordinates in the inspector`);
+      if (announce) {
+        this.#announce(`${corner.toUpperCase()} handle is out of view; editing its coordinates in the inspector`);
+      }
+      return;
+    }
+    this.#render();
+    // Other handles may be clipped too: skip all of them
+    const overlay = this.#shadow.querySelector<HTMLElement>('[data-ref="warp-overlay"]');
+    this.#toolbar.focusFallback(overlay ?? undefined);
+    if (announce) {
+      this.#announce(`${corner.toUpperCase()} handle is out of view`);
     }
   }
 
@@ -3421,7 +3748,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         const b = this.#state.images[this.#state.compareIndex];
         const pairLabel = `${a?.label ?? 'Base'} vs ${b?.label ?? 'Compare'}`;
         if (a?.status === 'error' || b?.status === 'error') {
-          this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.`;
+          this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.${this.#hiddenAuthorDiffText(' ')}`;
         } else if (!this.#state.diffCorsBlocked) {
           this.#diffStatusLive.textContent = '';
         }
@@ -3458,7 +3785,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       if (resolvedA?.status === 'error' || resolvedB?.status === 'error') {
         this.#state.diffUnavailableReason = 'Difference unavailable because an image failed to load.';
         this.#toolbar.sync(this.#state);
-        this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.`;
+        this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.${this.#hiddenAuthorDiffText(' ')}`;
         return;
       }
       const ref = computeReferenceDimensions(
@@ -3521,12 +3848,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#toolbar.sync(this.#state);
 
       // Publish settled Difference result into its dedicated persistent polite status region (WCAG 4.1.3)
-      const statusMsg = result.spatialSummary
-        ? `Difference ${pairLabel}: ${result.spatialSummary}`
-        : result.unavailableReason
-          ? `Difference ${pairLabel}: ${result.unavailableReason}`
-          : '';
-      this.#diffStatusLive.textContent = statusMsg;
+      // With `no-controls` the on-screen breakdown (and the author's description in it) is gone:
+      // the status region then carries the author's text equivalent too (WCAG 1.1.1)
+      const authorDesc = this.#hiddenAuthorDiffText();
+      const detail = authorDesc
+        ? [authorDesc, result.spatialSummary].filter(Boolean).join(' ')
+        : result.spatialSummary || result.unavailableReason || '';
+      this.#diffStatusLive.textContent = detail ? `Difference ${pairLabel}: ${detail}` : '';
     }, 60);
   }
 
@@ -3568,6 +3896,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #render(): void {
+    const hadFocus = this.#hasFocusInside();
     this.#toolbar.syncLayoutPanels(this.#state);
     this.#renderer.render(this.#state);
     // After layout: any change that affects the measured raster (e.g. zoom/resize changing the
@@ -3579,6 +3908,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#syncContributingErrorStatus();
     this.#syncCustomStates();
     this.#guardFocusedWarpHandle();
+    this.#repairFocus(hadFocus);
   }
 
   #announce(message: string): void {

@@ -7,6 +7,10 @@ import {
   getImageWarp,
   hasActiveTransforms,
   hasDimensionMismatch,
+  inspectorAvailable,
+  isFeatureOn,
+  reachableModes,
+  shortcutsActive,
 } from '../core/state';
 import type {
   AnchorPoint,
@@ -102,6 +106,14 @@ export class ToolbarController {
   private readonly cb: ToolbarCallbacks;
 
   private readonly rootEl: HTMLDivElement;
+  private readonly toolbarEl: HTMLDivElement;
+  private readonly modeGroupEl: HTMLDivElement;
+  private readonly viewControlsEl: HTMLDivElement;
+  private readonly statusBarEl: HTMLDivElement;
+  private readonly panPadEl: HTMLDivElement;
+  private readonly stageViewport: HTMLDivElement;
+  private readonly dialogCloseBtn: HTMLButtonElement;
+  private readonly shortcutsEmptyRow: HTMLTableRowElement;
   /** Slider positions shown ahead of the stage while the flash guard defers them */
   private readonly heldSliderValues = new Map<SliderKey, number>();
   private readonly modeButtons: HTMLButtonElement[];
@@ -207,6 +219,14 @@ export class ToolbarController {
     this.cb = cb;
 
     this.rootEl = shadow.querySelector('.root')!;
+    this.toolbarEl = shadow.querySelector('.toolbar')!;
+    this.modeGroupEl = shadow.querySelector('.mode-group')!;
+    this.viewControlsEl = shadow.querySelector('.toolbar > .toolbar-section')!;
+    this.statusBarEl = shadow.querySelector('.status-bar')!;
+    this.panPadEl = shadow.querySelector('.pan-pad')!;
+    this.stageViewport = shadow.querySelector('[data-ref="stage-viewport"]')!;
+    this.dialogCloseBtn = shadow.querySelector('[data-action="close-help"]')!;
+    this.shortcutsEmptyRow = shadow.querySelector('[data-ref="shortcuts-empty"]')!;
     this.modeButtons = [...shadow.querySelectorAll<HTMLButtonElement>('[data-mode]')];
     this.fitButtons = [...shadow.querySelectorAll<HTMLButtonElement>('[data-fit]')];
     this.anchorButtons = [...shadow.querySelectorAll<HTMLButtonElement>('[data-anchor]')];
@@ -411,6 +431,10 @@ export class ToolbarController {
       );
     };
 
+    // The author removed the inspector (`no-inspector`, `no-toolbar`) mid-edit: the forced blur
+    // must neither commit nor validate the unsubmitted draft
+    const inspectorGone = (): boolean => !inspectorAvailable(this.cb.getState());
+
     this.offsetXInput.addEventListener('focus', captureOffsetSession, { signal });
     this.offsetYInput.addEventListener('focus', captureOffsetSession, { signal });
     this.warpXInput.addEventListener('focus', captureWarpSession, { signal });
@@ -419,7 +443,7 @@ export class ToolbarController {
     this.offsetXInput.addEventListener(
       'change',
       () => {
-        if (!isOffsetSessionCurrent()) {
+        if (inspectorGone() || !isOffsetSessionCurrent()) {
           this.offsetEditSession = null;
           const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
           this.offsetXInput.value = String(Math.round(applied.x));
@@ -439,7 +463,7 @@ export class ToolbarController {
     this.offsetYInput.addEventListener(
       'change',
       () => {
-        if (!isOffsetSessionCurrent()) {
+        if (inspectorGone() || !isOffsetSessionCurrent()) {
           this.offsetEditSession = null;
           const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
           this.offsetYInput.value = String(Math.round(applied.y));
@@ -468,7 +492,7 @@ export class ToolbarController {
     this.warpXInput.addEventListener(
       'change',
       () => {
-        if (!isWarpSessionCurrent()) {
+        if (inspectorGone() || !isWarpSessionCurrent()) {
           this.warpEditSession = null;
           this.syncWarpNumericInputs(this.cb.getState(), true);
           return;
@@ -486,7 +510,7 @@ export class ToolbarController {
     this.warpYInput.addEventListener(
       'change',
       () => {
-        if (!isWarpSessionCurrent()) {
+        if (inspectorGone() || !isWarpSessionCurrent()) {
           this.warpEditSession = null;
           this.syncWarpNumericInputs(this.cb.getState(), true);
           return;
@@ -507,7 +531,8 @@ export class ToolbarController {
       kind: 'offset' | 'warp',
       axis: 'x' | 'y',
     ) => {
-      const sessionOk = kind === 'offset' ? isOffsetSessionCurrent() : isWarpSessionCurrent();
+      const sessionOk =
+        !inspectorGone() && (kind === 'offset' ? isOffsetSessionCurrent() : isWarpSessionCurrent());
       if (kind === 'offset') this.offsetEditSession = null;
       else this.warpEditSession = null;
       if (sessionOk && (input.validity?.badInput || input.value.trim() === '')) {
@@ -603,13 +628,78 @@ export class ToolbarController {
       candidates.push(this.helpBtn);
     }
 
+    // Author-removed chrome (`no-toolbar`, `barebones`…) can leave no button: fall back to the stage
+    if (this.stageViewport.getAttribute('tabindex') === '0') candidates.push(this.stageViewport);
+
+    const isUsable = (el: HTMLElement): boolean => {
+      if (exitingEl && (el === exitingEl || exitingEl.contains(el))) return false;
+      if (el.closest('[hidden]') !== null || el.closest('dialog:not([open])') !== null) return false;
+      return !(el as HTMLButtonElement).disabled;
+    };
+    // While Help is open, focus stays in it (content behind a modal dialog is inert)
+    const dialogOpen = this.shortcutsDialog.open || this.shortcutsDialog.hasAttribute('open');
+    if (dialogOpen) candidates.unshift(this.dialogCloseBtn);
     for (const candidate of candidates) {
-      if (!candidate) continue;
-      if (exitingEl && (candidate === exitingEl || exitingEl.contains(candidate))) continue;
-      if (candidate.hidden || (candidate as HTMLButtonElement).disabled) continue;
+      if (!candidate || !isUsable(candidate)) continue;
       candidate.focus();
-      return;
+      if (this.shadow.activeElement === candidate) return;
     }
+    // Last resort: any control still on screen (e.g. the Fade slider when the toolbar is gone)
+    for (const el of this.rootEl.querySelectorAll<HTMLElement>(
+      'button, input, select, summary, [tabindex="0"]',
+    )) {
+      if (!isUsable(el) || el.tabIndex < 0) continue;
+      el.focus();
+      if (this.shadow.activeElement === el) return;
+    }
+    // Nothing interactive left: the visible stage holds focus programmatically (tabindex -1;
+    // also an empty stage, which otherwise has no tabindex)
+    if (
+      this.stageViewport.getAttribute('tabindex') !== '0' &&
+      (!exitingEl || exitingEl !== this.stageViewport) &&
+      isUsable(this.stageViewport)
+    ) {
+      this.stageViewport.setAttribute('tabindex', '-1');
+      this.stageViewport.focus();
+    }
+  }
+
+  private setHidden(el: HTMLElement, hidden: boolean, preferredFallback?: HTMLElement): void {
+    if (hidden) this.preserveFocusBeforeHide(el, preferredFallback);
+    el.hidden = hidden;
+  }
+
+  /** Removes the UI of features the author turned off (`no-<feature>` / `barebones`). */
+  private syncFeatureVisibility(state: CompareState): void {
+    const on = (feature: Parameters<typeof isFeatureOn>[1]) => isFeatureOn(state, feature);
+    for (const btn of this.modeButtons) {
+      this.setHidden(btn, !state.allowedModes.includes(btn.dataset['mode'] as CompareMode));
+    }
+    // A single allowed mode leaves nothing to switch to
+    this.setHidden(this.modeGroupEl, !on('mode-switcher') || state.allowedModes.length < 2);
+    for (const btn of [this.zoomOutBtn, this.zoomReadoutBtn, this.zoomInBtn, this.resetViewBtn]) {
+      this.setHidden(btn, !on('zoom'));
+    }
+    this.setHidden(this.labelsBtn, !on('labels'));
+    this.setHidden(this.inspectorBtn, !inspectorAvailable(state));
+    this.setHidden(this.helpBtn, !on('help'));
+    this.setHidden(this.crosshairBtn, !on('crosshair'));
+    this.setHidden(this.keyboardCrosshairBtn, !on('crosshair'));
+    this.setHidden(this.wheelZoomBtn, !on('zoom'));
+    this.setHidden(this.wheelZoomInsBtn, !on('zoom'));
+    this.setHidden(this.panPadEl, !on('pan'));
+    this.setHidden(this.statusBarEl, !on('status-bar'));
+  }
+
+  /** Hides toolbar groups left empty by removed features so no blank bar remains. */
+  private syncToolbarVisibility(state: CompareState): void {
+    const hasVisibleChild = (el: HTMLElement) =>
+      [...el.children].some((child) => !(child as HTMLElement).hidden);
+    this.setHidden(this.viewControlsEl, !hasVisibleChild(this.viewControlsEl));
+    this.setHidden(
+      this.toolbarEl,
+      !isFeatureOn(state, 'toolbar') || !hasVisibleChild(this.toolbarEl),
+    );
   }
 
   public focusWarpXInput(): void {
@@ -626,6 +716,7 @@ export class ToolbarController {
       if (
         preferredFallback &&
         !preferredFallback.hidden &&
+        preferredFallback.closest('[hidden]') === null &&
         !(preferredFallback as HTMLButtonElement).disabled &&
         preferredFallback !== container &&
         !container.contains(preferredFallback)
@@ -794,7 +885,8 @@ export class ToolbarController {
       this.shortcutsDialog.removeAttribute('open');
       if (restoreFocus) {
         const target = invoker && invoker.isConnected && !invoker.hidden ? invoker : this.helpBtn;
-        if (target.isConnected) target.focus();
+        if (target.isConnected && target.closest('[hidden]') === null) target.focus();
+        if (this.shadow.activeElement !== target) this.focusFallback();
       }
       return;
     }
@@ -964,12 +1056,15 @@ export class ToolbarController {
   public syncLayoutPanels(state: CompareState): void {
     const enabled = canCompare(state);
 
-    if (!enabled) {
+    this.syncFeatureVisibility(state);
+
+    const hideModeBar = !enabled || !isFeatureOn(state, 'controls');
+    if (hideModeBar) {
       this.preserveFocusBeforeHide(this.modeBarEl, this.helpBtn);
     }
-    this.modeBarEl.hidden = !enabled;
+    this.modeBarEl.hidden = hideModeBar;
 
-    const hideInspector = !enabled || !state.inspectorOpen;
+    const hideInspector = !enabled || !state.inspectorOpen || !inspectorAvailable(state);
     if (hideInspector) {
       this.preserveFocusBeforeHide(this.inspectorEl, enabled ? this.inspectorBtn : this.helpBtn);
     }
@@ -1273,7 +1368,39 @@ export class ToolbarController {
     }
 
     this.syncStatusBar(state, zoomPct);
-    this.shortcutsCheckbox.checked = state.shortcutsEnabled;
+    this.shortcutsCheckbox.checked = shortcutsActive(state);
+    const lockShortcuts = !isFeatureOn(state, 'shortcuts');
+    if (lockShortcuts && this.shadow.activeElement === this.shortcutsCheckbox) this.dialogCloseBtn.focus();
+    this.shortcutsCheckbox.disabled = lockShortcuts;
+    // Without the toolbar's Help button, `?` is the only way back into Help: turning shortcuts off
+    // there would be one-way, so the switch is not offered (they only work on the focused stage)
+    const shortcutsLabel = this.shortcutsCheckbox.closest('label')!;
+    this.setHidden(shortcutsLabel, !isFeatureOn(state, 'toolbar'), this.dialogCloseBtn);
+    this.syncToolbarVisibility(state);
+    // Tooltips name a shortcut key only while stage shortcuts work
+    const keys = shortcutsActive(state);
+    this.zoomOutBtn.title = keys ? 'Zoom out (-)' : 'Zoom out';
+    this.zoomInBtn.title = keys ? 'Zoom in (+)' : 'Zoom in';
+    this.resetViewBtn.title = keys ? 'Reset zoom and pan (0)' : 'Reset zoom and pan';
+    this.helpBtn.title = keys ? 'Keyboard shortcuts (?)' : 'Keyboard shortcuts';
+    // Help lists only shortcuts that work with the author's opt-outs
+    // (`mode:<name>` requires that mode to be allowed by `modes`)
+    let visibleRows = 0;
+    const reachable = reachableModes(state);
+    for (const row of this.shortcutsDialog.querySelectorAll<HTMLElement>('tr[data-requires]')) {
+      const needs = (row.dataset['requires'] ?? '').split(' ');
+      // `shortcuts` follows the effective state: the author's opt-out and the user's checkbox.
+      // `a|b` is met by either.
+      const met = (need: string): boolean =>
+        need.startsWith('mode:')
+          ? reachable.includes(need.slice(5) as CompareMode)
+          : need === 'shortcuts'
+            ? shortcutsActive(state)
+            : isFeatureOn(state, need as Parameters<typeof isFeatureOn>[1]);
+      row.hidden = !needs.every((need) => need.split('|').some(met));
+      if (!row.hidden) visibleRows++;
+    }
+    this.shortcutsEmptyRow.hidden = visibleRows > 0;
     // Mirror aria-pressed / aria-expanded into part names (covers stage panes and warp handles too)
     syncStateParts(this.rootEl);
   }
@@ -1542,7 +1669,8 @@ export class ToolbarController {
     if (mismatch) {
       const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
       this.statusDimensions.textContent = `Dimensions differ (ref ${ref.width}×${ref.height})`;
-      const shouldHideQuick = state.fit === 'stretch' || state.fit === 'warp';
+      const shouldHideQuick =
+        state.fit === 'stretch' || state.fit === 'warp' || !isFeatureOn(state, 'inspector');
       if (shouldHideQuick) {
         this.preserveFocusBeforeHide(this.quickStretchBtn, this.inspectorBtn);
       }

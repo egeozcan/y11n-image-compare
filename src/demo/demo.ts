@@ -102,6 +102,27 @@ if (compareEl) {
     });
   }
 
+  // Feature opt-outs: each checkbox toggles one boolean attribute on the playground element
+  for (const box of document.querySelectorAll<HTMLInputElement>('input[data-feature-attr]')) {
+    const attr = box.dataset['featureAttr']!;
+    box.checked = compareEl.hasAttribute(attr);
+    box.addEventListener('change', () => compareEl.toggleAttribute(attr, box.checked));
+  }
+
+  // Allowed modes: all checked = attribute removed; the last checked box cannot be cleared
+  const modeBoxes = [...document.querySelectorAll<HTMLInputElement>('input[data-allowed-mode]')];
+  for (const box of modeBoxes) {
+    box.addEventListener('change', () => {
+      const checked = modeBoxes.filter((b) => b.checked);
+      if (checked.length === 0) {
+        box.checked = true;
+        return;
+      }
+      if (checked.length === modeBoxes.length) compareEl.modes = null;
+      else compareEl.modes = checked.map((b) => b.dataset['allowedMode']) as Y11nImageCompare['modes'];
+    });
+  }
+
   const logEvent = (e: Event) => {
     if (!eventLog) return;
     const ce = e as CustomEvent;

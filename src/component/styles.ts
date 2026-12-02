@@ -693,6 +693,10 @@ input[type="range"]:focus-visible {
   background: repeating-conic-gradient(var(--_checker-a) 0 25%, var(--_checker-b) 0 50%) 0 / 16px 16px;
 }
 
+.stage-viewport.native-pinch {
+  touch-action: pan-y pinch-zoom;
+}
+
 .stage-viewport.is-pannable {
   cursor: grab;
 }
@@ -704,6 +708,17 @@ input[type="range"]:focus-visible {
 .stage-viewport.is-dragging {
   cursor: grabbing;
   touch-action: none;
+}
+
+/* Component zoom off: the browser's pinch-zoom must work even when a second finger joins a drag */
+.stage-viewport.native-pinch.is-dragging {
+  touch-action: pan-y pinch-zoom;
+}
+
+/* Neither component pan nor zoom: every touch gesture belongs to the page */
+.stage-viewport.native-touch,
+.stage-viewport.native-touch.is-dragging {
+  touch-action: auto;
 }
 
 .stage-viewport.is-toggle-cursor {

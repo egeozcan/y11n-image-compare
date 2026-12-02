@@ -92,6 +92,7 @@ In **Difference** mode animations are always frozen so the map and its text alte
 | Attribute | Property | Values | Default |
 | :--- | :--- | :--- | :--- |
 | `mode` | `mode` | `side-by-side` \| `toggle` \| `fade` \| `onion-skin` \| `difference` | `side-by-side` |
+| `modes` | `modes` | Space- or comma-separated list of modes the user can switch between (see [Turning features off](#turning-features-off)) | all modes |
 | `fit` | `fit` | `none` \| `contain` \| `cover` \| `stretch` \| `warp` | `contain` |
 | `fit-reference` | `fitReference` | `base` \| `largest` \| `smallest` | `base` |
 | `anchor` | `anchor` | `top-left` … `bottom-right` (9-point grid) | `center` |
@@ -105,6 +106,67 @@ In **Difference** mode animations are always frozen so the map and its text alte
 | `label` | `accessibleLabel` | Accessible region name | `Image comparison` |
 | `flash-guard` | `flashGuard` | Boolean; opt-in WCAG 2.3.1 flash limiter (see [Known Issues](#known-issues)) | off |
 
+### Turning features off
+
+Every optional feature can be removed with a boolean `no-<feature>` attribute. `barebones` removes all of them at once, leaving only the images in the current mode. Turning a feature off removes its UI and its pointer and keyboard input. The matching attributes and properties (`mode`, `zoom`, `fade`, `active-index`, …) still work, so you can drive a barebones component from your own controls.
+
+| Attribute | Removes |
+| :--- | :--- |
+| `no-toolbar` | The whole top toolbar (mode switcher, zoom buttons, Labels, Transform & Align, help, Play Animation) |
+| `no-mode-switcher` | The mode buttons. Set the mode with `mode` |
+| `no-controls` | The mode options bar: image chips, Base/Compare pickers, Fade/Opacity/Gain sliders, and each mode's toggles |
+| `no-inspector` | Transform & Align (button and panel), the "Stretch to match" shortcut, and the warp corner handles |
+| `no-status-bar` | The status bar |
+| `no-labels` | Image labels on the stage, Side-by-Side pane headers, and the Labels button |
+| `no-help` | The help button, shortcuts dialog and `?` key |
+| `no-zoom` | Zoom buttons, Ctrl/⌘+wheel, plain-wheel zoom, pinch, the `+` `-` `0` `f` `a` keys, and the Fit (Unlock Scroll) button. The browser's own pinch-zoom then works over the stage |
+| `no-pan` | Drag pan, two-finger pan, arrow-key pan and the Pan Pad |
+| `no-shortcuts` | All single-character stage shortcuts (the user can no longer turn them back on in the help dialog) |
+| `no-crosshair` | The Side-by-Side synced crosshair, Crosshair Cursor and the `c` key |
+| `barebones` | All of the above. With neither pan nor zoom, every touch gesture over the stage (including horizontal swipes) is left to the page |
+
+```html
+<!-- Just the images, toggled by click / Space / Enter -->
+<y11n-image-compare barebones mode="toggle">…</y11n-image-compare>
+
+<!-- A fixed Fade view with fewer controls (slider, pickers and zoom remain) -->
+<y11n-image-compare mode="fade" no-mode-switcher no-inspector no-status-bar no-help no-labels>…</y11n-image-compare>
+
+<!-- Only a slider: drive a barebones Fade from your own control -->
+<y11n-image-compare id="cmp" barebones mode="fade">…</y11n-image-compare>
+<label>Fade <input id="cmp-fade" type="range" min="0" max="100" value="50" /></label>
+<script>
+  document.querySelector('#cmp-fade').addEventListener('input', (e) => {
+    document.querySelector('#cmp').fade = Number(e.target.value);
+  });
+</script>
+```
+
+Like `flash-guard`, the boolean attributes are off when absent or set to `"false"`. `el.disabledFeatures` returns the features currently turned off. Groups left empty are hidden, so turning off everything in the toolbar also removes the toolbar row. When the stage has no keyboard input left (for example `barebones` in Side-by-Side), it is no longer a tab stop. The user's Wheel Zoom setting stops applying once both of its toggles are removed (`no-controls` together with `no-inspector` or `no-toolbar`), and Help no longer offers to turn shortcuts off when `?` is the only way back into it (`no-toolbar`). Its screen-reader instructions list only the keys that still work.
+
+The Help dialog lists only the shortcuts that still work. With `no-pan`, a two-finger pinch zooms around where it started instead of also panning, and a zoomed stage on touch leaves one-finger vertical scrolling to the page (as it does with `no-zoom`, where the Fit (Unlock Scroll) button is gone).
+
+Accessibility is up to you once controls are gone. `no-toolbar` removes the Play/Pause Animation button, so animated images stay paused, and turning the toolbar off pauses any animation that is playing (WCAG 2.2.2). With `no-controls`, the Difference text alternative is no longer shown on screen. The component's status region still announces it, including your `diff-description` / `diffDescriptions` text.
+
+#### Limiting the modes
+
+`modes` lists the modes the user can switch between. The mode switcher shows only those buttons, and it disappears when only one mode is listed. A `mode` that isn't listed falls back to the first mode in `modes` (and the `mode` attribute is updated to match). Listing modes in a different order does not reorder the buttons.
+
+```html
+<!-- Fade and Difference only, starting in Fade -->
+<y11n-image-compare modes="fade difference">…</y11n-image-compare>
+
+<!-- Locked to Toggle: no mode switcher -->
+<y11n-image-compare modes="toggle">…</y11n-image-compare>
+```
+
+```js
+el.modes = ['side-by-side', 'difference'];
+el.modes = null; // every mode again
+```
+
+Unknown names are ignored with an `INVALID_MODES` warning. A list with no valid mode allows every mode. When Difference can't show a cross-origin map, its "Switch to Side-by-Side" button is only offered if `side-by-side` is listed.
+
 ### Events
 
 - `y11n-mode-change` (`{ mode }`)
@@ -112,7 +174,7 @@ In **Difference** mode animations are always frozen so the map and its text alte
 - `y11n-selection-change` (`{ activeIndex, compareIndex }`)
 - `y11n-transform-change` (`{ fit, fitReference, anchor, offsets, warps }`)
 - `y11n-images-change` (`{ count, clamped, images }`)
-- `y11n-warning` (`{ code, message, ... }`) — codes include `MAX_IMAGES_EXCEEDED`, `INVALID_WARP_QUAD`, `IMAGE_LOAD_ERROR`, `INVALID_IMAGE_INPUT`, `CROSS_REALM_ADOPTION`
+- `y11n-warning` (`{ code, message, ... }`) — codes include `MAX_IMAGES_EXCEEDED`, `INVALID_WARP_QUAD`, `IMAGE_LOAD_ERROR`, `INVALID_IMAGE_INPUT`, `INVALID_MODES`, `CROSS_REALM_ADOPTION`
 - Moving an element into a document from another window (e.g. into or out of an `<iframe>`) is not supported: listeners and timers belong to the window that created it and stop when that window's document goes away. A `CROSS_REALM_ADOPTION` warning is fired; create a new element in the destination window instead.
 
 ### Layout

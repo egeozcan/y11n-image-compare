@@ -9,7 +9,14 @@ import {
   zoomAndPanPinch,
   zoomAroundScreenPoint,
 } from '../core/math';
-import { canCompare, getImageOffset, getImageWarp } from '../core/state';
+import {
+  canCompare,
+  getImageOffset,
+  getImageWarp,
+  isFeatureOn,
+  plainWheelZoomActive,
+  shortcutsActive,
+} from '../core/state';
 import { MIN_ZOOM, type CompareState, type Point2D, type WarpCornerKey } from '../types';
 import type { StageRenderer } from './stage-renderer';
 
@@ -82,6 +89,8 @@ export class PointerController {
     paneIndex?: number;
     moved: boolean;
     canPan: boolean;
+    /** A tap steps Toggle only if the press began in Toggle (`modes`/`mode` can change mid-press) */
+    startedInToggle: boolean;
   } | null = null;
 
   private pinchStart: {
@@ -161,8 +170,24 @@ export class PointerController {
 
   public resetInteractionState(): void {
     if (this.warpDrag) {
+      const { handleEl, pointerId } = this.warpDrag;
       this.warpDrag = null;
+      // The canceled drag's release must not select the corner, and the (possibly hidden)
+      // handle must stop receiving the pointer
+      this.suppressNextWarpClick = true;
+      try {
+        if (handleEl.hasPointerCapture(pointerId)) handleEl.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore
+      }
       this.cb.onWarpDragCancel();
+    }
+    for (const id of this.activePointers.keys()) {
+      try {
+        if (this.stageViewport.hasPointerCapture(id)) this.stageViewport.releasePointerCapture(id);
+      } catch {
+        // Ignore
+      }
     }
     this.activePointers.clear();
     this.dragStart = null;
@@ -253,6 +278,8 @@ export class PointerController {
     if (!canCompare(state)) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     if (this.isInteractiveTarget(e.target)) return;
+    // Nothing to drag, pinch or tap (e.g. barebones Fade): leave the pointer to the page
+    if (!isFeatureOn(state, 'pan') && !isFeatureOn(state, 'zoom') && state.mode !== 'toggle') return;
 
     const paneIndex = this.findPaneIndex(e.target);
     this.activePointers.set(e.pointerId, {
@@ -262,14 +289,29 @@ export class PointerController {
       y: e.clientY,
     });
 
-    // For touch at Fit, avoid capturing single-finger gestures so native page scrolling works cleanly
-    const isTouchAtFit = e.pointerType === 'touch' && state.isFit && this.activePointers.size === 1;
+    const panOn = isFeatureOn(state, 'pan');
+    // For touch at Fit (or with pan turned off), avoid capturing single-finger gestures so native
+    // page scrolling works cleanly
+    const isTouchAtFit =
+      e.pointerType === 'touch' && (state.isFit || !panOn) && this.activePointers.size === 1;
     if (!isTouchAtFit) {
       try {
         this.stageViewport.setPointerCapture(e.pointerId);
       } catch {
         // Ignore in synthetic test environments
       }
+    }
+
+    // A second contact is never a tap (Toggle must not switch on a two-finger touch), even when
+    // `no-zoom` means it starts no pinch
+    if (this.activePointers.size >= 2 && !isFeatureOn(state, 'zoom')) {
+      if (this.dragStart) {
+        // End the one-finger drag cleanly (no tap, no lingering touch-action: none)
+        this.dragStart = null;
+        this.stageViewport.classList.remove('is-dragging');
+        this.cb.onDraggingChange(false);
+      }
+      return;
     }
 
     if (this.activePointers.size === 2 && !this.pinchStart) {
@@ -305,7 +347,8 @@ export class PointerController {
         paneIndex,
         moved: false,
         // Reserve one-finger vertical touch swipes at Fit for native page scrolling
-        canPan: !(e.pointerType === 'touch' && state.isFit),
+        canPan: panOn && !(e.pointerType === 'touch' && state.isFit),
+        startedInToggle: state.mode === 'toggle',
       };
     }
   };
@@ -317,6 +360,7 @@ export class PointerController {
     if (
       state.mode === 'side-by-side' &&
       state.syncCrosshair &&
+      isFeatureOn(state, 'crosshair') &&
       !state.keyboardCrosshairActive &&
       !this.dragStart &&
       !this.pinchStart
@@ -374,6 +418,22 @@ export class PointerController {
         }
       }
       const effectiveTargetZoom = Math.max(MIN_ZOOM, targetZoom);
+      if (!isFeatureOn(state, 'pan')) {
+        // `no-pan`: scale around where the pinch started; moving both fingers must not pan
+        const result = zoomAroundScreenPoint(
+          startLocal.point,
+          startLocal.viewport,
+          ref,
+          this.pinchStart.startPanX,
+          this.pinchStart.startPanY,
+          this.pinchStart.startZoom,
+          effectiveTargetZoom,
+          bounds,
+          MIN_ZOOM,
+        );
+        this.applyAnchoredZoom(result, this.pinchStart.midX, this.pinchStart.midY, this.pinchStart.paneIndex, startLocal, ref);
+        return;
+      }
       const result = zoomAndPanPinch(
         startLocal.point,
         currentLocal.point,
@@ -451,7 +511,8 @@ export class PointerController {
           e.clientY >= vpRect.top &&
           e.clientY <= vpRect.bottom);
 
-      const wasClick = e.type === 'pointerup' && !this.dragStart.moved && releasedInside;
+      const wasClick =
+        e.type === 'pointerup' && !this.dragStart.moved && releasedInside && this.dragStart.startedInToggle;
 
       this.dragStart = null;
       this.stageViewport.classList.remove('is-dragging');
@@ -467,7 +528,8 @@ export class PointerController {
         const remaining = [...this.activePointers.values()][0]!;
         const paneIdx = this.pinchStart.paneIndex;
         this.pinchStart = null;
-        const canPan = !(remaining.pointerType === 'touch' && state.isFit);
+        const canPan =
+          isFeatureOn(state, 'pan') && !(remaining.pointerType === 'touch' && state.isFit);
         this.dragStart = {
           pointerId: remaining.id,
           pointerType: remaining.pointerType,
@@ -478,6 +540,7 @@ export class PointerController {
           paneIndex: paneIdx,
           moved: true,
           canPan,
+          startedInToggle: false,
         };
         if (canPan) {
           try {
@@ -528,7 +591,8 @@ export class PointerController {
     const state = this.cb.getState();
     if (!canCompare(state)) return;
 
-    const shouldZoom = e.ctrlKey || e.metaKey || state.wheelToZoom;
+    if (!isFeatureOn(state, 'zoom')) return;
+    const shouldZoom = e.ctrlKey || e.metaKey || plainWheelZoomActive(state);
     if (!shouldZoom) return;
 
     e.preventDefault();
@@ -624,7 +688,10 @@ export class PointerController {
       }
     }
 
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    if (
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+      isFeatureOn(state, 'pan')
+    ) {
       e.preventDefault();
       const stepPx = e.shiftKey ? KEYBOARD_PAN_FAST_STEP : KEYBOARD_PAN_STEP;
       const scale = this.renderer.getEffectiveScale(state);
@@ -649,29 +716,30 @@ export class PointerController {
       return;
     }
 
-    if (!state.shortcutsEnabled) return;
+    if (!shortcutsActive(state)) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const zoomOn = isFeatureOn(state, 'zoom');
 
-    if ((e.key === 'c' || e.key === 'C') && state.mode === 'side-by-side') {
+    if ((e.key === 'c' || e.key === 'C') && state.mode === 'side-by-side' && isFeatureOn(state, 'crosshair')) {
       e.preventDefault();
       if (e.repeat) return;
       this.cb.onToggleKeyboardCrosshair();
       return;
     }
 
-    if (e.key === '+' || e.key === '=') {
+    if (zoomOn && (e.key === '+' || e.key === '=')) {
       e.preventDefault();
       this.cb.onZoomStep(1);
-    } else if (e.key === '-' || e.key === '_') {
+    } else if (zoomOn && (e.key === '-' || e.key === '_')) {
       e.preventDefault();
       this.cb.onZoomStep(-1);
-    } else if (e.key === '0') {
+    } else if (zoomOn && e.key === '0') {
       e.preventDefault();
       this.cb.onResetView();
-    } else if (e.key === 'f' || e.key === 'F') {
+    } else if (zoomOn && (e.key === 'f' || e.key === 'F')) {
       e.preventDefault();
       this.cb.onZoomFit();
-    } else if (e.key === 'a' || e.key === 'A') {
+    } else if (zoomOn && (e.key === 'a' || e.key === 'A')) {
       e.preventDefault();
       this.cb.onZoomActual();
     } else if (e.key === '[') {
@@ -682,7 +750,7 @@ export class PointerController {
       e.preventDefault();
       if (e.repeat) return;
       this.cb.onToggleStep(1);
-    } else if (e.key === '?') {
+    } else if (e.key === '?' && isFeatureOn(state, 'help')) {
       e.preventDefault();
       this.cb.onOpenHelp();
     } else if (e.key >= '1' && e.key <= '6') {

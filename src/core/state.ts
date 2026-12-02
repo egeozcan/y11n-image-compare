@@ -9,6 +9,7 @@ import {
   VALID_MODES,
   VALID_THEMES,
   type AnchorPoint,
+  type CompareFeature,
   type CompareImageInput,
   type CompareMode,
   type CompareState,
@@ -83,6 +84,25 @@ export function parseMode(value: string | null): CompareMode {
     : 'side-by-side';
 }
 
+/**
+ * Parses the `modes` attribute: a space- or comma-separated list of modes, kept in the author's
+ * order without duplicates. Unknown tokens are returned separately; an empty result means every
+ * mode is allowed.
+ */
+export function parseModes(value: string | null): { modes: CompareMode[]; unknown: string[] } {
+  const modes: CompareMode[] = [];
+  const unknown: string[] = [];
+  for (const token of (value ?? '').split(/[\s,]+/)) {
+    if (token === '') continue;
+    if (VALID_MODES.includes(token as CompareMode)) {
+      if (!modes.includes(token as CompareMode)) modes.push(token as CompareMode);
+    } else {
+      unknown.push(token);
+    }
+  }
+  return { modes: modes.length > 0 ? modes : [...VALID_MODES], unknown };
+}
+
 export function parseFit(value: string | null): FitMode {
   return VALID_FITS.includes(value as FitMode) ? (value as FitMode) : 'contain';
 }
@@ -132,6 +152,7 @@ export function createInitialState(): CompareState {
     totalSuppliedCount: 0,
     clampedCount: false,
     mode: 'side-by-side',
+    allowedModes: VALID_MODES,
     fit: 'contain',
     fitReference: 'base',
     anchor: 'center',
@@ -185,6 +206,8 @@ export function createInitialState(): CompareState {
 
     crosshairWorld: null,
     keyboardCrosshairActive: false,
+
+    disabledFeatures: new Set(),
   };
 }
 
@@ -347,6 +370,39 @@ export function reconcileSelection(
       state.onionLayerVisibility[i] = true;
     }
   }
+}
+
+/** False when the author turned `feature` off with `no-<feature>` or `barebones` */
+export function isFeatureOn(state: CompareState, feature: CompareFeature): boolean {
+  return !state.disabledFeatures.has(feature);
+}
+
+/** Single-character stage shortcuts: the user's toggle in the help dialog AND the author's `no-shortcuts` */
+export function shortcutsActive(state: CompareState): boolean {
+  return state.shortcutsEnabled && isFeatureOn(state, 'shortcuts');
+}
+
+/**
+ * Plain-wheel zoom (the user's Wheel Zoom toggle) only counts while a toggle to turn it off is
+ * reachable (mode options bar or Transform & Align); otherwise the wheel scrolls the page
+ */
+export function plainWheelZoomActive(state: CompareState): boolean {
+  if (!state.wheelToZoom) return false;
+  if (inspectorAvailable(state)) return true;
+  // The other toggle is in Side-by-Side's options: it counts only if that mode can be reached
+  return isFeatureOn(state, 'controls') && reachableModes(state).includes('side-by-side');
+}
+
+/** Modes the user can be in: the allowed ones while the mode switcher is there, else the current one */
+export function reachableModes(state: CompareState): readonly CompareMode[] {
+  return isFeatureOn(state, 'toolbar') && isFeatureOn(state, 'mode-switcher')
+    ? state.allowedModes
+    : [state.mode];
+}
+
+/** The Transform & Align panel can only be opened from the toolbar, so it needs both */
+export function inspectorAvailable(state: CompareState): boolean {
+  return isFeatureOn(state, 'inspector') && isFeatureOn(state, 'toolbar');
 }
 
 export function canCompare(state: CompareState): boolean {

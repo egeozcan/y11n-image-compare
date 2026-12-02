@@ -22,6 +22,24 @@ export type AnchorPoint =
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 
+/**
+ * Optional features an author can turn off with a `no-<feature>` attribute (or all at once with
+ * `barebones`). Turning a feature off removes its UI and its pointer/keyboard input; the matching
+ * properties and attributes (e.g. `zoom`, `mode`) keep working for programmatic control.
+ */
+export type CompareFeature =
+  | 'toolbar'
+  | 'mode-switcher'
+  | 'controls'
+  | 'inspector'
+  | 'status-bar'
+  | 'labels'
+  | 'help'
+  | 'zoom'
+  | 'pan'
+  | 'shortcuts'
+  | 'crosshair';
+
 export type ToggleScope = 'all' | 'pair';
 export type FadeScope = 'pair' | 'sequence';
 export type OnionScope = 'pair' | 'all';
@@ -145,6 +163,7 @@ export interface CompareWarningDetail {
     | 'INVALID_WARP_QUAD'
     | 'IMAGE_LOAD_ERROR'
     | 'INVALID_IMAGE_INPUT'
+    | 'INVALID_MODES'
     | 'CROSS_REALM_ADOPTION';
   message: string;
   totalCount?: number;
@@ -157,6 +176,8 @@ export interface CompareState {
   totalSuppliedCount: number;
   clampedCount: boolean;
   mode: CompareMode;
+  /** Modes the user can switch between (`modes` attribute), in the author's order; never empty */
+  allowedModes: readonly CompareMode[];
   fit: FitMode;
   fitReference: FitReference;
   anchor: AnchorPoint;
@@ -216,6 +237,9 @@ export interface CompareState {
   // Live synced crosshair in world coordinates (null when pointer left & keyboard crosshair off)
   crosshairWorld: Point2D | null;
   keyboardCrosshairActive: boolean;
+
+  /** Features turned off by `no-<feature>` / `barebones` attributes */
+  disabledFeatures: ReadonlySet<CompareFeature>;
 }
 
 export const MIN_IMAGES = 2;
@@ -258,6 +282,20 @@ export const VALID_ANCHORS: readonly AnchorPoint[] = [
   'bottom-left',
   'bottom-center',
   'bottom-right',
+];
+
+export const FEATURES: readonly CompareFeature[] = [
+  'toolbar',
+  'mode-switcher',
+  'controls',
+  'inspector',
+  'status-bar',
+  'labels',
+  'help',
+  'zoom',
+  'pan',
+  'shortcuts',
+  'crosshair',
 ];
 
 export const VALID_THEMES: readonly ThemeMode[] = ['auto', 'light', 'dark'];
