@@ -111,6 +111,8 @@ export interface ResolvedImage {
   kindCheckedSrc?: string;
   authorAnimated?: boolean;
   animated?: boolean;
+  /** `animated === false` was established by inspecting the bytes (not an author override or a fallback guess) */
+  staticVerified?: boolean;
   animatedCheckedSrc?: string;
 }
 

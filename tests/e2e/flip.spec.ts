@@ -228,4 +228,10 @@ test.describe('<y11n-image-compare> Flip', () => {
     for (const d of log) expect(d['baseIndex'], JSON.stringify(d)).not.toBe(d['compareIndex']);
     await expect(el.locator('[data-ref="flip-readout"]')).toHaveText('Base: Tall. Compare: Wide.');
   });
+
+  test('review 2: a chip click in two-image Toggle keeps Base and Compare distinct', async ({ page }) => {
+    const el = await setup(page, { mode: 'toggle' });
+    await el.locator('[data-chip-index="1"]').click();
+    for (const d of await selLog(page)) expect(d['baseIndex'], JSON.stringify(d)).not.toBe(d['compareIndex']);
+  });
 });

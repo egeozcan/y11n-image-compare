@@ -262,6 +262,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
   /** Difference status text held back during a drag (provisional values are never spoken) */
   #heldDiffLive: string | null = null;
   #diffSettleQueued = false;
+  /** measure-diff was turned on mid-drag: publish the settled result when the drag ends */
+  #diffEnablePending = false;
   /** Pixel key of a computation that found a source still decoding (Gain must not re-poll it) */
   #diffAwaitingDecodeKey: string | null = null;
   /** Whether the last render could compare (two or more images), for row 2 */
@@ -270,10 +272,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #workEpoch = 0;
   #disposed = false;
   /**
-   * Request generations whose animation / media-kind inspection has not finished (restarted on
-   * reconnect). Keyed by generation, not record: a relabel replaces the record, not the request.
+   * Inspections that have not finished (restarted on reconnect), as `<generation>|…|<url>`: keyed by
+   * request generation (a relabel replaces the record, not the request) and URL (a candidate's
+   * obsolete completion must not clear another candidate's marker).
    */
-  readonly #inflightInspections = new Set<number>();
+  readonly #inflightInspections = new Set<string>();
   /** Wipe grip drag: the committed (painted) value at its start, for cancellation */
   #wipeGestureStart: number | null = null;
 
@@ -295,6 +298,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
     lastCommit: number;
     lastAck: number | null;
     restoring: boolean;
+    /**
+     * A transaction is about to mutate: decided after it (in a microtask) whether it replaced the
+     * displayed frame (Blink ends at once) or not (the paced hand-back runs)
+     */
+    supersede: { home: number; mode: CompareMode; version: number } | null;
   } | null = null;
   #blinkEpoch = 0;
   /** Acknowledgement time of the last Blink-originated switch, kept across stops and restarts */
@@ -850,8 +858,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     this.#heldDiffOutcome = null;
     this.#heldDiffLive = null;
+    const pendingGenerations = new Set([...this.#inflightInspections].map((k) => Number(k.split('|')[0])));
     for (const img of this.#state.images) {
-      if (!this.#inflightInspections.has(img.generation)) continue;
+      if (!pendingGenerations.has(img.generation)) continue;
       img.kindCheckedSrc = undefined;
       if (typeof img.authorAnimated !== 'boolean') img.animatedCheckedSrc = undefined;
     }
@@ -1378,8 +1387,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#invalidateAndScheduleDiffMetrics();
     const version = this.#datasetVersion;
     this.#render();
-    // A listener (e.g. of the `stale` publication) replaced the inputs: this Flip lost
-    if (this.#datasetVersion !== version) return true;
+    // A listener (e.g. of the `stale` publication) replaced the inputs or the roles: this Flip lost
+    const after = this.#pairRoles();
+    if (this.#datasetVersion !== version || after.base !== compare || after.compare !== base) return true;
     this.#emitSelectionChange();
     if (fromUser) {
       const roles = this.#pairRoles();
@@ -1388,6 +1398,16 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#announce(`Swapped: Base is now ${a}, Compare is now ${b}`);
     }
     return true;
+  }
+
+  /** Two-image Toggle: Compare is always the image that is not Base, whichever is displayed */
+  #normalizeTwoImageToggle(): void {
+    const st = this.#state;
+    if (st.mode !== 'toggle' || st.images.length !== 2) return;
+    const compare = st.referenceIndex === 0 ? 1 : 0;
+    if (st.compareIndex === compare) return;
+    st.compareIndex = compare;
+    this.#reflectAttribute('compare-index', String(compare));
   }
 
   /** A real Base change, a fit or reference change, or new sources re-resolve the geometry reference */
@@ -1570,7 +1590,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
         if (on === this.#measureDiff) break;
         this.#measureDiff = on;
         if (on) this.#enableDiffPublication();
-        else this.#publishDiff({ type: 'disable' });
+        else {
+          this.#diffEnablePending = false;
+          this.#publishDiff({ type: 'disable' });
+        }
         break;
       }
       case 'flash-guard':
@@ -1613,6 +1636,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
    */
   #applyWipeFromAuthor(value: number): void {
     this.#cancelDeferredSlider('wipe');
+    // A press already on the stage must not land after (and over) the author's value
+    this.#wipeContextToken += 1;
     this.#pointer.endWipeGestureSilently();
     this.#wipeGestureStart = null;
     this.#state.wipe = value;
@@ -2177,7 +2202,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const expectedGeneration = img.generation;
     const win = this.ownerDocument.defaultView;
     const epoch = this.#workEpoch;
-    this.#inflightInspections.add(img.generation);
+    const inflightKey = `${img.generation}|kind|${url}`;
+    this.#inflightInspections.add(inflightKey);
     void detectImageAnimationAsync(url, {
       crossorigin: img.crossorigin,
       referrerpolicy: img.referrerpolicy,
@@ -2195,7 +2221,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     })
       .catch(() => undefined)
       .finally(() => {
-        if (epoch === this.#workEpoch) this.#inflightInspections.delete(expectedGeneration);
+        if (epoch === this.#workEpoch) this.#inflightInspections.delete(inflightKey);
       });
   }
 
@@ -2221,6 +2247,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (!img || !url) return;
     if (typeof img.authorAnimated === 'boolean') {
       img.animated = img.authorAnimated;
+      // An author override is not verification
+      img.staticVerified = false;
       // The author decided animation, but Difference still needs the media kind (vector vs raster)
       this.#detectMediaKindOnly(index, url);
       return;
@@ -2232,8 +2260,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const syncResult = detectImageAnimationSync(url);
     if (syncResult !== null) {
       img.animated = syncResult;
+      img.staticVerified = syncResult === false;
       return;
     }
+    img.staticVerified = false;
     // A new effective candidate is unverified until classified: freeze it (WCAG 2.2.2)
     img.animated = undefined;
     // Key the in-flight check to the SOURCE + candidate URL (not metadata/dataset revisions), so
@@ -2245,8 +2275,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const doc = this.ownerDocument;
     // Bound to the work epoch: a disconnect or disposal releases it, and a reconnect restarts it
     const epoch = this.#workEpoch;
-    this.#inflightInspections.add(img.generation);
+    const inflightKey = `${img.generation}|${url}`;
+    this.#inflightInspections.add(inflightKey);
+    let unverified = false;
     void detectImageAnimationAsync(url, {
+      onUnverified: () => {
+        unverified = true;
+      },
       crossorigin: img.crossorigin,
       referrerpolicy: img.referrerpolicy,
       fetchImpl: win?.fetch ? win.fetch.bind(win) : undefined,
@@ -2264,7 +2299,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       expectedHeight: img.status === 'loaded' && img.currentSrc === url ? img.naturalHeight : undefined,
     }).then((isAnim) => {
       if (epoch !== this.#workEpoch) return;
-      this.#inflightInspections.delete(expectedGeneration);
+      this.#inflightInspections.delete(inflightKey);
       const cur = this.#state.images[index];
       if (
         !cur ||
@@ -2275,6 +2310,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       ) {
         return;
       }
+      cur.staticVerified = isAnim === false && !unverified;
       if (cur.animated === isAnim) return;
       // A participant's presentation is about to change: Blink must not run across it
       if (this.#blink?.participants.includes(index)) this.#stopBlink('mutation');
@@ -2627,6 +2663,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       const changed = this.#wipeHeld !== value;
       this.#wipeHeld = value;
       this.#renderer.setWipeHeld(value);
+      // A released request: the range shows the painted value again at once
+      if (value === null && changed) this.#renderer.syncWipeRange(this.#state);
       return changed;
     }
     return this.#toolbar.setHeldSliderValue(key, value);
@@ -3468,6 +3506,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#announce('Blink is available once every image has been checked for animation');
       return;
     }
+    // A "static" guess (unreadable bytes, an author override) may be a live animation
+    if (participants.some((i) => st.images[i]?.animated === false && st.images[i]?.staticVerified !== true)) {
+      this.#announce('Blink is unavailable: an image could not be checked for animation');
+      return;
+    }
     if (participants.some((i) => this.#renderer.isStillUnavailable(i))) {
       this.#announce('Blink is unavailable: an image cannot be shown as a still frame');
       return;
@@ -3487,6 +3530,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       lastCommit: performance.now(),
       lastAck: prev?.lastAck ?? null,
       restoring: false,
+      supersede: null,
     };
     st.animationsPlaying = false;
     st.blinkParticipants = participants;
@@ -3570,9 +3614,24 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const b = this.#blink;
     if (!b) return;
     if (b.restoring && kind === 'role') return;
+    const st = this.#state;
+    if (kind === 'mutation') {
+      // Decide after the transaction: only a real replacement of the displayed frame supersedes
+      // the paced hand-back (a no-op write, or one a guard rejects, does not). A pending
+      // restoration keeps its timer meanwhile; ticks stop.
+      if (!b.restoring && b.timer) {
+        clearTimeout(b.timer);
+        b.timer = null;
+      }
+      if (!b.supersede) {
+        b.supersede = { home: st.activeIndex, mode: st.mode, version: this.#datasetVersion };
+        const epoch = b.epoch;
+        queueMicrotask(() => this.#resolveBlinkSupersede(epoch));
+      }
+      return;
+    }
     if (b.timer) clearTimeout(b.timer);
     b.timer = null;
-    const st = this.#state;
     const finish = (): void => {
       this.#blink = null;
       st.blinkDisplayIndex = null;
@@ -3581,8 +3640,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       // The reclamp to the selection's bounds and the hand-back commit in one frame
       this.#reclampPan();
     };
+    b.supersede = null;
     const needsRestore = st.blinkDisplayIndex !== null && st.blinkDisplayIndex !== st.activeIndex;
-    if (kind === 'teardown' || kind === 'mutation' || !needsRestore) {
+    if (kind === 'teardown' || !needsRestore) {
       finish();
       // Disposal leaves the element attached: show the selection again, unlocked
       if (kind !== 'teardown' || this.isConnected) this.#render();
@@ -3609,6 +3669,28 @@ export class Y11nImageCompare extends BaseHTMLElement {
     };
     this.#render();
     restore();
+  }
+
+  #resolveBlinkSupersede(epoch: number): void {
+    const b = this.#blink;
+    if (!b || b.epoch !== epoch || !b.supersede) return;
+    const s = b.supersede;
+    b.supersede = null;
+    const st = this.#state;
+    const replaced = st.mode !== s.mode || st.activeIndex !== s.home || this.#datasetVersion !== s.version;
+    if (!replaced && b.restoring) return;
+    if (replaced) {
+      // The transaction replaced the frame: Blink ends now, nothing of it is restored
+      if (b.timer) clearTimeout(b.timer);
+      this.#blink = null;
+      st.blinkDisplayIndex = null;
+      st.blinkParticipants = null;
+      this.#renderer.getStageViewport().dataset['blinkShown'] = '';
+      this.#reclampPan();
+      this.#render();
+      return;
+    }
+    this.#stopBlink('stop');
   }
 
   #setBlinkRate(rate: number): void {
@@ -4351,9 +4433,19 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (!pixelChanged && !force) {
       const cached = this.#lastDiffResult;
       if (cached && cached.summaryCore !== null && st.diffSpatialSummary !== null) {
-        st.diffSpatialSummary = cached.percentChanged !== null && cached.changedPixelCount > 0
+        const rebuilt = cached.percentChanged !== null && cached.changedPixelCount > 0
           ? `${cached.summaryCore}${formatGainNote(st.diffGain, cached.maxChannelDelta)}`
           : cached.summaryCore;
+        const changedText = rebuilt !== st.diffSpatialSummary;
+        st.diffSpatialSummary = rebuilt;
+        // Under no-controls the status region is the text alternative: keep it describing this Gain
+        if (changedText && st.mode === 'difference' && !isFeatureOn(st, 'controls') && canCompare(st)) {
+          const a = st.images[st.activeIndex];
+          const b = st.images[st.compareIndex];
+          const authorDesc = this.#hiddenAuthorDiffText();
+          const detail = `${[authorDesc, rebuilt].filter(Boolean).join(' ')} ${diffLegendText(st.diffInvert)}`;
+          this.#writeDiffLive(`Difference ${a?.label ?? 'Base'} vs ${b?.label ?? 'Compare'}: ${detail}`);
+        }
       }
       // Nothing settled and nothing pending yet (e.g. first entry): measure
       if (
@@ -4621,6 +4713,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     queueMicrotask(() => {
       this.#diffSettleQueued = false;
       if (epoch !== this.#workEpoch || this.#isDragging) return;
+      if (this.#diffEnablePending && this.#measureDiff && !this.#heldDiffOutcome) {
+        this.#enableDiffPublication();
+      }
+      this.#diffEnablePending = false;
       const held = this.#heldDiffOutcome;
       this.#heldDiffOutcome = null;
       if (
@@ -4654,6 +4750,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
   /** Turning `measure-diff` on: a settled Difference result for the current inputs is published once */
   #enableDiffPublication(): void {
     const st = this.#state;
+    if (this.#isDragging || this.#warpDragSnapshot !== null) {
+      this.#diffEnablePending = true;
+      return;
+    }
+    this.#diffEnablePending = false;
     const cached =
       st.mode === 'difference' &&
       canCompare(st) &&
@@ -4855,6 +4956,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #emitSelectionChange(): void {
+    this.#normalizeTwoImageToggle();
     const st = this.#state;
     this.#dispatch('y11n-selection-change', {
       activeIndex: st.activeIndex,

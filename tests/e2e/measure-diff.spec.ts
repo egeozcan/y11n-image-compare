@@ -301,4 +301,17 @@ test.describe('<y11n-image-compare> measure-diff', () => {
     await expect.poll(async () => (await log(page)).at(-1)?.status, { timeout: 8000 }).toBe('ready');
     expect((await log(page)).map((d) => d.status)).toEqual(['unavailable', 'ready']);
   });
+
+  test('review 2: turning measure-diff on during a pan publishes once the pan ends', async ({ page }) => {
+    const el = await setup(page, { measure: false, mode: 'difference' });
+    await expect(el.locator('[data-ref="diff-metrics"]')).toContainText('50%');
+    await el.evaluate((n) => ((n as El).zoom = 4));
+    const vp = (await el.locator('[data-ref="stage-viewport"]').boundingBox())!;
+    await page.mouse.move(vp.x + vp.width / 2, vp.y + vp.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(vp.x + vp.width / 2 + 40, vp.y + vp.height / 2, { steps: 5 });
+    await el.evaluate((n) => n.setAttribute('measure-diff', ''));
+    await page.mouse.up();
+    await expect.poll(async () => (await log(page)).map((d) => d.status)).toEqual(['ready']);
+  });
 });

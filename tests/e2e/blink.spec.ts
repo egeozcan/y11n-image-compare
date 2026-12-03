@@ -205,4 +205,26 @@ test.describe('<y11n-image-compare> Blink', () => {
     await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
     await expect(el.locator('[data-ref="stage-badge"]')).not.toContainText('Blinking');
   });
+
+  test('review 2: a no-op activeIndex write does not hand back unpaced', async ({ page }) => {
+    const el = await setup(page);
+    await el.locator('[data-ref="blink-btn"]').click();
+    await expect.poll(async () => (await commits(page)).at(-1)?.[1]).toBe('1');
+    const t0 = (await commits(page)).at(-1)![0];
+    await el.evaluate((node) => ((node as El).activeIndex = (node as El).activeIndex));
+    await page.waitForTimeout(600);
+    const after = (await commits(page)).filter(([t]) => t > t0);
+    for (const [t] of after) expect(t - t0).toBeGreaterThanOrEqual(349);
+    await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('review 2: an author "static" override is not verification; Blink refuses', async ({ page }) => {
+    const el = await setup(page);
+    await el.evaluate((node) => {
+      const e = node as El;
+      e.images = e.images.map((img) => ({ ...img, animated: false })) as El['images'];
+    });
+    await el.locator('[data-ref="blink-btn"]').click();
+    await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
+  });
 });

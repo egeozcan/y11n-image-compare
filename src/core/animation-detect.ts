@@ -388,6 +388,11 @@ export interface AnimationFetchContext {
   timeoutMs?: number;
   /** Reports the media kind actually read (lets Difference treat blob:/extensionless SVGs as vector). */
   onKind?: (kind: 'svg' | 'raster') => void;
+  /**
+   * Called when the verdict is a fallback guess (bytes unreadable, failed or timed out), not an
+   * inspection: a `false` then is not verification that the source is static.
+   */
+  onUnverified?: () => void;
 }
 
 /** Accept header Chromium sends for <img> requests, so negotiated URLs return the same representation. */
@@ -422,6 +427,7 @@ export async function detectImageAnimationAsync(
   const fallbackMaybeAnimated = sameOrigin ? true : /\.(gif|apng)(\?|#|$)/i.test(url);
 
   if (!fetchFn) {
+    ctx.onUnverified?.();
     return fallbackMaybeAnimated;
   }
 
@@ -449,7 +455,10 @@ export async function detectImageAnimationAsync(
     });
     const work = (async (): Promise<boolean> => {
     const res = await fetchFn(url, init);
-    if (!res.ok) return fallbackMaybeAnimated;
+    if (!res.ok) {
+      ctx.onUnverified?.();
+      return fallbackMaybeAnimated;
+    }
     // Content negotiation means the bytes we read may not be the bytes the <img> displays: an
     // inspected "static" answer cannot be trusted, so keep the source unverified (paused)
     // Any Vary dimension other than the ones our request provably shares with the <img> request
@@ -494,11 +503,13 @@ export async function detectImageAnimationAsync(
     })();
     try {
       const outcome = await Promise.race([work, timeout]);
+      if (outcome === 'timeout') ctx.onUnverified?.();
       return outcome === 'timeout' ? fallbackMaybeAnimated : outcome;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
   } catch {
+    ctx.onUnverified?.();
     return fallbackMaybeAnimated;
   }
 }

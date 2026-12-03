@@ -294,6 +294,7 @@ export function resolveImages(
           : existing
             ? existing.animated
             : undefined,
+      staticVerified: typeof item.animated === 'boolean' ? false : existing?.staticVerified,
       animatedCheckedSrc:
         typeof item.animated === 'boolean'
           ? '__author__'

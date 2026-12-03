@@ -645,8 +645,10 @@ export class ToolbarController {
   }
 
   public dispose(): void {
-    // Close an open Help (restoring the page) before its handlers go: never leave a dead dialog open
-    this.closeShortcutsDialog(false);
+    // Close an open Help (restoring the page) before its handlers go: never leave a dead dialog
+    // open, and never strand focus that was inside it
+    const focusInHelp = this.shortcutsDialog.contains(this.shadow.activeElement);
+    this.closeShortcutsDialog(focusInHelp);
     this.fallbackModalCleanup?.();
     this.abortController.abort();
   }
@@ -898,7 +900,16 @@ export class ToolbarController {
     // close Help, as the native dialog does on a backdrop click. Escape works wherever focus is,
     // and focus that escapes the dialog returns to it.
     const doc = this.shadow.host.ownerDocument;
-    const inDialog = (e: Event): boolean => e.composedPath().includes(dialog);
+    // An ancestor's closed shadow root hides the dialog from composedPath() at document level:
+    // mark events as they pass through the dialog itself, and check the mark at the document
+    const insideEvents = new WeakSet<Event>();
+    const markInside = (e: Event): void => {
+      insideEvents.add(e);
+    };
+    dialog.addEventListener('pointerdown', markInside, true);
+    dialog.addEventListener('keydown', markInside, true);
+    dialog.addEventListener('focusin', markInside, true);
+    const inDialog = (e: Event): boolean => insideEvents.has(e) || e.composedPath().includes(dialog);
     const onOutsidePointer = (e: Event): void => {
       if (inDialog(e)) return;
       e.preventDefault();
@@ -917,14 +928,18 @@ export class ToolbarController {
       if (first) first.focus();
       else dialog.focus();
     };
-    doc.addEventListener('pointerdown', onOutsidePointer, true);
-    doc.addEventListener('keydown', onDocKeyDown, true);
-    doc.addEventListener('focusin', onFocusIn, true);
+    // Bubble phase, so the dialog's own (capturing) marks are set first
+    doc.addEventListener('pointerdown', onOutsidePointer);
+    doc.addEventListener('keydown', onDocKeyDown);
+    doc.addEventListener('focusin', onFocusIn);
 
     this.fallbackModalCleanup = () => {
-      doc.removeEventListener('pointerdown', onOutsidePointer, true);
-      doc.removeEventListener('keydown', onDocKeyDown, true);
-      doc.removeEventListener('focusin', onFocusIn, true);
+      doc.removeEventListener('pointerdown', onOutsidePointer);
+      doc.removeEventListener('keydown', onDocKeyDown);
+      doc.removeEventListener('focusin', onFocusIn);
+      dialog.removeEventListener('pointerdown', markInside, true);
+      dialog.removeEventListener('keydown', markInside, true);
+      dialog.removeEventListener('focusin', markInside, true);
       dialog.removeEventListener('keydown', onKeyDown);
       dialog.classList.remove('is-fallback-modal');
       dialog.removeAttribute('aria-modal');

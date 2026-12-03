@@ -276,6 +276,13 @@ export class StageRenderer {
     this.wipeHeld = value;
   }
 
+  /** Puts the Wipe range back on the painted (or held) value without a full render */
+  public syncWipeRange(state: CompareState): void {
+    const value = this.wipeHeld ?? state.wipe;
+    this.wipeRange.value = String(value);
+    this.wipeRange.setAttribute('aria-valuetext', `Base ${value}%, Compare ${100 - value}%`);
+  }
+
   /** Viewport x (local CSS px) of the Wipe divider for a percentage */
   public wipeDividerX(state: CompareState, pct: number): number {
     return (this.getViewportDimensions(state).width * pct) / 100;
