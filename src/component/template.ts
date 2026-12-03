@@ -256,7 +256,11 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'prev-image' }, ['Prev']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'next-image' }, ['Next']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-scope', 'aria-pressed': 'false', 'data-ref': 'toggle-scope-btn', hidden: true }, ['Pair A↔B Only']),
-    h(doc, 'span', { class: 'tabular', 'data-ref': 'toggle-status' }, ['Click image to switch']),
+    // The sizers hold every text the readout can show, so a longer label never reflows the bar
+    h(doc, 'span', { class: 'toggle-status' }, [
+      h(doc, 'span', { class: 'tabular', 'data-ref': 'toggle-status' }, ['Click image to switch']),
+      h(doc, 'span', { class: 'status-sizers tabular', 'data-ref': 'toggle-status-sizers', 'aria-hidden': 'true' }),
+    ]),
     h(doc, 'div', { class: 'blink-group', part: 'blink-group', role: 'group', 'aria-label': 'Blink', 'data-ref': 'blink-group' }, [
       h(doc, 'button', {
         type: 'button',

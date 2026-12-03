@@ -152,6 +152,8 @@ export class ToolbarController {
   private readonly flipReadout: HTMLSpanElement;
   private readonly toggleScopeBtn: HTMLButtonElement;
   private readonly toggleStatus: HTMLSpanElement;
+  private readonly toggleStatusSizers: HTMLSpanElement;
+  private toggleStatusSizerKey = '';
   private readonly blinkBtn: HTMLButtonElement;
   private readonly blinkRate: HTMLInputElement;
   private readonly blinkRateValue: HTMLSpanElement;
@@ -278,6 +280,7 @@ export class ToolbarController {
 
     this.toggleScopeBtn = shadow.querySelector('[data-ref="toggle-scope-btn"]')!;
     this.toggleStatus = shadow.querySelector('[data-ref="toggle-status"]')!;
+    this.toggleStatusSizers = shadow.querySelector('[data-ref="toggle-status-sizers"]')!;
     this.blinkBtn = shadow.querySelector('[data-ref="blink-btn"]')!;
     this.blinkRate = shadow.querySelector('[data-ref="blink-rate"]')!;
     this.blinkRateValue = shadow.querySelector('[data-ref="blink-rate-value"]')!;
@@ -1325,6 +1328,7 @@ export class ToolbarController {
       : activeImg
         ? `${state.activeIndex + 1}/${state.images.length}: ${activeImg.label}`
         : 'Click image to switch';
+    this.syncToggleStatusSizers(state);
     this.syncBlink(state);
 
     // Fade controls (a held value is the user's position, still waiting on the flash budget)
@@ -1531,6 +1535,31 @@ export class ToolbarController {
     if (flipNote) flipNote.hidden = !isFeatureOn(state, 'controls');
     // Mirror aria-pressed / aria-expanded into part names (covers stage panes and warp handles too)
     syncStateParts(this.rootEl);
+  }
+
+  /**
+   * Fills the hidden sizers with every text the Toggle readout can show for these images, so the
+   * readout's width (and the bar's wrapping) stays the same while the user switches images.
+   */
+  private syncToggleStatusSizers(state: CompareState): void {
+    const n = state.images.length;
+    const label = (i: number) => state.images[i]?.label ?? '';
+    const texts = state.images.map((img, i) => `${i + 1}/${n}: ${img.label}`);
+    if (n === 2) {
+      texts.push(`Blinking ${label(state.referenceIndex)} ↔ ${label(state.referenceIndex === 0 ? 1 : 0)}`);
+    } else if (n > 2) {
+      texts.push(state.toggleScope === 'pair'
+        ? `Blinking ${label(state.referenceIndex)} ↔ ${label(state.compareIndex)}`
+        : 'Blinking all images');
+    }
+    const key = JSON.stringify(texts);
+    if (key === this.toggleStatusSizerKey) return;
+    this.toggleStatusSizerKey = key;
+    this.toggleStatusSizers.replaceChildren(...texts.map((t) => {
+      const span = this.toggleStatusSizers.ownerDocument.createElement('span');
+      span.textContent = t;
+      return span;
+    }));
   }
 
   private syncBlink(state: CompareState): void {

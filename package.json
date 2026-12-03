@@ -1,6 +1,6 @@
 {
   "name": "y11n-image-compare",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Accessible, zero-dependency Web Component for comparing 2 to 6 images with side-by-side, toggle with blink, fade, wipe, onion-skin, difference with a published measurement, flip, zoom, anchor alignment, stretch, and 4-corner warp.",
   "type": "module",
   "license": "MIT",

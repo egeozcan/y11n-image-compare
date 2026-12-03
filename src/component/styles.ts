@@ -1264,6 +1264,21 @@ input[type="range"]:focus-visible {
   color: var(--_text-muted);
 }
 
+/* The readout and its hidden sizers share one grid cell, which is as wide as the longest text */
+.toggle-status,
+.status-sizers {
+  display: inline-grid;
+}
+
+.toggle-status > *,
+.status-sizers > * {
+  grid-area: 1 / 1;
+}
+
+.status-sizers {
+  visibility: hidden;
+}
+
 .flip-group,
 .blink-group {
   display: inline-flex;
