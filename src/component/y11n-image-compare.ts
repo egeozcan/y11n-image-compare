@@ -3,7 +3,20 @@ import {
   detectImageAnimationAsync,
   detectImageAnimationSync,
 } from '../core/animation-detect';
-import { computePixelDiffMetrics, isVectorUrl } from '../core/diff-metrics';
+import {
+  computePixelDiffMetrics,
+  diffLegendText,
+  formatGainNote,
+  isVectorUrl,
+  type DiffMetricsResult,
+} from '../core/diff-metrics';
+import {
+  diffPublicationTransition,
+  INITIAL_DIFF_PUBLICATION,
+  type DiffOutcome,
+  type DiffPublicationEvent,
+  type DiffPublicationState,
+} from '../core/diff-publication';
 import {
   cloneQuad,
   computeCssMatrix3d,
@@ -59,6 +72,8 @@ import {
   type CompareMode,
   type CompareState,
   type CompareWarningDetail,
+  type DiffChangeDetail,
+  type DiffUnavailableReason,
   type FitMode,
   type FitReference,
   type ImageOffset,
@@ -197,7 +212,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #lastDiffKey = '';
   /** Diff key without Gain: Gain only rescales the rendered map, never which pixels changed */
   #lastDiffPixelKey = '';
-  readonly #diffReadbackCache = new Map<string, 'readable' | 'blocked'>();
+  readonly #diffReadbackCache = new Map<string, 'readable' | 'blocked' | 'failed'>();
   #lastImagesChangeSig = '';
   #lastContributingErrorSig = '';
   #pendingDatasetAnnouncement = false;
@@ -229,6 +244,21 @@ export class Y11nImageCompare extends BaseHTMLElement {
     prevCorner: WarpCornerKey;
   } | null = null;
   #warpUndoSnapshots: Record<number, { hasPrev: boolean; prevQuad: Quad | undefined }> = {};
+  /** `measure-diff`: publish Difference's settled results as `y11n-diff-change` */
+  #measureDiff = false;
+  #diffPublication: DiffPublicationState = INITIAL_DIFF_PUBLICATION;
+  /** Raw numbers of the last settled measurement, kept apart from formatting (Gain rebuilds the note) */
+  #lastDiffResult: DiffMetricsResult | null = null;
+  /** A computation that completed during a drag: delivered after the drag if it still matches */
+  #heldDiffOutcome: { pixelKey: string; outcome: DiffOutcome; liveText: string } | null = null;
+  /** Difference status text held back during a drag (provisional values are never spoken) */
+  #heldDiffLive: string | null = null;
+  #diffSettleQueued = false;
+  /** Advances on disconnect and controller disposal: older async work does nothing */
+  #workEpoch = 0;
+  #disposed = false;
+  /** Images whose animation / media-kind inspection has not finished (restarted on reconnect) */
+  readonly #inflightInspections = new Set<ResolvedImage>();
   /** Wipe grip drag: the committed (painted) value at its start, for cancellation */
   #wipeGestureStart: number | null = null;
 
@@ -365,6 +395,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onDiffGainChange: (val) => {
         this.#requestSliderChange('gain', Math.round(clamp(val, 1, 10)));
       },
+      onMeasureAgain: () => this.#measureAgain(),
       onDiffInvertChange: () => {
         if (!this.#guardFrameReplacement()) return;
         this.#state.diffInvert = !this.#state.diffInvert;
@@ -645,8 +676,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
       },
       onWarpCornerFocus: (corner) => this.#ensureWarpCornerVisible(corner, true),
       onDraggingChange: (dragging) => {
+        const was = this.#isDragging;
         this.#isDragging = dragging;
         this.#syncCustomStates();
+        if (was && !dragging) this.#queueDiffSettle();
       },
       onOpenHelp: () => this.#toolbar.openShortcutsDialog(),
       onWipeGestureStart: () => {
@@ -667,6 +700,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onWipeTap: (pct) => this.#requestSliderChange('wipe', pct),
       onWipeRequest: (pct) => this.#requestSliderChange('wipe', pct),
       getWipeRequested: () => this.#wipeHeld ?? this.#state.wipe,
+      getWipeContextToken: () => this.#wipeContextToken,
     });
   }
 
@@ -686,7 +720,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (this.#programmaticImages === null) {
       this.#syncFromSlot(false);
     } else {
-      this.#invalidateAndScheduleDiffMetrics();
+      // Inspections a disconnect interrupted restart in this epoch
+      this.#inspectAnimationsForDataset();
+      this.#invalidateAndScheduleDiffMetrics(true);
       this.#render();
     }
   }
@@ -739,6 +775,26 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     for (const key of [...this.#deferredSliderTimers.keys()]) this.#cancelDeferredSlider(key);
     this.#cancelDeferredPan();
+    this.#advanceWorkEpoch();
+  }
+
+  /**
+   * Disconnect and controller disposal end all pending work: older timers and async completions
+   * check the epoch. Unfinished source inspections are released so a reconnect restarts them.
+   */
+  #advanceWorkEpoch(): void {
+    this.#workEpoch += 1;
+    if (this.#diffTimer !== null) {
+      clearTimeout(this.#diffTimer);
+      this.#diffTimer = null;
+    }
+    this.#heldDiffOutcome = null;
+    this.#heldDiffLive = null;
+    for (const img of this.#inflightInspections) {
+      img.kindCheckedSrc = undefined;
+      if (typeof img.authorAnimated !== 'boolean') img.animatedCheckedSrc = undefined;
+    }
+    this.#inflightInspections.clear();
   }
 
   public attributeChangedCallback(
@@ -925,6 +981,22 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#reclampPan();
     this.#reflectAttribute('fade', String(parsed));
     this.#render();
+  }
+
+  /**
+   * Opt-in (`measure-diff`): publish every settled Difference measurement as `y11n-diff-change`.
+   * Nothing is measured outside Difference.
+   */
+  public get measureDiff(): boolean {
+    return this.#measureDiff;
+  }
+  public set measureDiff(value: boolean) {
+    this.toggleAttribute('measure-diff', Boolean(value));
+  }
+
+  /** The latest `y11n-diff-change` detail (frozen), or null before the first or while off */
+  public get diffSummary(): DiffChangeDetail | null {
+    return this.#diffPublication.summary;
   }
 
   /** Wipe divider position: a percentage (1–99) of the stage width, Base on the left */
@@ -1363,6 +1435,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
       case 'label':
         this.#state.accessibleLabel = value?.trim() || 'Image comparison';
         break;
+      case 'measure-diff': {
+        const on = value !== null && value !== 'false';
+        if (on === this.#measureDiff) break;
+        this.#measureDiff = on;
+        if (on) this.#enableDiffPublication();
+        else this.#publishDiff({ type: 'disable' });
+        break;
+      }
       case 'flash-guard':
         this.#flashGuard = value !== null && value !== 'false';
         if (!this.#flashGuard) {
@@ -1421,7 +1501,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   /** Re-announce the Difference status when the text it carries depends on what just changed */
   #republishDiffStatusIfNeeded(): void {
     if (this.#state.mode === 'difference' && !isFeatureOn(this.#state, 'controls')) {
-      this.#invalidateAndScheduleDiffMetrics();
+      this.#invalidateAndScheduleDiffMetrics(true);
     }
   }
 
@@ -1478,7 +1558,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     // The status region carries the author's Difference description only while controls are off
     if (prev.has('controls') !== disabled.has('controls') && this.#state.mode === 'difference') {
-      this.#invalidateAndScheduleDiffMetrics();
+      this.#invalidateAndScheduleDiffMetrics(true);
     }
 
     if (!isFeatureOn(this.#state, 'crosshair')) {
@@ -1845,7 +1925,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#state.warpError = null;
     this.#state.offsetError = null;
     this.#reclampPan();
-    this.#invalidateAndScheduleDiffMetrics();
+    // Relabelling changes no pixels, but the Difference status names the pair: re-measure it
+    const relabelled =
+      prevImages.length !== resolved.images.length ||
+      prevImages.some((p, i) => p.label !== resolved.images[i]?.label);
+    this.#invalidateAndScheduleDiffMetrics(relabelled);
 
     const totalDroppedInvalid = resolved.droppedInvalidCount + extraDroppedInvalid;
     if (totalDroppedInvalid > 0) {
@@ -1912,6 +1996,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       total: resolved.totalSuppliedCount,
       items: resolved.images.map((i) => [i.id, i.sourceIdentityKey, i.alt, i.label]),
     });
+    // A host reading diffSummary in its y11n-images-change listener never sees the old pair as ready
+    this.#checkDiffInputs();
+    if (this.#datasetVersion !== version) return;
     if (nextSig !== this.#lastImagesChangeSig) {
       this.#lastImagesChangeSig = nextSig;
       const snapshotImages = this.images;
@@ -3793,11 +3880,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const a = this.#state.images[this.#state.activeIndex];
     const b = this.#state.images[this.#state.compareIndex];
     if (!a || !b) return '';
-    // Compact digest so long data:/blob: URLs are never retained as cache keys
-    return compactHash(`${a.requestKey}|${a.currentSrc}|${b.requestKey}|${b.currentSrc}`);
+    // Unordered (Flip keeps the same pair, so it must not miss the cache and hide the map); a
+    // compact digest so long data:/blob: URLs are never retained as cache keys
+    const parts = [`${a.requestKey}|${a.currentSrc}`, `${b.requestKey}|${b.currentSrc}`].sort();
+    return compactHash(parts.join('||'));
   }
 
-  #rememberDiffReadback(key: string, value: 'readable' | 'blocked'): void {
+  #rememberDiffReadback(key: string, value: 'readable' | 'blocked' | 'failed'): void {
     if (!key) return;
     this.#diffReadbackCache.delete(key);
     this.#diffReadbackCache.set(key, value);
@@ -3808,50 +3897,89 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
   }
 
-  #invalidateAndScheduleDiffMetrics(): void {
+  /**
+   * Invalidate Difference's measurement after any input change. A Gain-only change is presentation:
+   * it reuses the stored pixel result and rebuilds only the amplification note (no readback, no
+   * computation, no event), and it never strands a pending computation. `force` re-runs the
+   * current measurement (Retry, "Measure again", republishing an author description).
+   */
+  #invalidateAndScheduleDiffMetrics(force = false): void {
     const nextKey = this.#computeDiffStateKey();
     const nextPixelKey = this.#computeDiffStateKey(false);
-    // Gain-only change: the changed-pixel results stay valid (only the amplification note in the
-    // summary differs), so keep them on screen while re-measuring. Clearing them would hide and
-    // re-show the metrics badge and breakdown, reflowing the toolbar under the dragged Gain thumb.
-    const gainOnly =
-      nextKey !== this.#lastDiffKey &&
-      nextPixelKey === this.#lastDiffPixelKey &&
-      (this.#state.diffPercent !== null || this.#state.diffPercentLabel !== null);
+    const pixelChanged = nextPixelKey !== this.#lastDiffPixelKey;
+    this.#lastDiffKey = nextKey;
     this.#lastDiffPixelKey = nextPixelKey;
-    if (gainOnly) {
-      this.#lastDiffKey = nextKey;
-    } else if (nextKey !== this.#lastDiffKey) {
-      this.#lastDiffKey = nextKey;
-      this.#state.diffPercent = null;
-      this.#state.diffPercentLabel = null;
-      this.#state.diffUnavailableReason = null;
-      this.#state.diffSpatialSummary = null;
-      this.#state.diffRegions = [];
-      // Preserve cached readback eligibility across Gain/transform changes so CORS notice never blinks out
-      const pairKey = this.#getDiffPairReadbackKey();
-      const cachedReadback = pairKey ? this.#diffReadbackCache.get(pairKey) : undefined;
-      this.#state.diffReadbackState = cachedReadback ?? 'pending';
-      this.#state.diffCorsBlocked = this.#state.diffReadbackState === 'blocked';
-      if (this.#state.diffCorsBlocked) {
-        this.#state.diffUnavailableReason = 'Cross-origin (CORS or diff-description required)';
-      }
+    const st = this.#state;
 
-      // Explicitly clear or replace obsolete Difference status whenever pair/state changes (WCAG 4.1.3)
-      if (this.#state.mode !== 'difference' || !canCompare(this.#state)) {
-        this.#diffStatusLive.textContent = '';
-      } else {
-        const a = this.#state.images[this.#state.activeIndex];
-        const b = this.#state.images[this.#state.compareIndex];
-        const pairLabel = `${a?.label ?? 'Base'} vs ${b?.label ?? 'Compare'}`;
-        if (a?.status === 'error' || b?.status === 'error') {
-          this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.${this.#hiddenAuthorDiffText(' ')}`;
-        } else if (!this.#state.diffCorsBlocked) {
-          this.#diffStatusLive.textContent = '';
-        }
+    if (!pixelChanged && !force) {
+      const cached = this.#lastDiffResult;
+      if (cached && cached.summaryCore !== null && st.diffSpatialSummary !== null) {
+        st.diffSpatialSummary = cached.percentChanged !== null && cached.changedPixelCount > 0
+          ? `${cached.summaryCore}${formatGainNote(st.diffGain, cached.maxChannelDelta)}`
+          : cached.summaryCore;
+      }
+      // Nothing settled and nothing pending yet (e.g. first entry): measure
+      if (this.#diffTimer === null && !this.#hasSettledDiff()) this.#scheduleDiffMetrics();
+      return;
+    }
+
+    this.#lastDiffResult = null;
+    this.#heldDiffOutcome = null;
+    st.diffPercent = null;
+    st.diffPercentLabel = null;
+    st.diffUnavailableReason = null;
+    st.diffSpatialSummary = null;
+    st.diffRegions = [];
+    // Preserve cached readback eligibility across transform changes so the CORS notice never blinks out
+    const pairKey = this.#getDiffPairReadbackKey();
+    const cachedReadback = pairKey ? this.#diffReadbackCache.get(pairKey) : undefined;
+    st.diffReadbackState = force && cachedReadback === 'failed' ? 'pending' : (cachedReadback ?? 'pending');
+    st.diffCorsBlocked = st.diffReadbackState === 'blocked';
+    if (st.diffCorsBlocked) {
+      st.diffUnavailableReason = 'Cross-origin (CORS or diff-description required)';
+    } else if (st.diffReadbackState === 'failed') {
+      st.diffUnavailableReason = 'Difference could not read the image pixels in this browser.';
+    }
+
+    // Explicitly clear or replace obsolete Difference status whenever pair/state changes (WCAG 4.1.3)
+    if (st.mode !== 'difference') {
+      this.#writeDiffLive('');
+    } else if (!canCompare(st)) {
+      this.#writeDiffLive('Difference needs at least two images.');
+    } else {
+      const a = st.images[st.activeIndex];
+      const b = st.images[st.compareIndex];
+      const pairLabel = `${a?.label ?? 'Base'} vs ${b?.label ?? 'Compare'}`;
+      if (a?.status === 'error' || b?.status === 'error') {
+        this.#writeDiffLive(`Difference ${pairLabel}: unavailable because an image failed to load.${this.#hiddenAuthorDiffText(' ')}`);
+      } else if (!st.diffCorsBlocked && st.diffReadbackState !== 'failed') {
+        this.#writeDiffLive('');
       }
     }
     this.#scheduleDiffMetrics();
+  }
+
+  /** A settled result (or terminal state) exists for the current Difference inputs */
+  #hasSettledDiff(): boolean {
+    const st = this.#state;
+    return (
+      st.diffPercent !== null ||
+      st.diffPercentLabel !== null ||
+      st.diffUnavailableReason !== null
+    );
+  }
+
+  /**
+   * Difference status for assistive technology. Never written during a drag: the last text is
+   * held and spoken after the drag settles (provisional values are an accessibility defect).
+   */
+  #writeDiffLive(text: string): void {
+    if (this.#isDragging) {
+      this.#heldDiffLive = text;
+      return;
+    }
+    this.#heldDiffLive = null;
+    this.#diffStatusLive.textContent = text;
   }
 
   #scheduleDiffMetrics(): void {
@@ -3859,100 +3987,275 @@ export class Y11nImageCompare extends BaseHTMLElement {
       clearTimeout(this.#diffTimer);
       this.#diffTimer = null;
     }
-    if (this.#state.mode !== 'difference' || !canCompare(this.#state)) {
-      this.#diffStatusLive.textContent = '';
+    if (this.#disposed || !this.isConnected) return;
+    if (this.#state.mode !== 'difference') {
+      this.#writeDiffLive('');
       return;
     }
-    const scheduledKey = this.#computeDiffStateKey();
+    if (!canCompare(this.#state)) {
+      this.#writeDiffLive(this.#state.images.length > 0 ? 'Difference needs at least two images.' : '');
+      return;
+    }
+    // Keyed without Gain: a Gain change never strands a pending computation
+    const scheduledKey = this.#computeDiffStateKey(false);
     const pairKey = this.#getDiffPairReadbackKey();
+    const epoch = this.#workEpoch;
     this.#diffTimer = setTimeout(() => {
       this.#diffTimer = null;
+      if (epoch !== this.#workEpoch || this.#disposed) return;
       if (this.#state.mode !== 'difference' || !canCompare(this.#state)) {
-        this.#diffStatusLive.textContent = '';
+        this.#writeDiffLive('');
         return;
       }
-      if (this.#computeDiffStateKey() !== scheduledKey) return;
-
-      // Use the exact pixels on screen (frozen still-frame canvas for animated sources)
-      const imgA = this.#renderer.getDiffSourceElement(this.#state.activeIndex, 'difference');
-      const imgB = this.#renderer.getDiffSourceElement(this.#state.compareIndex, 'difference');
-      const resolvedA = this.#state.images[this.#state.activeIndex];
-      const resolvedB = this.#state.images[this.#state.compareIndex];
-      const pairLabel = `${resolvedA?.label ?? 'Base'} vs ${resolvedB?.label ?? 'Compare'}`;
-      if (resolvedA?.status === 'error' || resolvedB?.status === 'error') {
-        this.#state.diffUnavailableReason = 'Difference unavailable because an image failed to load.';
-        this.#toolbar.sync(this.#state);
-        this.#diffStatusLive.textContent = `Difference ${pairLabel}: unavailable because an image failed to load.${this.#hiddenAuthorDiffText(' ')}`;
-        return;
-      }
-      const ref = computeReferenceDimensions(
-        this.#state.images,
-        this.#state.fitReference,
-        geometryReferenceIndex(this.#state),
-      );
-      const placementA = resolvedA
-        ? computeImagePlacement(
-            resolvedA.naturalWidth || ref.width,
-            resolvedA.naturalHeight || ref.height,
-            ref,
-            this.#state.fit,
-            this.#state.anchor,
-            getImageOffset(this.#state, this.#state.activeIndex),
-            getImageWarp(this.#state, this.#state.activeIndex),
-          )
-        : undefined;
-      const placementB = resolvedB
-        ? computeImagePlacement(
-            resolvedB.naturalWidth || ref.width,
-            resolvedB.naturalHeight || ref.height,
-            ref,
-            this.#state.fit,
-            this.#state.anchor,
-            getImageOffset(this.#state, this.#state.compareIndex),
-            getImageWarp(this.#state, this.#state.compareIndex),
-          )
-        : undefined;
-      const result = computePixelDiffMetrics(
-        imgA,
-        imgB,
-        ref,
-        placementA,
-        placementB,
-        this.#state.diffGain,
-        this.#state.crispPixels,
-        this.#diffDisplayScale(),
-        this.#isVectorPair(),
-      );
-      if (this.#computeDiffStateKey() !== scheduledKey) return;
-
-      const prevReadbackState = this.#state.diffReadbackState;
-      this.#state.diffPercent = result.percentChanged;
-      this.#state.diffPercentLabel = result.percentLabel;
-      this.#state.diffUnavailableReason = result.unavailableReason;
-      this.#state.diffCorsBlocked = result.corsBlocked;
-      if (result.corsBlocked) {
-        this.#state.diffReadbackState = 'blocked';
-        this.#rememberDiffReadback(pairKey, 'blocked');
-      } else if (result.totalPixelCount > 0) {
-        this.#state.diffReadbackState = 'readable';
-        this.#rememberDiffReadback(pairKey, 'readable');
-      }
-      this.#state.diffSpatialSummary = result.spatialSummary;
-      this.#state.diffRegions = result.regions;
-      if (prevReadbackState !== this.#state.diffReadbackState) {
-        this.#renderer.render(this.#state);
-      }
-      this.#toolbar.sync(this.#state);
-
-      // Publish settled Difference result into its dedicated persistent polite status region (WCAG 4.1.3)
-      // With `no-controls` the on-screen breakdown (and the author's description in it) is gone:
-      // the status region then carries the author's text equivalent too (WCAG 1.1.1)
-      const authorDesc = this.#hiddenAuthorDiffText();
-      const detail = authorDesc
-        ? [authorDesc, result.spatialSummary].filter(Boolean).join(' ')
-        : result.spatialSummary || result.unavailableReason || '';
-      this.#diffStatusLive.textContent = detail ? `Difference ${pairLabel}: ${detail}` : '';
+      if (this.#computeDiffStateKey(false) !== scheduledKey) return;
+      this.#runDiffComputation(scheduledKey, pairKey);
     }, 60);
+  }
+
+  #runDiffComputation(scheduledKey: string, pairKey: string): void {
+    const st = this.#state;
+    // Measure the decoded source selected for the map (frozen still-frame canvas for animated
+    // sources), never pixels that must already be painted
+    const imgA = this.#renderer.getDiffSourceElement(st.activeIndex, 'difference');
+    const imgB = this.#renderer.getDiffSourceElement(st.compareIndex, 'difference');
+    const resolvedA = st.images[st.activeIndex];
+    const resolvedB = st.images[st.compareIndex];
+    const pairLabel = `${resolvedA?.label ?? 'Base'} vs ${resolvedB?.label ?? 'Compare'}`;
+    if (resolvedA?.status === 'error' || resolvedB?.status === 'error') {
+      st.diffUnavailableReason = 'Difference unavailable because an image failed to load.';
+      this.#toolbar.sync(st);
+      const text = `Difference ${pairLabel}: unavailable because an image failed to load.${this.#hiddenAuthorDiffText(' ')}`;
+      this.#settleDiff(scheduledKey, this.#diffOutcome('unavailable', null, 'load-failed'), text);
+      return;
+    }
+    const ref = computeReferenceDimensions(st.images, st.fitReference, geometryReferenceIndex(st));
+    const placement = (img: ResolvedImage | undefined, idx: number) =>
+      img
+        ? computeImagePlacement(
+            img.naturalWidth || ref.width,
+            img.naturalHeight || ref.height,
+            ref,
+            st.fit,
+            st.anchor,
+            getImageOffset(st, idx),
+            getImageWarp(st, idx),
+          )
+        : undefined;
+    const result = computePixelDiffMetrics(
+      imgA,
+      imgB,
+      ref,
+      placement(resolvedA, st.activeIndex),
+      placement(resolvedB, st.compareIndex),
+      st.diffGain,
+      st.crispPixels,
+      this.#diffDisplayScale(),
+      this.#isVectorPair(),
+    );
+    if (this.#computeDiffStateKey(false) !== scheduledKey) return;
+    // A source still decoding is pending: nothing is published and the previous summary stands
+    if (result.pending) return;
+
+    const prevReadbackState = st.diffReadbackState;
+    this.#lastDiffResult = result;
+    st.diffPercent = result.percentChanged;
+    st.diffPercentLabel = result.percentLabel;
+    st.diffUnavailableReason = result.unavailableReason;
+    st.diffCorsBlocked = result.corsBlocked;
+    if (result.failure === 'cors') {
+      st.diffReadbackState = 'blocked';
+      this.#rememberDiffReadback(pairKey, 'blocked');
+    } else if (result.failure === 'readback') {
+      st.diffReadbackState = 'failed';
+      this.#rememberDiffReadback(pairKey, 'failed');
+    } else if (result.totalPixelCount > 0) {
+      st.diffReadbackState = 'readable';
+      this.#rememberDiffReadback(pairKey, 'readable');
+    }
+    st.diffSpatialSummary = result.spatialSummary;
+    st.diffRegions = result.regions;
+    if (prevReadbackState !== st.diffReadbackState) {
+      this.#renderer.render(st);
+    }
+    this.#toolbar.sync(st);
+
+    // Publish the settled result into its persistent polite status region (WCAG 4.1.3). With
+    // `no-controls` the on-screen breakdown (and the author's description in it) is gone: the
+    // status region then carries the author's text equivalent and the legend too (WCAG 1.1.1)
+    const authorDesc = this.#hiddenAuthorDiffText();
+    let detail = authorDesc
+      ? [authorDesc, result.spatialSummary].filter(Boolean).join(' ')
+      : result.spatialSummary || result.unavailableReason || '';
+    if (detail && !isFeatureOn(st, 'controls') && result.failure === null) {
+      detail = `${detail} ${diffLegendText(st.diffInvert)}`;
+    }
+    const text = detail ? `Difference ${pairLabel}: ${detail}` : '';
+    const outcome =
+      result.failure === 'cors'
+        ? this.#diffOutcome('unavailable', null, 'cors-blocked')
+        : result.failure === 'readback'
+          ? this.#diffOutcome('unavailable', null, 'readback-failed')
+          : this.#diffOutcome('ready', result, null);
+    this.#settleDiff(scheduledKey, outcome, text);
+  }
+
+  #diffOutcome(
+    status: 'ready' | 'unavailable',
+    result: DiffMetricsResult | null,
+    reason: DiffUnavailableReason | null,
+  ): DiffOutcome {
+    const st = this.#state;
+    return {
+      signature: this.#diffSignature(),
+      status,
+      percentChanged: result ? (result.percentChanged ?? (result.inconclusive ? 0 : null)) : null,
+      label: result?.percentLabel ?? null,
+      sampled: result?.sampled ?? false,
+      inconclusive: result?.inconclusive ?? false,
+      reason,
+      baseIndex: canCompare(st) ? st.activeIndex : null,
+      compareIndex: canCompare(st) ? st.compareIndex : null,
+    };
+  }
+
+  /** Delivers a settled outcome now, or holds it until the drag in progress ends */
+  #settleDiff(pixelKey: string, outcome: DiffOutcome, liveText: string): void {
+    if (this.#isDragging) {
+      this.#heldDiffOutcome = { pixelKey, outcome, liveText };
+      return;
+    }
+    this.#heldDiffOutcome = null;
+    this.#writeDiffLive(liveText);
+    this.#publishDiff({ type: 'outcome', outcome });
+  }
+
+  /**
+   * After a drag ends (rollback, mode or dataset changes and their events included), in a
+   * microtask: deliver a held result whose inputs still match, else let the pending computation
+   * deliver, else flush the held status text.
+   */
+  #queueDiffSettle(): void {
+    if (this.#diffSettleQueued) return;
+    this.#diffSettleQueued = true;
+    const epoch = this.#workEpoch;
+    queueMicrotask(() => {
+      this.#diffSettleQueued = false;
+      if (epoch !== this.#workEpoch || this.#isDragging) return;
+      const held = this.#heldDiffOutcome;
+      this.#heldDiffOutcome = null;
+      if (
+        held &&
+        this.#state.mode === 'difference' &&
+        canCompare(this.#state) &&
+        held.pixelKey === this.#computeDiffStateKey(false)
+      ) {
+        this.#heldDiffLive = null;
+        this.#diffStatusLive.textContent = held.liveText;
+        this.#publishDiff({ type: 'outcome', outcome: { ...held.outcome, signature: this.#diffSignature() } });
+        return;
+      }
+      if (this.#state.mode === 'difference' && this.#diffTimer !== null) return;
+      if (this.#heldDiffLive !== null) {
+        const text = this.#heldDiffLive;
+        this.#heldDiffLive = null;
+        this.#diffStatusLive.textContent = text;
+      }
+    });
+  }
+
+  /** Runs a publication transition and dispatches what it returns */
+  #publishDiff(event: DiffPublicationEvent): void {
+    if (!this.#measureDiff && event.type !== 'disable') return;
+    const { state, publish } = diffPublicationTransition(this.#diffPublication, event);
+    this.#diffPublication = state;
+    if (publish) this.#dispatch('y11n-diff-change', publish);
+  }
+
+  /** Turning `measure-diff` on: a settled Difference result for the current inputs is published once */
+  #enableDiffPublication(): void {
+    const st = this.#state;
+    const cached =
+      st.mode === 'difference' &&
+      canCompare(st) &&
+      this.#diffTimer === null &&
+      this.#lastDiffKey === this.#computeDiffStateKey()
+        ? this.#cachedDiffOutcome()
+        : null;
+    this.#publishDiff({ type: 'enable', cached });
+  }
+
+  #cachedDiffOutcome(): DiffOutcome | null {
+    const st = this.#state;
+    const a = st.images[st.activeIndex];
+    const b = st.images[st.compareIndex];
+    if (a?.status === 'error' || b?.status === 'error') return this.#diffOutcome('unavailable', null, 'load-failed');
+    if (st.diffReadbackState === 'blocked') return this.#diffOutcome('unavailable', null, 'cors-blocked');
+    if (st.diffReadbackState === 'failed') return this.#diffOutcome('unavailable', null, 'readback-failed');
+    const r = this.#lastDiffResult;
+    return r && r.failure === null && !r.pending ? this.#diffOutcome('ready', r, null) : null;
+  }
+
+  /**
+   * Staleness signature of the committed inputs a measurement describes: the pair, the sources
+   * (compact tokens: request generation and load revision), the effective reference box, fit,
+   * anchor, offsets, warps (a warp drag's preview is replaced by its committed quad) and Crisp.
+   * Not Gain, the mode or the display scale.
+   */
+  #diffSignature(): string {
+    const st = this.#state;
+    if (!canCompare(st)) return `n:${st.images.length}`;
+    const ref = computeReferenceDimensions(st.images, st.fitReference, geometryReferenceIndex(st));
+    const snap = this.#warpDragSnapshot;
+    const committedWarp = (idx: number): Quad | null =>
+      snap && snap.targetIndex === idx ? (snap.prevQuad ?? null) : (getImageWarp(st, idx) ?? null);
+    const token = (img: ResolvedImage | undefined) =>
+      img ? `${img.generation}.${img.loadRevision}.${img.status}.${img.naturalWidth}x${img.naturalHeight}` : '-';
+    const a = st.activeIndex;
+    const b = st.compareIndex;
+    return JSON.stringify([
+      a,
+      b,
+      token(st.images[a]),
+      token(st.images[b]),
+      ref.width,
+      ref.height,
+      st.fit,
+      st.anchor,
+      getImageOffset(st, a),
+      getImageOffset(st, b),
+      committedWarp(a),
+      committedWarp(b),
+      st.crispPixels,
+    ]);
+  }
+
+  /**
+   * Notification boundary: compare the committed inputs with the published summary (stale once on
+   * the first mismatch), and report a pair that dropped below two images. Committed changes are
+   * published even mid-drag; only preview results wait.
+   */
+  #checkDiffInputs(): void {
+    if (!this.#measureDiff) return;
+    const st = this.#state;
+    if (!canCompare(st)) {
+      if (this.#diffPublication.summary !== null || st.mode === 'difference') {
+        this.#publishDiff({ type: 'too-few', signature: this.#diffSignature() });
+      }
+      return;
+    }
+    const summary = this.#diffPublication.summary;
+    if (summary === null || summary.status === 'stale') return;
+    this.#publishDiff({ type: 'inputs', signature: this.#diffSignature() });
+  }
+
+  /** "Measure again" after a readback failure: forget the failure for this pair and re-measure */
+  #measureAgain(): void {
+    const pairKey = this.#getDiffPairReadbackKey();
+    if (pairKey) this.#diffReadbackCache.delete(pairKey);
+    this.#state.diffReadbackState = 'pending';
+    this.#invalidateAndScheduleDiffMetrics(true);
+    this.#render();
+    this.#announce('Measuring the difference again');
   }
 
   #updateDatasetStatus(message: string): void {
@@ -3993,6 +4296,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #lastWipeContext = '';
+  #wipeContextToken = 0;
 
   #render(): void {
     // Leaving Wipe, another pair, new sources or a failed side: drop deferred Wipe work first
@@ -4001,11 +4305,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const b = st.images[st.compareIndex];
     const wipeContext =
       st.mode === 'wipe' && canCompare(st)
-        ? `${st.activeIndex}|${st.compareIndex}|${a?.sourceIdentityKey}|${b?.sourceIdentityKey}|${a?.status === 'error' || b?.status === 'error'}`
+        ? `${st.activeIndex}|${st.compareIndex}|${a?.sourceIdentityKey}|${b?.sourceIdentityKey}|${a?.status === 'loaded' && b?.status === 'loaded'}`
         : '';
     if (wipeContext !== this.#lastWipeContext) {
       if (this.#lastWipeContext !== '') this.#dropWipeWork();
       this.#lastWipeContext = wipeContext;
+      this.#wipeContextToken += 1;
     }
     const hadFocus = this.#hasFocusInside();
     this.#toolbar.syncLayoutPanels(this.#state);
@@ -4020,6 +4325,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#syncCustomStates();
     this.#guardFocusedWarpHandle();
     this.#repairFocus(hadFocus);
+    this.#checkDiffInputs();
   }
 
   #announce(message: string): void {
@@ -4088,6 +4394,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   /** @internal Cleans up pointer & toolbar listeners when needed. */
   public destroyControllers(): void {
+    this.#disposed = true;
+    for (const key of [...this.#deferredSliderTimers.keys()]) this.#cancelDeferredSlider(key);
+    this.#cancelDeferredPan();
+    this.#advanceWorkEpoch();
     this.#pointer.dispose();
     this.#toolbar.dispose();
   }

@@ -1,4 +1,5 @@
 import { addPart } from '../core/dom-utils';
+import { diffLegendText } from '../core/diff-metrics';
 import { createDefaultQuad } from '../core/homography';
 import {
   computeFadePairOpacities,
@@ -147,6 +148,8 @@ export class StageRenderer {
   private corsNoticeText!: HTMLParagraphElement;
   /** Wipe value the user asked for while the flash guard defers it (the range shows it first) */
   private wipeHeld: number | null = null;
+  /** Where focus went when a loading side made the focused divider inert (restored when it settles) */
+  private wipeFocusDisplacedTo: Element | null = null;
 
   // Persistent DOM pools to avoid recreating <img> nodes or losing focus
   private readonly sbsPanes: PaneRecord[] = [];
@@ -1375,20 +1378,14 @@ export class StageRenderer {
     this.renderDiffStageLegend(state, diffVis.hideCameraVisual);
   }
 
-  /** The legend Difference shows in its panel and, under `no-controls`, on the stage */
-  public static diffLegendText(invert: boolean): string {
-    return invert
-      ? 'White: no difference. Any other colour: the images differ there.'
-      : 'Black: no difference. Any other colour: the images differ there.';
-  }
-
   private renderDiffStageLegend(state: CompareState, mapHidden: boolean): void {
     const show = state.mode === 'difference' && !isFeatureOn(state, 'controls') && !mapHidden;
     this.diffStageLegend.hidden = !show;
-    if (show) this.diffStageLegend.textContent = StageRenderer.diffLegendText(state.diffInvert);
+    if (show) this.diffStageLegend.textContent = diffLegendText(state.diffInvert);
   }
 
   private hideWipeUi(): void {
+    this.wipeFocusDisplacedTo = null;
     if (this.wipeUi.hidden) return;
     this.hideSafely(this.wipeUi);
   }
@@ -1412,27 +1409,51 @@ export class StageRenderer {
     if (this.wipeRange.value !== String(requested)) this.wipeRange.value = String(requested);
     const base = state.images[state.activeIndex];
     const compare = state.images[state.compareIndex];
+    // Names which image is on which side (the visible side labels are presentation only)
     this.wipeRange.setAttribute(
       'aria-valuetext',
       `Base ${requested}%, Compare ${100 - requested}%`,
     );
+    this.wipeRange.setAttribute(
+      'aria-description',
+      `Base on the left: ${base?.label ?? 'none'}. Compare on the right: ${compare?.label ?? 'none'}.`,
+    );
 
-    // A failed side leaves nothing to compare: the divider is inert (disabled, so the value cannot
-    // change either), and its description is the failure
+    // A failed (or still loading, e.g. retrying) side leaves nothing to compare: the divider is
+    // inert (disabled, so the value cannot change either), and its description says why
     const failed = base?.status === 'error' || compare?.status === 'error';
-    if (failed && !this.wipeRange.disabled) {
-      if (this.shadow.activeElement === this.wipeRange) {
-        const retry = this.getStageRetryButton();
-        if (retry) retry.focus();
-        else this.callbacks.onPreserveFocus(this.wipeRange);
+    const unready = failed || base?.status !== 'loaded' || compare?.status !== 'loaded';
+    const focusRetry = (): void => {
+      const retry = this.getStageRetryButton();
+      if (retry) retry.focus();
+      else this.callbacks.onPreserveFocus(this.wipeRange);
+    };
+    // Focus parked while a side loaded: send it to Retry if the load failed, back to the divider
+    // if it succeeded (only if the user has not moved it since)
+    const displaced = this.wipeFocusDisplacedTo;
+    if (displaced && (failed || !unready)) {
+      this.wipeFocusDisplacedTo = null;
+      if (this.shadow.activeElement === displaced) {
+        if (failed) focusRetry();
+        else {
+          this.wipeRange.disabled = false;
+          this.wipeRange.focus();
+        }
       }
     }
-    this.wipeRange.disabled = failed;
+    if (failed && !this.wipeRange.disabled && this.shadow.activeElement === this.wipeRange) {
+      focusRetry();
+    }
+    if (unready && !failed && !this.wipeRange.disabled && this.shadow.activeElement === this.wipeRange) {
+      this.callbacks.onPreserveFocus(this.wipeRange);
+      this.wipeFocusDisplacedTo = this.shadow.activeElement;
+    }
+    this.wipeRange.disabled = unready;
     if (failed) {
       const names = [base, compare].filter((img) => img?.status === 'error').map((img) => img!.label);
-      this.wipeRange.setAttribute('aria-description', `Unavailable: failed to load ${names.join(' and ')}`);
-    } else {
-      this.wipeRange.removeAttribute('aria-description');
+      this.wipeRange.setAttribute('aria-description', `Unavailable: failed to load ${names.join(' and ')}.`);
+    } else if (unready) {
+      this.wipeRange.setAttribute('aria-description', 'Unavailable while the images load.');
     }
 
     const showLabels = state.showLabels && isFeatureOn(state, 'labels');

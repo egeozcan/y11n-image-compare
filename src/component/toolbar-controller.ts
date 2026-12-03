@@ -1,5 +1,6 @@
 import { addPart, closestInShadow, isElementNode, syncStateParts } from '../core/dom-utils';
 import { createDefaultQuad } from '../core/homography';
+import { diffLegendText } from '../core/diff-metrics';
 import { computeFadeSequence, computeReferenceDimensions } from '../core/math';
 import {
   canCompare,
@@ -78,6 +79,8 @@ export interface ToolbarCallbacks {
   onOnionLayerToggle: (index: number, visible: boolean) => void;
   onDiffGainChange: (value: number) => void;
   onDiffInvertChange: () => void;
+  /** Difference: re-measure after a readback failure */
+  onMeasureAgain: () => void;
   onCrosshairToggle: () => void;
   onKeyboardCrosshairToggle: () => void;
   onCrispToggle: () => void;
@@ -163,6 +166,8 @@ export class ToolbarController {
   private readonly diffValue: HTMLSpanElement;
   private readonly diffInvertBtn: HTMLButtonElement;
   private readonly diffMetricsBadge: HTMLSpanElement;
+  private readonly measureAgainBtn: HTMLButtonElement;
+  private readonly diffLegend: HTMLParagraphElement;
   private readonly diffSummaryDetails: HTMLDetailsElement;
   private readonly diffSpatialText: HTMLParagraphElement;
   private readonly diffRegionsTable: HTMLTableElement;
@@ -283,6 +288,8 @@ export class ToolbarController {
     this.diffValue = shadow.querySelector('[data-ref="diff-value"]')!;
     this.diffInvertBtn = shadow.querySelector('[data-ref="diff-invert-btn"]')!;
     this.diffMetricsBadge = shadow.querySelector('[data-ref="diff-metrics"]')!;
+    this.measureAgainBtn = shadow.querySelector('[data-ref="measure-again-btn"]')!;
+    this.diffLegend = shadow.querySelector('[data-ref="diff-legend"]')!;
     this.diffSummaryDetails = shadow.querySelector('[data-ref="diff-summary-details"]')!;
     this.diffSpatialText = shadow.querySelector('[data-ref="diff-spatial-text"]')!;
     this.diffRegionsTable = shadow.querySelector('[data-ref="diff-regions-table"]')!;
@@ -1024,6 +1031,9 @@ export class ToolbarController {
       case 'toggle-diff-invert':
         this.cb.onDiffInvertChange();
         break;
+      case 'measure-again':
+        this.cb.onMeasureAgain();
+        break;
       case 'toggle-crosshair':
         this.cb.onCrosshairToggle();
         break;
@@ -1501,6 +1511,10 @@ export class ToolbarController {
   }
 
   private syncDiffSummary(state: CompareState): void {
+    this.diffLegend.textContent = diffLegendText(state.diffInvert);
+    const failed = state.diffReadbackState === 'failed';
+    if (!failed) this.preserveFocusBeforeHide(this.measureAgainBtn, this.diffInvertBtn);
+    this.measureAgainBtn.hidden = !failed;
     if (state.diffPercentLabel) {
       this.diffMetricsBadge.hidden = false;
       this.diffMetricsBadge.textContent = state.diffPercentLabel.includes('inconclusive')

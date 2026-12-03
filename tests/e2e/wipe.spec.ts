@@ -289,4 +289,67 @@ test.describe('<y11n-image-compare> Wipe', () => {
     await page.keyboard.press('ArrowRight');
     await expect(el).toHaveAttribute('wipe', '32');
   });
+
+  test('review: a vertical-only grip drag at the edge does not move the divider', async ({ page }) => {
+    const { el } = await setup(page);
+    await el.evaluate((n) => ((n as El).wipe = 1));
+    const grip = (await el.locator('[data-ref="wipe-handle"]').boundingBox())!;
+    const cx = grip.x + grip.width / 2;
+    const cy = grip.y + grip.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx, cy + 20, { steps: 5 });
+    await page.mouse.up();
+    await expect(el).toHaveAttribute('wipe', '1');
+  });
+
+  test('review: a second contact on the grip cancels a pending stage tap', async ({ page }) => {
+    const { el, viewport } = await setup(page);
+    const vp = (await viewport.boundingBox())!;
+    const grip = (await el.locator('[data-ref="wipe-handle"]').boundingBox())!;
+    await el.evaluate(
+      (node, { tapX, tapY, gx, gy }) => {
+        const sr = (node as HTMLElement).shadowRoot!;
+        const handle = sr.querySelector('[data-ref="wipe-handle"]')!;
+        const stage = sr.querySelector('[data-ref="stage-viewport"]')!;
+        const ev = (t: string, id: number, x: number, y: number, target: Element) =>
+          target.dispatchEvent(
+            new PointerEvent(t, { pointerId: id, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, composed: true, isPrimary: id === 1, button: 0 }),
+          );
+        ev('pointerdown', 1, tapX, tapY, stage);
+        ev('pointerdown', 2, gx, gy, handle);
+        ev('pointerup', 2, gx, gy, handle);
+        ev('pointerup', 1, tapX, tapY, stage);
+      },
+      { tapX: vp.x + vp.width * 0.25, tapY: vp.y + 40, gx: grip.x + grip.width / 2, gy: grip.y + grip.height / 2 },
+    );
+    await page.waitForTimeout(100);
+    expect(await el.evaluate((n) => (n as El).wipe)).toBe(50);
+  });
+
+  test('review: a stage press does not carry over to another pair', async ({ page }) => {
+    const { el, viewport } = await setup(page);
+    await el.evaluate((n) => {
+      const e = n as El;
+      const imgs = e.images as Array<{ src: string; alt: string; label: string }>;
+      e.images = [...imgs, { ...imgs[0]!, label: 'Third', alt: 'Third' }];
+    });
+    const vp = (await viewport.boundingBox())!;
+    await page.mouse.move(vp.x + vp.width * 0.25, vp.y + 40);
+    await page.mouse.down();
+    await el.evaluate((n) => ((n as El).compareIndex = 2));
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    expect(await el.evaluate((n) => (n as El).wipe)).toBe(50);
+  });
+
+  test('review: destroyControllers drops a deferred write', async ({ page }) => {
+    const { el } = await setup(page, { flashGuard: true });
+    await el.locator('[data-ref="wipe-range"]').focus();
+    for (const k of ['End', 'Home', 'End', 'Home', 'End', 'Home', 'End']) await page.keyboard.press(k);
+    const before = await el.getAttribute('wipe');
+    await el.evaluate((n) => (n as unknown as { destroyControllers: () => void }).destroyControllers());
+    await page.waitForTimeout(1300);
+    await expect(el).toHaveAttribute('wipe', before!);
+  });
 });

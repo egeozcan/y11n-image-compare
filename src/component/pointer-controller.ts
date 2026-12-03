@@ -77,6 +77,8 @@ export interface PointerControllerCallbacks {
   onWipeRequest: (pct: number, source: 'key' | 'input') => void;
   /** The value the Wipe range shows (requested, which may be ahead of the painted one) */
   getWipeRequested: () => number;
+  /** Changes whenever Wipe's context (mode, pair, sources, availability) changes */
+  getWipeContextToken: () => number;
 }
 
 interface ActivePointer {
@@ -106,6 +108,8 @@ export class PointerController {
     canPan: boolean;
     /** A tap acts only in the mode the press began in (`modes`/`mode` can change mid-press) */
     startedInMode: CompareMode | null;
+    /** Wipe: a tap acts only on the pair (and context) it began on */
+    wipeContext: number;
   } | null = null;
 
   private pinchStart: {
@@ -136,6 +140,8 @@ export class PointerController {
     pointerId: number;
     startX: number;
     startY: number;
+    /** Divider value at the grab: a drag moves it by the pointer's horizontal travel */
+    startValue: number;
     moved: boolean;
   } | null = null;
   private readonly wipeHandle: HTMLDivElement;
@@ -305,7 +311,12 @@ export class PointerController {
     // The grip owns this gesture: the stage must not start a pan or a tap from it
     e.stopPropagation();
     e.preventDefault();
-    if (this.wipeDrag || this.dragStart || this.pinchStart) return;
+    if (this.wipeDrag) return;
+    if (this.dragStart || this.pinchStart) {
+      // A second contact: the stage's pending tap is no longer a tap, and no grip drag starts
+      if (this.dragStart) this.dragStart.startedInMode = null;
+      return;
+    }
     // Focus the divider control, so Escape reaches a pointer-started drag
     try {
       this.wipeRange.focus({ preventScroll: true });
@@ -317,7 +328,13 @@ export class PointerController {
     } catch {
       // Ignore in synthetic test environments
     }
-    this.wipeDrag = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
+    this.wipeDrag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startValue: this.cb.getWipeRequested(),
+      moved: false,
+    };
     this.cb.onWipeGestureStart();
   };
 
@@ -328,8 +345,17 @@ export class PointerController {
     if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) >= CLICK_MOVE_THRESHOLD_PX) {
       drag.moved = true;
     }
-    if (drag.moved) this.cb.onWipePreview(this.wipePctAt(e.clientX, e.clientY, state));
+    if (drag.moved) this.cb.onWipePreview(this.wipeDragPct(drag, e.clientX, state));
   };
+
+  /** The grip may be clamped away from the divider near the edges: move by travel, not to the pointer */
+  private wipeDragPct(drag: { startX: number; startValue: number }, clientX: number, state: CompareState): number {
+    const rect = this.stageViewport.getBoundingClientRect();
+    const width = this.renderer.getViewportDimensions(state).width;
+    const cssScale = rect.width > 0 ? width / rect.width : 1;
+    const dPct = width > 0 ? (((clientX - drag.startX) * cssScale) / width) * 100 : 0;
+    return Math.min(99, Math.max(1, Math.round(drag.startValue + dPct)));
+  }
 
   private readonly handleWipePointerUp = (e: PointerEvent): void => {
     const drag = this.wipeDrag;
@@ -347,7 +373,7 @@ export class PointerController {
     if (isTap) {
       this.cb.onWipeTap(this.wipePctAt(e.clientX, e.clientY, state));
     } else if (drag.moved) {
-      this.cb.onWipePreview(this.wipePctAt(e.clientX, e.clientY, state));
+      this.cb.onWipePreview(this.wipeDragPct(drag, e.clientX, state));
     }
     this.cb.onWipeGestureCommit();
   };
@@ -546,6 +572,7 @@ export class PointerController {
         // Reserve one-finger vertical touch swipes at Fit for native page scrolling
         canPan: panOn && !(e.pointerType === 'touch' && state.isFit),
         startedInMode: state.mode,
+        wipeContext: this.cb.getWipeContextToken(),
       };
     }
   };
@@ -713,6 +740,7 @@ export class PointerController {
       const withinThreshold =
         Math.hypot(e.clientX - this.dragStart.startX, e.clientY - this.dragStart.startY) < CLICK_MOVE_THRESHOLD_PX;
       const startedIn = this.dragStart.startedInMode;
+      const startedWipeContext = this.dragStart.wipeContext;
       const wasClick =
         e.type === 'pointerup' && !this.dragStart.moved && withinThreshold && releasedInside && startedIn !== null;
 
@@ -722,7 +750,14 @@ export class PointerController {
 
       if (wasClick && canCompare(state) && state.mode === 'toggle' && startedIn === 'toggle') {
         this.cb.onToggleStep(e.shiftKey ? -1 : 1);
-      } else if (wasClick && canCompare(state) && state.mode === 'wipe' && startedIn === 'wipe' && !this.wipeRange.disabled) {
+      } else if (
+        wasClick &&
+        canCompare(state) &&
+        state.mode === 'wipe' &&
+        startedIn === 'wipe' &&
+        startedWipeContext === this.cb.getWipeContextToken() &&
+        !this.wipeRange.disabled
+      ) {
         this.cb.onWipeTap(this.wipePctAt(e.clientX, e.clientY, state));
       }
     }
@@ -745,6 +780,7 @@ export class PointerController {
           moved: true,
           canPan,
           startedInMode: null,
+          wipeContext: -1,
         };
         if (canPan) {
           try {

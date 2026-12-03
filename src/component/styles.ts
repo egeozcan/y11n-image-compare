@@ -1173,9 +1173,12 @@ input[type="range"]:focus-visible {
 }
 
 /* Visually hidden, but with the grip's geometry so it stays reachable and announces in place */
-.wipe-range {
+.wipe-ui .wipe-range {
   position: absolute;
   top: 50%;
+  inline-size: 44px;
+  block-size: 44px;
+  min-inline-size: 0;
   width: 44px;
   height: 44px;
   margin: 0;
@@ -1193,6 +1196,8 @@ input[type="range"]:focus-visible {
 }
 
 .wipe-range:disabled + .wipe-handle {
+  /* Inert: never in front of a Retry button */
+  pointer-events: none;
   cursor: not-allowed;
   opacity: 0.5;
 }

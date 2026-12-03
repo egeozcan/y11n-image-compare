@@ -28,6 +28,38 @@ export interface DiffMetricsResult {
   unavailableReason: string | null;
   spatialSummary: string | null;
   regions: DiffRegionSummary[];
+  /** A source was not decoded yet: nothing was measured (not a failure) */
+  pending: boolean;
+  /** Why nothing could be measured: a real SecurityError (taint), or any other readback/context failure */
+  failure: 'cors' | 'readback' | null;
+  /** The comparison ran on a downsampled or sampled grid */
+  sampled: boolean;
+  /** A sampled comparison found no difference: finer differences may remain */
+  inconclusive: boolean;
+  /** Largest per-channel difference (0–255); with `summaryCore`, rebuilds the Gain note without re-measuring */
+  maxChannelDelta: number;
+  /** `spatialSummary` without the Gain-dependent note */
+  summaryCore: string | null;
+}
+
+/** The Gain-dependent tail of the spatial summary (presentation only: Gain never changes which pixels differ) */
+export function formatGainNote(diffGain: number, maxChannelDelta: number): string {
+  if (maxChannelDelta <= 0) return '';
+  return diffGain > 1
+    ? ` Max channel delta ${maxChannelDelta}/255 (amplified ${diffGain}×).`
+    : ` Max channel delta ${maxChannelDelta}/255.`;
+}
+
+/** One-line legend for the Difference map (it ranks nothing by brightness) */
+export function diffLegendText(invert: boolean): string {
+  return invert
+    ? 'White: no difference. Any other colour: the images differ there.'
+    : 'Black: no difference. Any other colour: the images differ there.';
+}
+
+/** True for a canvas taint (cross-origin) error, as opposed to any other readback failure */
+function isSecurityError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'SecurityError';
 }
 
 function formatOverallPercent(changed: number, total: number): { value: number; label: string } {
@@ -432,6 +464,12 @@ export function computePixelDiffMetrics(
     unavailableReason: null,
     spatialSummary: null,
     regions: [],
+    pending: true,
+    failure: null,
+    sampled: false,
+    inconclusive: false,
+    maxChannelDelta: 0,
+    summaryCore: null,
   };
 
   const blocked = (reason: string): DiffMetricsResult => ({
@@ -443,6 +481,19 @@ export function computePixelDiffMetrics(
     unavailableReason: reason,
     spatialSummary: null,
     regions: [],
+    pending: false,
+    failure: 'cors',
+    sampled: false,
+    inconclusive: false,
+    maxChannelDelta: 0,
+    summaryCore: null,
+  });
+
+  // Any readback or context failure that is not a canvas taint: terminal, but not CORS
+  const readbackFailed = (): DiffMetricsResult => ({
+    ...blocked('Difference could not read the image pixels in this browser.'),
+    corsBlocked: false,
+    failure: 'readback',
   });
 
   if (!imgA || !imgB) return empty;
@@ -453,7 +504,7 @@ export function computePixelDiffMetrics(
   }
 
   if (typeof document === 'undefined') {
-    return blocked('Canvas 2D readback unavailable (diff-description required)');
+    return readbackFailed();
   }
 
   try {
@@ -543,7 +594,7 @@ export function computePixelDiffMetrics(
       // Sampled warps that could not cover every source texel are approximate, never definitive
       if (warpSampling.undersampled) wasDownsampled = true;
       if (!dataA || !dataB) {
-        return blocked('Canvas 2D readback unavailable (diff-description required)');
+        return readbackFailed();
       }
       for (let y = 0; y < height; y++) {
         const row = Math.min(2, Math.floor((y * 3) / height));
@@ -571,7 +622,7 @@ export function computePixelDiffMetrics(
       const ctxA = canvasA.getContext('2d', { willReadFrequently: true });
       const ctxB = canvasB.getContext('2d', { willReadFrequently: true });
       if (!ctxA || !ctxB) {
-        return blocked('Canvas 2D readback unavailable (diff-description required)');
+        return readbackFailed();
       }
       for (let ty = 0; ty < height; ty += TILE_SIZE) {
         const tileH = Math.min(TILE_SIZE, height - ty);
@@ -609,6 +660,9 @@ export function computePixelDiffMetrics(
     // Unresolved fractional geometry makes any result approximate, zero or not
     if (!alignExact) wasDownsampled = true;
     if (changed === 0 && wasDownsampled) {
+      const summary = warpSampling.undersampled
+        ? `Sampled warp comparison (${width}×${height}) found no differences, but the warp compresses more source pixels than were sampled; fine differences may remain.`
+        : `Sampled preview (${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)}) found no differences; full-resolution fine differences may remain.`;
       return {
         percentChanged: null,
         percentLabel: 'Sampled ~0% (inconclusive)',
@@ -616,10 +670,14 @@ export function computePixelDiffMetrics(
         totalPixelCount: totalPixels,
         corsBlocked: false,
         unavailableReason: null,
-        spatialSummary: warpSampling.undersampled
-          ? `Sampled warp comparison (${width}×${height}) found no differences, but the warp compresses more source pixels than were sampled; fine differences may remain.`
-          : `Sampled preview (${width}×${height} of ${Math.round(baseW)}×${Math.round(baseH)}) found no differences; full-resolution fine differences may remain.`,
+        spatialSummary: summary,
         regions: [],
+        pending: false,
+        failure: null,
+        sampled: true,
+        inconclusive: true,
+        maxChannelDelta: 0,
+        summaryCore: summary,
       };
     }
 
@@ -650,22 +708,15 @@ export function computePixelDiffMetrics(
       changed > 0 && overall.label === '<0.01%'
         ? ` (${changed} of ${totalPixels} pixels)`
         : '';
-    const gainNote =
-      diffGain > 1 && maxChannelDelta > 0
-        ? ` Max channel delta ${maxChannelDelta}/255 (amplified ${diffGain}×).`
-        : maxChannelDelta > 0
-          ? ` Max channel delta ${maxChannelDelta}/255.`
-          : '';
-
-    let spatialSummary: string;
+    let summaryCore: string;
     if (changed === 0) {
-      spatialSummary = '0% changed; no RGB channel differences detected across the compared frame.';
+      summaryCore = '0% changed; no RGB channel differences detected across the compared frame.';
     } else if (hottest.length > 0) {
-      spatialSummary = `${overall.label} changed${countNote}${sampleQualifier}; most differences in ${hottest
+      summaryCore = `${overall.label} changed${countNote}${sampleQualifier}; most differences in ${hottest
         .map((r) => `${r.region} (${r.label})`)
-        .join(', ')}.${gainNote}`;
+        .join(', ')}.`;
     } else {
-      spatialSummary = `${overall.label} changed${countNote}${sampleQualifier}.${gainNote}`;
+      summaryCore = `${overall.label} changed${countNote}${sampleQualifier}.`;
     }
 
     return {
@@ -675,10 +726,17 @@ export function computePixelDiffMetrics(
       totalPixelCount: totalPixels,
       corsBlocked: false,
       unavailableReason: null,
-      spatialSummary,
+      spatialSummary: changed === 0 ? summaryCore : `${summaryCore}${formatGainNote(diffGain, maxChannelDelta)}`,
       regions,
+      pending: false,
+      failure: null,
+      sampled: wasDownsampled,
+      inconclusive: false,
+      maxChannelDelta,
+      summaryCore: changed === 0 ? summaryCore : summaryCore,
     };
-  } catch {
-    return blocked('Cross-origin (CORS or diff-description required)');
+  } catch (err) {
+    // Only a real taint is CORS; anything else is a readback failure
+    return isSecurityError(err) ? blocked('Cross-origin (CORS or diff-description required)') : readbackFailed();
   }
 }

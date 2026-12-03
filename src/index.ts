@@ -35,7 +35,9 @@ export type {
   CompareMode,
   CompareState,
   CompareWarningDetail,
+  DiffChangeDetail,
   DiffRegionSummary,
+  DiffUnavailableReason,
   Dimensions,
   FadeScope,
   FitMode,
@@ -48,6 +50,7 @@ export type {
   Point2D,
   Quad,
   ResolvedImage,
+  SelectionChangeDetail,
   ThemeMode,
   ToggleScope,
   ViewportTransform,
@@ -85,5 +88,9 @@ defineY11nImageCompare();
 declare global {
   interface HTMLElementTagNameMap {
     'y11n-image-compare': Y11nImageCompare;
+  }
+  interface HTMLElementEventMap {
+    'y11n-diff-change': CustomEvent<import('./types').DiffChangeDetail>;
+    'y11n-selection-change': CustomEvent<import('./types').SelectionChangeDetail>;
   }
 }

@@ -566,3 +566,15 @@ describe('opt-out review fixes, round 9', () => {
     expect(q(el, '#y11n-stage-instructions').textContent).toContain('question mark for help');
   });
 });
+
+describe('measure-diff (component)', () => {
+  it('turning it off publishes unavailable/disabled once; "false" is off', () => {
+    const el = createComponent({ 'measure-diff': '' }) as unknown as HTMLElement & { measureDiff: boolean };
+    const seen: Array<{ status: string; reason: string | null }> = [];
+    el.addEventListener('y11n-diff-change', (e) => seen.push((e as CustomEvent).detail));
+    el.setAttribute('measure-diff', 'false');
+    expect(el.measureDiff).toBe(false);
+    el.removeAttribute('measure-diff');
+    expect(seen).toEqual([expect.objectContaining({ status: 'unavailable', reason: 'disabled' })]);
+  });
+});
