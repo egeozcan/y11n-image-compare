@@ -1275,9 +1275,13 @@ export class ToolbarController {
     this.animationToggleBtn.hidden = hideAnimBtn;
     this.animationToggleBtn.textContent = state.animationsPlaying ? 'Pause Animation' : 'Play Animation';
     const freezeForDiff = state.mode === 'difference';
-    if (freezeForDiff) this.preserveFocusBeforeDisable(this.animationToggleBtn);
-    this.animationToggleBtn.disabled = freezeForDiff;
-    this.animationToggleBtn.title = freezeForDiff
+    // Blink shows stills: Play is suppressed while it runs (or restores)
+    const freezeForBlink = state.blinkParticipants !== null;
+    if (freezeForDiff || freezeForBlink) this.preserveFocusBeforeDisable(this.animationToggleBtn);
+    this.animationToggleBtn.disabled = freezeForDiff || freezeForBlink;
+    this.animationToggleBtn.title = freezeForBlink
+      ? 'Animations stay paused while Blink runs'
+      : freezeForDiff
       ? 'Animations are frozen in Difference mode so the map and its description match'
       : state.animationsPlaying
         ? 'Pause animated images'

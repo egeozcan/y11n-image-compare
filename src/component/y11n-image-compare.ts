@@ -796,6 +796,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#watchReducedMotion(true);
     if (this.#programmaticImages === null) {
       this.#syncFromSlot(false);
+      // A result held for a drag was dropped at disconnect: measure again
+      if (this.#state.mode === 'difference') this.#invalidateAndScheduleDiffMetrics(true);
     } else {
       // Inspections a disconnect interrupted restart in this epoch
       this.#inspectAnimationsForDataset();
@@ -851,6 +853,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (this.#diffTimer !== null) {
       clearTimeout(this.#diffTimer);
       this.#diffTimer = null;
+    }
+    // A deferred Wipe value (a rollback after Escape, or the last request) lands now: nothing is
+    // shown while disconnected, and dropping it would strand an abandoned preview as the value
+    if (this.#deferredSliderTimers.has('wipe') && this.#wipeHeld !== null && this.#state.mode === 'wipe') {
+      this.#state.wipe = this.#wipeHeld;
+      this.#reflectAttribute('wipe', String(this.#wipeHeld));
     }
     for (const key of [...this.#deferredSliderTimers.keys()]) this.#cancelDeferredSlider(key);
     this.#cancelDeferredPan();
@@ -1417,14 +1425,30 @@ export class Y11nImageCompare extends BaseHTMLElement {
    * not report or announce its superseded change
    */
   #renderOwned(): boolean {
-    const version = this.#datasetVersion;
+    const before = this.#committedKey();
     this.#render();
-    return this.#datasetVersion === version;
+    return this.#committedKey() === before;
+  }
+
+  /** The committed comparison state a transaction reports: images, selection, mode and alignment */
+  #committedKey(): string {
+    const st = this.#state;
+    return JSON.stringify([
+      this.#datasetVersion,
+      st.mode,
+      st.activeIndex,
+      st.compareIndex,
+      st.referenceIndex,
+      st.fit,
+      st.fitReference,
+      st.anchor,
+      st.offsets,
+      st.warps,
+    ]);
   }
 
   #selectionKey(): string {
-    const st = this.#state;
-    return `${st.mode}|${st.activeIndex}|${st.compareIndex}|${st.referenceIndex}|${this.#datasetVersion}`;
+    return this.#committedKey();
   }
 
   /** Two-image Toggle: Compare is always the image that is not Base, whichever is displayed */
@@ -1954,6 +1978,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       if (count === 2) this.#normalizeTwoImageToggle();
       const prevB = this.#state.compareIndex;
       if (clamped === this.#state.referenceIndex) {
+        // Base becomes the old Compare: a real Base change
+        this.#endGeometryPin();
         this.#state.referenceIndex = prevB;
       }
       this.#state.compareIndex = clamped;
@@ -1964,7 +1990,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.activeIndex = this.#state.compareIndex;
       }
     } else {
+      const baseBefore = this.#state.activeIndex;
       reconcileSelection(this.#state, undefined, clamped);
+      if (this.#state.mode !== 'toggle' && this.#state.activeIndex !== baseBefore) this.#endGeometryPin();
       if (this.#state.mode !== 'toggle') {
         this.#state.referenceIndex = this.#state.activeIndex;
       }
@@ -2118,6 +2146,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
     }
 
+    this.#normalizeTwoImageToggle();
     this.#ensureVisibleWarpTarget();
     this.#state.warpError = null;
     this.#state.offsetError = null;
@@ -3062,6 +3091,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       const prevB = this.#state.compareIndex;
       if (index === this.#state.referenceIndex) {
+        this.#endGeometryPin();
         this.#state.referenceIndex = prevB;
       }
       this.#state.compareIndex = index;
@@ -3586,6 +3616,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
       })
     ) {
       this.#announce('Blink is unavailable: every image must be checked as static, or paused');
+      return;
+    }
+    // A still is capped at 4096 px; a larger image would visibly change (resampled) at Start
+    if (participants.some((i) => Math.max(st.images[i]?.naturalWidth ?? 0, st.images[i]?.naturalHeight ?? 0) > 4096)) {
+      this.#announce('Blink is unavailable for images larger than 4096 pixels');
       return;
     }
     // Ticks swap stills drawn now from what each participant shows, never live images: a live
@@ -4908,11 +4943,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
       committedWarp(a),
       committedWarp(b),
       st.crispPixels,
-      // Under Largest/Smallest another image's size changes the reference box: part of identity
+      // Under Largest/Smallest another image can change the reference box: the box itself is
+      // identity then (a load that leaves it unchanged changes nothing)
       st.fitReference,
-      st.fitReference === 'base'
-        ? null
-        : st.images.filter((_, i) => i !== a && i !== b).map((img) => `${img.naturalWidth}x${img.naturalHeight}`),
+      st.fitReference === 'base' ? null : `${ref.width}x${ref.height}`,
     ]).replaceAll('#', '%23');
     return `${identity}#${JSON.stringify([token(st.images[a]), token(st.images[b]), ref.width, ref.height])}`;
   }

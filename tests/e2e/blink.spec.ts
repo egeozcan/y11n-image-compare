@@ -264,4 +264,19 @@ test.describe('<y11n-image-compare> Blink', () => {
     await page.waitForTimeout(600);
     for (const [t] of (await commits(page)).filter(([t]) => t > t0)) expect(t - t0).toBeGreaterThanOrEqual(349);
   });
+
+  test('review 5: Blink refuses images larger than its still cap', async ({ page }) => {
+    const el = await setup(page);
+    const [big] = await makeImages(page, [{ w: 4200, h: 60, draw: "ctx.fillStyle = '#0f0'; ctx.fillRect(0, 0, w, h);" }]);
+    await el.evaluate((node, src) => {
+      const e = node as El;
+      e.images = [e.images[0]!, { src, alt: 'Wide', label: 'Wide' }];
+    }, big!);
+    await page.waitForFunction(() => {
+      const e = document.querySelector('#demo-compare')!;
+      return [...e.shadowRoot!.querySelectorAll('.stage-layer img')].filter((i) => (i as HTMLImageElement).complete && (i as HTMLImageElement).naturalWidth > 0).length >= 2;
+    });
+    await el.locator('[data-ref="blink-btn"]').click();
+    await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
+  });
 });
