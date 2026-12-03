@@ -1,3 +1,4 @@
+import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { transform } from 'esbuild';
 import { defineConfig, type Plugin } from 'vite';
@@ -33,6 +34,26 @@ export default defineConfig({
       include: ['src/index.ts', 'src/types.ts', 'src/core/**/*.ts', 'src/component/**/*.ts'],
       exclude: ['src/demo/**/*'],
       rollupTypes: true,
+      // The rollup drops `declare global` blocks: put the element and event maps back, so a
+      // consumer's `document.createElement('y11n-image-compare')` and typed listeners work
+      afterBuild: () => {
+        const out = fileURLToPath(new URL('./dist/index.d.ts', import.meta.url));
+        if (readFileSync(out, 'utf8').includes('HTMLElementEventMap')) return;
+        appendFileSync(
+          out,
+          `
+declare global {
+  interface HTMLElementTagNameMap {
+    'y11n-image-compare': Y11nImageCompare;
+  }
+  interface HTMLElementEventMap {
+    'y11n-diff-change': CustomEvent<DiffChangeDetail>;
+    'y11n-selection-change': CustomEvent<SelectionChangeDetail>;
+  }
+}
+`,
+        );
+      },
     }),
     minifyEsLib(),
   ],
