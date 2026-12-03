@@ -503,7 +503,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#reflectAttribute('fit-reference', ref);
         this.#reclampPan();
         this.#invalidateAndScheduleDiffMetrics();
-        this.#render();
+        if (!this.#renderOwned()) return;
         this.#emitTransformChange();
         this.#announce(`Reference size set to ${ref}`);
       },
@@ -515,7 +515,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#reflectAttribute('anchor', anchor);
         this.#reclampPan();
         this.#invalidateAndScheduleDiffMetrics();
-        this.#render();
+        if (!this.#renderOwned()) return;
         this.#emitTransformChange();
         this.#announce(`Alignment anchor set to ${anchor.replace('-', ' ')}`);
       },
@@ -539,7 +539,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.offsetError = null;
         this.#reclampPan();
         this.#invalidateAndScheduleDiffMetrics();
-        this.#render();
+        if (!this.#renderOwned()) return;
         this.#emitTransformChange();
         this.#announce('Alignment offsets reset');
       },
@@ -668,7 +668,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
             this.#recordWarpUndo(snap.targetIndex, snap.prevQuad);
             this.#reclampPan();
             this.#invalidateAndScheduleDiffMetrics();
-            this.#render();
+            if (!this.#renderOwned()) return;
             this.#emitTransformChange();
             return;
           }
@@ -761,6 +761,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
         const start = this.#wipeGestureStart;
         this.#wipeGestureStart = null;
         if (start === null || this.#state.mode !== 'wipe' || this.#disposed) return;
+        if (!this.isConnected) {
+          // Disconnecting: nothing is shown, and a deferred rollback would be cancelled with the
+          // timers, stranding the abandoned preview as the reflected value
+          this.#cancelDeferredSlider('wipe');
+          this.#state.wipe = start;
+          this.#reflectAttribute('wipe', String(start));
+          return;
+        }
         // The rollback is itself a guarded change
         this.#requestSliderChange('wipe', start);
         this.#announce('Wipe adjustment cancelled');
@@ -1403,6 +1411,17 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return true;
   }
 
+  /**
+   * Renders, and reports whether this transaction still owns the state afterwards: a listener of a
+   * publication during render (e.g. `stale`) may have replaced the images, and then the caller must
+   * not report or announce its superseded change
+   */
+  #renderOwned(): boolean {
+    const version = this.#datasetVersion;
+    this.#render();
+    return this.#datasetVersion === version;
+  }
+
   #selectionKey(): string {
     const st = this.#state;
     return `${st.mode}|${st.activeIndex}|${st.compareIndex}|${st.referenceIndex}|${this.#datasetVersion}`;
@@ -1893,7 +1912,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.compareIndex = (clamped + 1) % count;
       }
       this.#reflectAttribute('fade', String(targetFade));
-    } else if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
+    } else if (this.#state.mode === 'toggle' && (this.#state.toggleScope === 'pair' || count === 2)) {
+      if (count === 2) this.#normalizeTwoImageToggle();
       if (clamped === this.#state.referenceIndex || clamped === this.#state.compareIndex) {
         // Selects what is displayed, not Base: the geometry pin stays
         this.#state.activeIndex = clamped;
@@ -1930,7 +1950,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#invalidateAndScheduleDiffMetrics();
       return;
     }
-    if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
+    if (this.#state.mode === 'toggle' && (this.#state.toggleScope === 'pair' || count === 2)) {
+      if (count === 2) this.#normalizeTwoImageToggle();
       const prevB = this.#state.compareIndex;
       if (clamped === this.#state.referenceIndex) {
         this.#state.referenceIndex = prevB;
@@ -2821,12 +2842,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
     // Before the dataset resolves (e.g. upgrade applying `mode` ahead of `active-index` /
     // `compare-index`), never reconcile or reflect placeholder indices over the author's request
     if (this.#state.images.length < 2) return;
-    if (prevMode === 'toggle' && this.#state.toggleScope === 'pair' && this.#state.images.length >= 2) {
+    const effectivePair = this.#state.toggleScope === 'pair' || this.#state.images.length === 2;
+    if (prevMode === 'toggle' && effectivePair && this.#state.images.length >= 2) {
       // Remember Pair B so returning to Toggle Pair restores the user's pair even if another mode
       // (e.g. Fade Sequence) moves compareIndex in the meantime
       this.#savedTogglePairB = this.#state.compareIndex;
       // Restore Pair A (referenceIndex) so leaving Toggle Pair never collapses A and B to the same image
       this.#state.activeIndex = this.#state.referenceIndex;
+      if (this.#state.images.length === 2) this.#state.compareIndex = this.#state.referenceIndex === 0 ? 1 : 0;
     }
     reconcileSelection(this.#state);
     this.#state.referenceIndex = this.#state.activeIndex;
@@ -3063,8 +3086,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
       return;
     }
 
+    const baseBefore = this.#state.activeIndex;
     reconcileSelection(this.#state, undefined, index);
     if (this.#state.mode !== 'toggle') {
+      // Choosing the current Base as Compare promotes another image to Base: a real Base change
+      if (this.#state.activeIndex !== baseBefore) this.#endGeometryPin();
       this.#state.referenceIndex = this.#state.activeIndex;
     }
     this.#ensureVisibleWarpTarget();
@@ -3550,8 +3576,20 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#announce('Pause animations to use Blink');
       return;
     }
+    // Start must not change what is shown: a still equals the live image only for an image verified
+    // static by its bytes (an author override or a fallback guess may be a live animation, whose
+    // drawImage() is its first frame), or for an animation already paused on its still
+    if (
+      participants.some((i) => {
+        const img = st.images[i];
+        return !img || (img.animated === false ? img.staticVerified !== true : !isAnimationFrozen(img, st));
+      })
+    ) {
+      this.#announce('Blink is unavailable: every image must be checked as static, or paused');
+      return;
+    }
     // Ticks swap stills drawn now from what each participant shows, never live images: a live
-    // animation (even one an inspection judged static) or a candidate swap cannot show mid-Blink
+    // animation or a candidate swap cannot show mid-Blink
     const stillsFailure = this.#renderer.beginBlinkStills(participants, st.images);
     if (stillsFailure) {
       this.#announce(stillsFailure);
@@ -3716,8 +3754,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
     restore();
   }
 
+  /** What the held frame depends on: the participants' sources and the reference box */
   #blinkSourcesKey(): string {
-    return this.#state.images.map((img) => `${img.sourceIdentityKey}|${img.currentSrc}`).join('\n');
+    const st = this.#state;
+    const parts = this.#blink?.participants ?? [];
+    const ref = computeReferenceDimensions(st.images, st.fitReference, geometryReferenceIndex(st));
+    return `${parts.map((i) => `${st.images[i]?.sourceIdentityKey}|${st.images[i]?.currentSrc}`).join('\n')}#${ref.width}x${ref.height}`;
   }
 
   #resolveBlinkSupersede(epoch: number): void {
@@ -4206,7 +4248,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#reclampPan();
     this.#reflectAttribute('fit', fit);
     this.#invalidateAndScheduleDiffMetrics();
-    this.#render();
+    if (!this.#renderOwned()) return;
     this.#emitTransformChange();
     this.#announce(`Fit mode set to ${fit}`);
   }
@@ -4257,7 +4299,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#state.warpError = null;
     this.#reclampPan();
     this.#invalidateAndScheduleDiffMetrics();
-    this.#render();
+    if (!this.#renderOwned()) return;
     this.#emitTransformChange();
     this.#announce('Undid last warp adjustment');
   }
@@ -4280,7 +4322,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#state.offsets[idx] = nextOffset;
     this.#reclampPan();
     this.#invalidateAndScheduleDiffMetrics();
-    this.#render();
+    if (!this.#renderOwned()) return;
     this.#emitTransformChange();
     this.#announce(wasClamped ? clampMsg : `Offset ${axis.toUpperCase()} set to ${clampedVal} pixels`);
   }
@@ -4372,7 +4414,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#reclampPan();
       this.#invalidateAndScheduleDiffMetrics();
     }
-    this.#render();
+    if (!this.#renderOwned()) return true;
     if (commitEvent) {
       this.#emitTransformChange();
     }
@@ -4713,7 +4755,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     let detail = authorDesc
       ? [authorDesc, result.spatialSummary ?? result.unavailableReason].filter(Boolean).join(' ')
       : result.spatialSummary || result.unavailableReason || '';
-    if (detail && !isFeatureOn(st, 'controls') && result.failure === null) {
+    // The legend explains a visible map: also the fallback map an authored description keeps on screen
+    if (detail && !isFeatureOn(st, 'controls') && (result.failure === null || authorDesc)) {
       detail = `${detail} ${diffLegendText(st.diffInvert)}`;
     }
     const text = detail ? `Difference ${pairLabel}: ${detail}` : '';
@@ -4767,7 +4810,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const epoch = this.#workEpoch;
     queueMicrotask(() => {
       this.#diffSettleQueued = false;
-      if (epoch !== this.#workEpoch || this.#isDragging) return;
+      if (epoch !== this.#workEpoch || this.#isDragging || this.#disposed) return;
       if (this.#diffEnablePending && this.#measureDiff && !this.#heldDiffOutcome) {
         this.#enableDiffPublication();
       }
@@ -4797,6 +4840,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   /** Runs a publication transition and dispatches what it returns */
   #publishDiff(event: DiffPublicationEvent): void {
     if (!this.#measureDiff && event.type !== 'disable') return;
+    if (this.#disposed && event.type !== 'disable') return;
     const { state, publish } = diffPublicationTransition(this.#diffPublication, event);
     this.#diffPublication = state;
     if (publish) this.#dispatch('y11n-diff-change', publish);
@@ -4864,6 +4908,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
       committedWarp(a),
       committedWarp(b),
       st.crispPixels,
+      // Under Largest/Smallest another image's size changes the reference box: part of identity
+      st.fitReference,
+      st.fitReference === 'base'
+        ? null
+        : st.images.filter((_, i) => i !== a && i !== b).map((img) => `${img.naturalWidth}x${img.naturalHeight}`),
     ]).replaceAll('#', '%23');
     return `${identity}#${JSON.stringify([token(st.images[a]), token(st.images[b]), ref.width, ref.height])}`;
   }

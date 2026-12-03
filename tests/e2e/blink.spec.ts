@@ -218,9 +218,8 @@ test.describe('<y11n-image-compare> Blink', () => {
     await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
   });
 
-  test('review 3: ticks swap only Blink\'s own stills, never live images', async ({ page }) => {
+  test('review 4: an author "static" override is not verification; Blink refuses', async ({ page }) => {
     const el = await setup(page);
-    // An author "static" override is not verification: what Blink shows must not depend on it
     await el.evaluate((node) => {
       const e = node as El;
       e.images = e.images.map((img) => ({ ...img, animated: false })) as El['images'];
@@ -229,6 +228,13 @@ test.describe('<y11n-image-compare> Blink', () => {
       const e = document.querySelector('#demo-compare')!;
       return [...e.shadowRoot!.querySelectorAll('.stage-layer img')].filter((i) => (i as HTMLImageElement).complete).length >= 2;
     });
+    await el.locator('[data-ref="blink-btn"]').click();
+    await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
+    expect(await commits(page)).toEqual([]);
+  });
+
+  test('review 3: ticks swap only Blink\'s own stills, never live images', async ({ page }) => {
+    const el = await setup(page);
     await el.locator('[data-ref="blink-btn"]').click();
     await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(async () => (await commits(page)).length).toBeGreaterThan(1);

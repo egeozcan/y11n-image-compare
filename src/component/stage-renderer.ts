@@ -1522,8 +1522,9 @@ export class StageRenderer {
     if (!show) return;
     // An authored description keeps the map on screen after a failure: the stage still says so
     const failed = state.diffReadbackState === 'failed' || state.diffReadbackState === 'blocked';
+    // The map stays visible here (an authored description): say it was not measured, and keep the legend
     this.diffStageLegend.textContent = failed
-      ? 'The difference could not be measured in this browser.'
+      ? `The difference could not be measured in this browser. ${diffLegendText(state.diffInvert)}`
       : diffLegendText(state.diffInvert);
   }
 
