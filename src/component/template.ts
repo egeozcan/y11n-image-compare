@@ -408,7 +408,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
   ]);
 
   // Inspector
-  const fitFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset' }, [
+  // `data-blink-lock`: alignment editing is locked while Blink shows another image
+  const fitFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-blink-lock': '' }, [
     h(doc, 'legend', undefined, ['Fit & Stretch / Warp']),
     h(doc, 'div', { class: 'segmented-wrap', role: 'group', 'aria-label': 'Fit mode' }, [
       h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-fit': 'none', 'aria-pressed': 'false' }, ['Actual']),
@@ -427,7 +428,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ]),
   ]);
 
-  const anchorFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset' }, [
+  const anchorFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-blink-lock': '' }, [
     h(doc, 'legend', undefined, ['Anchor Alignment']),
     h(
       doc,
@@ -461,7 +462,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ]),
   ]);
 
-  const offsetFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset' }, [
+  const offsetFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-blink-lock': '' }, [
     h(doc, 'legend', undefined, ['Fine Alignment Offset']),
     h(doc, 'div', { class: 'inline-field' }, [
       h(doc, 'label', { for: 'y11n-offset-target' }, ['Target ', h(doc, 'span', { class: 'visually-hidden' }, ['image for offset'])]),
@@ -487,7 +488,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'reset-offsets' }, ['Reset Offsets']),
   ]);
 
-  const warpFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-ref': 'warp-fieldset', hidden: true }, [
+  const warpFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-ref': 'warp-fieldset', 'data-blink-lock': '', hidden: true }, [
     h(doc, 'legend', undefined, ['4-Corner Warp']),
     h(doc, 'div', { class: 'inline-field' }, [
       h(doc, 'label', { for: 'y11n-warp-target' }, ['Target ', h(doc, 'span', { class: 'visually-hidden' }, ['image for warp'])]),

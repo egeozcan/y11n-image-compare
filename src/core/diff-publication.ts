@@ -48,6 +48,16 @@ export const INITIAL_DIFF_PUBLICATION: DiffPublicationState = Object.freeze({
   lastDelivered: null,
 });
 
+/**
+ * Signatures are `<identity>#<detail>`: the identity names the pair and its sources, the detail the
+ * load state and geometry.
+ */
+function identityPart(signature: string | null): string {
+  if (signature === null) return '';
+  const i = signature.indexOf('#');
+  return i < 0 ? signature : signature.slice(0, i);
+}
+
 function freezeDetail(detail: DiffChangeDetail): DiffChangeDetail {
   return Object.freeze({ ...detail });
 }
@@ -123,6 +133,11 @@ export function diffPublicationTransition(
       const s = state.summary;
       // Row 4 (same inputs) and row 7 (already stale): nothing
       if (s === null || s.status === 'stale' || state.signature === event.signature) {
+        return { state, publish: null };
+      }
+      // An unavailable summary describes the pair and its sources, not their load state: Retry or
+      // a decode does not make it stale (row 9), only another pair or other sources do
+      if (s.status === 'unavailable' && identityPart(state.signature) === identityPart(event.signature)) {
         return { state, publish: null };
       }
       const detail = freezeDetail({

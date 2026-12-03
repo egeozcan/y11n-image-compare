@@ -254,4 +254,51 @@ test.describe('<y11n-image-compare> measure-diff', () => {
     });
     expect(result).toEqual({ attr: true, prop: true, own: false });
   });
+
+  test('review: measureDiff = true replaces measure-diff="false"', async ({ page }) => {
+    const el = await setup(page, { measure: false, mode: 'difference' });
+    await el.evaluate((n) => n.setAttribute('measure-diff', 'false'));
+    await el.evaluate((n) => ((n as El).measureDiff = true));
+    expect(await el.evaluate((n) => (n as El).measureDiff)).toBe(true);
+    await expect.poll(async () => (await log(page)).map((d) => d.status)).toContain('ready');
+  });
+
+  test('review: too-few-images only when a pair drops, also outside Difference', async ({ page }) => {
+    const el = await setup(page, { mode: 'side-by-side' });
+    await el.evaluate((n) => {
+      const e = n as El;
+      e.images = [e.images[0]!];
+    });
+    expect((await log(page)).map((d) => d.reason)).toEqual(['too-few-images']);
+    await el.evaluate((n) => {
+      const e = n as El;
+      e.removeAttribute('measure-diff');
+      e.images = [];
+      e.mode = 'difference';
+      e.setAttribute('measure-diff', '');
+    });
+    expect((await log(page)).filter((d) => d.reason === 'too-few-images')).toHaveLength(1);
+  });
+
+  test('review: Retry of the same URL keeps load-failed until the new outcome', async ({ page }) => {
+    const el = await setup(page, { measure: false });
+    const half = await el.evaluate((n) => (n as El).images[1]!.src);
+    const body = Buffer.from(half.split(',')[1]!, 'base64');
+    let calls = 0;
+    await page.route('https://flaky.test/**', async (route) => {
+      calls += 1;
+      if (calls === 1) await route.fulfill({ status: 404, body: 'nope' });
+      else await route.fulfill({ status: 200, contentType: 'image/png', body, headers: { 'access-control-allow-origin': '*' } });
+    });
+    await el.evaluate((n) => {
+      const e = n as El;
+      e.images = [e.images[0]!, { src: 'https://flaky.test/half.png', alt: 'Half', label: 'Half', crossorigin: 'anonymous' } as never];
+      e.mode = 'difference';
+      e.setAttribute('measure-diff', '');
+    });
+    await expect.poll(async () => (await log(page)).map((d) => d.reason ?? d.status)).toEqual(['load-failed']);
+    await el.locator('.overlay-canvas .error-banner button, .overlay-canvas .error-card button').first().click();
+    await expect.poll(async () => (await log(page)).at(-1)?.status, { timeout: 8000 }).toBe('ready');
+    expect((await log(page)).map((d) => d.status)).toEqual(['unavailable', 'ready']);
+  });
 });

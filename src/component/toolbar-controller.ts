@@ -81,6 +81,9 @@ export interface ToolbarCallbacks {
   onDiffInvertChange: () => void;
   /** Difference: re-measure after a readback failure */
   onMeasureAgain: () => void;
+  onToggleBlink: () => void;
+  onBlinkRateChange: (rate: number) => void;
+  getBlinkInfo: () => { running: boolean; rate: number; reducedMotion: boolean };
   onCrosshairToggle: () => void;
   onKeyboardCrosshairToggle: () => void;
   onCrispToggle: () => void;
@@ -149,6 +152,10 @@ export class ToolbarController {
   private readonly flipReadout: HTMLSpanElement;
   private readonly toggleScopeBtn: HTMLButtonElement;
   private readonly toggleStatus: HTMLSpanElement;
+  private readonly blinkBtn: HTMLButtonElement;
+  private readonly blinkRate: HTMLInputElement;
+  private readonly blinkRateValue: HTMLSpanElement;
+  private readonly blinkReason: HTMLSpanElement;
 
   private readonly fadeSlider: HTMLInputElement;
   private readonly fadeValue: HTMLSpanElement;
@@ -271,6 +278,10 @@ export class ToolbarController {
 
     this.toggleScopeBtn = shadow.querySelector('[data-ref="toggle-scope-btn"]')!;
     this.toggleStatus = shadow.querySelector('[data-ref="toggle-status"]')!;
+    this.blinkBtn = shadow.querySelector('[data-ref="blink-btn"]')!;
+    this.blinkRate = shadow.querySelector('[data-ref="blink-rate"]')!;
+    this.blinkRateValue = shadow.querySelector('[data-ref="blink-rate-value"]')!;
+    this.blinkReason = shadow.querySelector('[data-ref="blink-reason"]')!;
 
     this.fadeSlider = shadow.querySelector('[data-ref="fade-slider"]')!;
     this.fadeValue = shadow.querySelector('[data-ref="fade-value"]')!;
@@ -370,6 +381,14 @@ export class ToolbarController {
       () => {
         this.syncSliderCssVars(this.onionSlider);
         this.cb.onOnionOpacityChange(Number(this.onionSlider.value));
+      },
+      { signal },
+    );
+    this.blinkRate.addEventListener(
+      'input',
+      () => {
+        this.syncSliderCssVars(this.blinkRate);
+        this.cb.onBlinkRateChange(Number(this.blinkRate.value));
       },
       { signal },
     );
@@ -715,6 +734,11 @@ export class ToolbarController {
     );
   }
 
+  public focusBlinkButton(): void {
+    if (this.blinkBtn.closest('[hidden]') === null) this.blinkBtn.focus();
+    else this.focusFallback();
+  }
+
   public focusWarpXInput(): void {
     if (!this.warpXInput.hidden && !this.inspectorEl.hidden) {
       this.warpXInput.focus();
@@ -1034,6 +1058,11 @@ export class ToolbarController {
       case 'measure-again':
         this.cb.onMeasureAgain();
         break;
+      case 'toggle-blink':
+        // Under reduced motion the button stays focusable (aria-disabled) but does nothing
+        if (this.blinkBtn.getAttribute('aria-disabled') === 'true') break;
+        this.cb.onToggleBlink();
+        break;
       case 'toggle-crosshair':
         this.cb.onCrosshairToggle();
         break;
@@ -1236,9 +1265,16 @@ export class ToolbarController {
     this.toggleScopeBtn.hidden = hideToggleScope;
     this.toggleScopeBtn.setAttribute('aria-pressed', String(state.toggleScope === 'pair'));
     const activeImg = state.images[state.activeIndex];
-    this.toggleStatus.textContent = activeImg
-      ? `${state.activeIndex + 1}/${state.images.length}: ${activeImg.label}`
-      : 'Click image to switch';
+    const blinking = state.blinkParticipants;
+    // While Blink runs the readout never names an image the stage is not showing
+    this.toggleStatus.textContent = blinking
+      ? blinking.length === 2
+        ? `Blinking ${state.images[blinking[0]!]?.label ?? ''} ↔ ${state.images[blinking[1]!]?.label ?? ''}`
+        : 'Blinking all images'
+      : activeImg
+        ? `${state.activeIndex + 1}/${state.images.length}: ${activeImg.label}`
+        : 'Click image to switch';
+    this.syncBlink(state);
 
     // Fade controls (a held value is the user's position, still waiting on the flash budget)
     const fade = this.heldSliderValues.get('fade') ?? Math.round(state.fade);
@@ -1444,6 +1480,34 @@ export class ToolbarController {
     if (flipNote) flipNote.hidden = !isFeatureOn(state, 'controls');
     // Mirror aria-pressed / aria-expanded into part names (covers stage panes and warp handles too)
     syncStateParts(this.rootEl);
+  }
+
+  private syncBlink(state: CompareState): void {
+    const info = this.cb.getBlinkInfo();
+    this.blinkBtn.setAttribute('aria-pressed', String(info.running));
+    if (info.reducedMotion) {
+      this.blinkBtn.setAttribute('aria-disabled', 'true');
+      this.blinkBtn.setAttribute('aria-describedby', 'y11n-blink-reason');
+      this.blinkReason.textContent = 'Blink is off because your system asks for reduced motion.';
+      this.blinkReason.hidden = false;
+    } else {
+      this.blinkBtn.removeAttribute('aria-disabled');
+      this.blinkBtn.removeAttribute('aria-describedby');
+      this.blinkReason.hidden = true;
+    }
+    this.blinkRate.value = String(info.rate);
+    this.syncSliderCssVars(this.blinkRate);
+    this.blinkRateValue.textContent = `up to ${info.rate}/s`;
+    this.blinkRate.setAttribute('aria-valuetext', `up to ${info.rate} switch${info.rate === 1 ? '' : 'es'} per second`);
+    // Editing an image that is not shown would mislead: lock alignment editing while Blink shows
+    // another image (the Pan Pad stays, as drag pan's single-pointer alternative)
+    const locked = state.blinkParticipants !== null;
+    for (const fs of this.inspectorEl.querySelectorAll<HTMLFieldSetElement>('[data-blink-lock]')) {
+      if (locked && !fs.disabled && fs.contains(this.shadow.activeElement)) this.focusBlinkButton();
+      fs.disabled = locked;
+    }
+    if (locked && this.shadow.activeElement === this.quickStretchBtn) this.focusBlinkButton();
+    this.quickStretchBtn.disabled = locked;
   }
 
   private syncWarpNumericInputs(state: CompareState, forceFocused: boolean): void {

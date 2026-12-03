@@ -146,4 +146,22 @@ describe('measure-diff transition table', () => {
     const { published } = run([{ type: 'outcome', outcome: ready('s1') }]);
     expect(Object.isFrozen(published[0])).toBe(true);
   });
+
+  it('row 9: an unavailable summary stays put while the same sources reload (Retry)', () => {
+    const { published } = run([
+      { type: 'outcome', outcome: unavailable('p1#loading', 'load-failed') },
+      { type: 'inputs', signature: 'p1#retrying' },
+      { type: 'inputs', signature: 'p1#loaded' },
+      { type: 'outcome', outcome: ready('p1#loaded') },
+    ]);
+    expect(published.map((p) => p.status)).toEqual(['unavailable', 'ready']);
+  });
+
+  it('an unavailable summary goes stale when the pair or sources change', () => {
+    const { published } = run([
+      { type: 'outcome', outcome: unavailable('p1#x', 'load-failed') },
+      { type: 'inputs', signature: 'p2#x' },
+    ]);
+    expect(published.map((p) => p.status)).toEqual(['unavailable', 'stale']);
+  });
 });

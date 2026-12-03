@@ -317,6 +317,22 @@ export class StageRenderer {
   }
 
   /**
+   * True when an overlay image must show a frozen frame but none could be drawn (no 2D context):
+   * the decoded <img> is kept invisible, so its pixels are not what the reader sees.
+   */
+  public isStillUnavailable(index: number): boolean {
+    const record = this.overlayLayers[index];
+    if (!record) return false;
+    const img = record.img;
+    return (
+      img.style.visibility === 'hidden' &&
+      img.complete &&
+      img.naturalWidth > 0 &&
+      (!record.stillCanvas || record.stillCanvas.hidden)
+    );
+  }
+
+  /**
    * Measures unscaled local CSS layout dimensions (clientWidth / clientHeight)
    * so ancestors with `transform: scale(...)` never corrupt layout math.
    */
@@ -1416,7 +1432,12 @@ export class StageRenderer {
   private renderDiffStageLegend(state: CompareState, mapHidden: boolean): void {
     const show = state.mode === 'difference' && !isFeatureOn(state, 'controls') && !mapHidden;
     this.diffStageLegend.hidden = !show;
-    if (show) this.diffStageLegend.textContent = diffLegendText(state.diffInvert);
+    if (!show) return;
+    // An authored description keeps the map on screen after a failure: the stage still says so
+    const failed = state.diffReadbackState === 'failed' || state.diffReadbackState === 'blocked';
+    this.diffStageLegend.textContent = failed
+      ? 'The difference could not be measured in this browser.'
+      : diffLegendText(state.diffInvert);
   }
 
   private hideWipeUi(): void {
