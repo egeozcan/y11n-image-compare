@@ -129,8 +129,18 @@ if (compareEl) {
     eventLog.textContent = `${e.type}: ${JSON.stringify(ce.detail)}`;
   };
 
+  const diffSummaryOut = document.querySelector<HTMLSpanElement>('#demo-diff-summary');
+  const showSummary = () => {
+    if (diffSummaryOut) diffSummaryOut.textContent = JSON.stringify(compareEl.diffSummary);
+  };
+  compareEl.addEventListener('y11n-diff-change', showSummary);
+  // Clears when measure-diff is turned off (the disabled event leaves diffSummary null)
+  new MutationObserver(showSummary).observe(compareEl, { attributes: true, attributeFilter: ['measure-diff'] });
+
   for (const evt of [
     'y11n-mode-change',
+    'y11n-view-change',
+    'y11n-diff-change',
     'y11n-selection-change',
     'y11n-transform-change',
     'y11n-images-change',

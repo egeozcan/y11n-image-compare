@@ -645,6 +645,8 @@ export class ToolbarController {
   }
 
   public dispose(): void {
+    // Close an open Help (restoring the page) before its handlers go: never leave a dead dialog open
+    this.closeShortcutsDialog(false);
     this.fallbackModalCleanup?.();
     this.abortController.abort();
   }
@@ -892,7 +894,37 @@ export class ToolbarController {
     };
     dialog.addEventListener('keydown', onKeyDown);
 
+    // The page behind is inert, but a click on the backdrop would still drop focus to <body>:
+    // close Help, as the native dialog does on a backdrop click. Escape works wherever focus is,
+    // and focus that escapes the dialog returns to it.
+    const doc = this.shadow.host.ownerDocument;
+    const inDialog = (e: Event): boolean => e.composedPath().includes(dialog);
+    const onOutsidePointer = (e: Event): void => {
+      if (inDialog(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.cb.onCloseHelp();
+    };
+    const onDocKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || inDialog(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.cb.onCloseHelp();
+    };
+    const onFocusIn = (e: FocusEvent): void => {
+      if (inDialog(e)) return;
+      const first = getFocusables()[0];
+      if (first) first.focus();
+      else dialog.focus();
+    };
+    doc.addEventListener('pointerdown', onOutsidePointer, true);
+    doc.addEventListener('keydown', onDocKeyDown, true);
+    doc.addEventListener('focusin', onFocusIn, true);
+
     this.fallbackModalCleanup = () => {
+      doc.removeEventListener('pointerdown', onOutsidePointer, true);
+      doc.removeEventListener('keydown', onDocKeyDown, true);
+      doc.removeEventListener('focusin', onFocusIn, true);
       dialog.removeEventListener('keydown', onKeyDown);
       dialog.classList.remove('is-fallback-modal');
       dialog.removeAttribute('aria-modal');
