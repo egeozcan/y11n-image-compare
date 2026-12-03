@@ -148,6 +148,11 @@ export class StageRenderer {
   private corsNoticeText!: HTMLParagraphElement;
   /** Wipe value the user asked for while the flash guard defers it (the range shows it first) */
   private wipeHeld: number | null = null;
+  /**
+   * Blink's own stills, drawn once at Start from what each participant shows, so ticks only ever
+   * swap frozen frames (a live animation, or a responsive candidate swap, can never show mid-Blink)
+   */
+  private readonly blinkStills = new Map<number, HTMLCanvasElement>();
   /** Where focus went when a loading side made the focused divider inert (restored when it settles) */
   private wipeFocusDisplacedTo: Element | null = null;
 
@@ -274,6 +279,74 @@ export class StageRenderer {
   /** Shows `value` on the Wipe range ahead of the stage while the flash guard defers it (null releases it) */
   public setWipeHeld(value: number | null): void {
     this.wipeHeld = value;
+  }
+
+  /**
+   * Draws one still per Blink participant from the frame it shows now (capped at 4096 px on the
+   * long edge, at most 128 MiB in all). All or nothing: on failure nothing is kept. Returns why it
+   * failed, or null.
+   */
+  public beginBlinkStills(indices: readonly number[], images: readonly ResolvedImage[]): string | null {
+    this.endBlinkStills();
+    const MAX_EDGE = 4096;
+    const BUDGET = 128 * 1024 * 1024;
+    const drawn = new Map<number, HTMLCanvasElement>();
+    let bytes = 0;
+    const fail = (why: string): string => {
+      for (const c of drawn.values()) {
+        c.width = 0;
+        c.height = 0;
+      }
+      return why;
+    };
+    for (const i of indices) {
+      const rec = this.overlayLayers[i];
+      const image = images[i];
+      if (!rec || !image || image.status !== 'loaded') return fail('Blink needs every image loaded');
+      const still = rec.stillCanvas && !rec.stillCanvas.hidden ? rec.stillCanvas : null;
+      const source: HTMLImageElement | HTMLCanvasElement = still ?? rec.img;
+      const sw = still ? still.width : rec.img.naturalWidth;
+      const sh = still ? still.height : rec.img.naturalHeight;
+      if (!(sw > 0 && sh > 0) || (!still && (!rec.img.complete || rec.img.style.visibility === 'hidden'))) {
+        return fail('Blink is unavailable: an image cannot be shown as a still frame');
+      }
+      const scale = Math.min(1, MAX_EDGE / Math.max(sw, sh));
+      const w = Math.max(1, Math.round(sw * scale));
+      const h = Math.max(1, Math.round(sh * scale));
+      bytes += w * h * 4;
+      if (bytes > BUDGET) return fail('Blink is unavailable: the images are too large to hold as still frames');
+      const canvas = document.createElement('canvas');
+      canvas.className = 'still-canvas blink-still';
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return fail('Blink is unavailable: an image cannot be shown as a still frame');
+      try {
+        ctx.drawImage(source, 0, 0, w, h);
+      } catch {
+        return fail('Blink is unavailable: an image cannot be shown as a still frame');
+      }
+      // Each still keeps its image's accessible alternative
+      canvas.setAttribute('role', 'img');
+      canvas.setAttribute('aria-label', image.alt);
+      canvas.hidden = true;
+      drawn.set(i, canvas);
+    }
+    for (const [i, canvas] of drawn) {
+      this.overlayLayers[i]!.layer.append(canvas);
+      this.blinkStills.set(i, canvas);
+    }
+    return null;
+  }
+
+  /** Releases Blink's stills (their pixel buffers too) */
+  public endBlinkStills(): void {
+    for (const canvas of this.blinkStills.values()) {
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas.remove();
+    }
+    this.blinkStills.clear();
   }
 
   /** Puts the Wipe range back on the painted (or held) value without a full render */
@@ -1344,6 +1417,13 @@ export class StageRenderer {
       const rec = this.overlayLayers[i]!;
       this.syncImageSource(rec, image);
       this.syncAnimatedPresentation(rec, image, state);
+      // While Blink runs, a participant shows only the still Blink drew at Start
+      const blinkStill = state.mode === 'toggle' && state.blinkParticipants ? this.blinkStills.get(i) : undefined;
+      for (const [j, canvas] of this.blinkStills) if (j === i) canvas.hidden = !blinkStill;
+      if (blinkStill) {
+        rec.img.hidden = true;
+        if (rec.stillCanvas) rec.stillCanvas.hidden = true;
+      }
 
       const opacity = opacities.get(i);
       const isParticipating = opacity !== undefined;

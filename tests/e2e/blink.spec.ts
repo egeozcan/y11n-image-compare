@@ -218,13 +218,44 @@ test.describe('<y11n-image-compare> Blink', () => {
     await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
   });
 
-  test('review 2: an author "static" override is not verification; Blink refuses', async ({ page }) => {
+  test('review 3: ticks swap only Blink\'s own stills, never live images', async ({ page }) => {
     const el = await setup(page);
+    // An author "static" override is not verification: what Blink shows must not depend on it
     await el.evaluate((node) => {
       const e = node as El;
       e.images = e.images.map((img) => ({ ...img, animated: false })) as El['images'];
     });
+    await page.waitForFunction(() => {
+      const e = document.querySelector('#demo-compare')!;
+      return [...e.shadowRoot!.querySelectorAll('.stage-layer img')].filter((i) => (i as HTMLImageElement).complete).length >= 2;
+    });
     await el.locator('[data-ref="blink-btn"]').click();
-    await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
+    await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(async () => (await commits(page)).length).toBeGreaterThan(1);
+    const shown = await el.evaluate((n) => {
+      const sr = n.shadowRoot!;
+      const visibleImgs = [...sr.querySelectorAll<HTMLImageElement>('.overlay-canvas .stage-layer:not([hidden]) img')].filter((i) => !i.hidden);
+      const stills = [...sr.querySelectorAll<HTMLCanvasElement>('.overlay-canvas canvas.blink-still')].filter((c) => !c.hidden && c.closest('[hidden]') === null);
+      return { visibleImgs: visibleImgs.length, stills: stills.length, names: stills.map((c) => c.getAttribute('aria-label')) };
+    });
+    expect(shown.visibleImgs).toBe(0);
+    expect(shown.stills).toBe(1);
+    expect(['Red', 'Blue']).toContain(shown.names[0]);
+    await el.locator('[data-ref="blink-btn"]').click();
+    await page.waitForTimeout(500);
+    expect(await el.evaluate((n) => n.shadowRoot!.querySelectorAll('canvas.blink-still').length)).toBe(0);
+  });
+
+  test('review 3: a label edit during Blink hands back paced', async ({ page }) => {
+    const el = await setup(page);
+    await el.locator('[data-ref="blink-btn"]').click();
+    await expect.poll(async () => (await commits(page)).at(-1)?.[1]).toBe('1');
+    const t0 = (await commits(page)).at(-1)![0];
+    await el.evaluate((node) => {
+      const e = node as El;
+      e.images = e.images.map((img, i) => ({ ...img, label: `Renamed ${i}` }));
+    });
+    await page.waitForTimeout(600);
+    for (const [t] of (await commits(page)).filter(([t]) => t > t0)) expect(t - t0).toBeGreaterThanOrEqual(349);
   });
 });

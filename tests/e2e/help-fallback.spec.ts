@@ -52,8 +52,11 @@ test.describe('<y11n-image-compare> Help fallback modal', () => {
 
   test('disposal closes Help and removes inert', async ({ page }) => {
     const { el, dialog } = await openFallbackHelp(page);
+    await el.locator('[data-action="close-help"]').focus();
     await el.evaluate((n) => (n as unknown as { destroyControllers: () => void }).destroyControllers());
     await expect(dialog).not.toHaveAttribute('open', '');
     expect(await page.evaluate(() => document.querySelectorAll('[inert]').length)).toBe(0);
+    // Focus that was inside Help returns to its invoker, not <body>
+    await expect(el.locator('[data-action="open-help"]')).toBeFocused();
   });
 });
