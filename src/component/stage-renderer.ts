@@ -153,6 +153,8 @@ export class StageRenderer {
 
   // Persistent DOM pools to avoid recreating <img> nodes or losing focus
   private readonly sbsPanes: PaneRecord[] = [];
+  /** Side-by-Side pane order (slot → image index); Flip exchanges the Base and Compare panes */
+  private paneOrder: number[] = [];
   private overlayCamera: HTMLDivElement | null = null;
   private overlayRefFrame: HTMLDivElement | null = null;
   private readonly overlayLayers: OverlayLayerRecord[] = [];
@@ -238,6 +240,20 @@ export class StageRenderer {
 
   public getStageViewport(): HTMLDivElement {
     return this.stageViewport;
+  }
+
+  /** Flip in Side-by-Side: the two panes trade positions, the others keep theirs */
+  public swapPanes(a: number, b: number): void {
+    const ia = this.paneOrder.indexOf(a);
+    const ib = this.paneOrder.indexOf(b);
+    if (ia < 0 || ib < 0) return;
+    this.paneOrder[ia] = b;
+    this.paneOrder[ib] = a;
+  }
+
+  /** New sources: panes return to image order */
+  public resetPaneOrder(): void {
+    this.paneOrder = [];
   }
 
   public getWipeRange(): HTMLInputElement {
@@ -788,6 +804,23 @@ export class StageRenderer {
     }
   }
 
+  /** Puts the pane elements in `paneOrder`, keeping focus on a moved pane's control */
+  private syncPaneOrder(count: number): void {
+    const valid =
+      this.paneOrder.length === count &&
+      [...this.paneOrder].sort((x, y) => x - y).every((v, i) => v === i);
+    if (!valid) this.paneOrder = Array.from({ length: count }, (_, i) => i);
+    const roots = this.paneOrder.map((i) => this.sbsPanes[i]!.root);
+    const current = [...this.sbsGrid.children].filter((c) => roots.includes(c as HTMLDivElement));
+    if (current.length === roots.length && current.every((c, i) => c === roots[i])) return;
+    const active = this.shadow.activeElement as HTMLElement | null;
+    const restore = active && roots.some((r) => r.contains(active)) ? active : null;
+    for (const root of roots) this.sbsGrid.append(root);
+    // Retired panes (beyond `count`) stay after the visible ones
+    for (let i = count; i < this.sbsPanes.length; i++) this.sbsGrid.append(this.sbsPanes[i]!.root);
+    if (restore && this.shadow.activeElement !== restore) restore.focus({ preventScroll: true });
+  }
+
   private ensureSideBySidePanes(count: number): void {
     while (this.sbsPanes.length < count) {
       const idx = this.sbsPanes.length;
@@ -941,6 +974,7 @@ export class StageRenderer {
     const count = state.images.length;
     this.sbsGrid.dataset['count'] = String(count);
     this.ensureSideBySidePanes(count);
+    this.syncPaneOrder(count);
 
     const failedIndices: number[] = [];
 
@@ -957,6 +991,7 @@ export class StageRenderer {
       }
 
       pane.headerName.textContent = image.label;
+      pane.headerName.title = image.label;
       pane.headerDims.textContent =
         image.status === 'loaded'
           ? `${image.naturalWidth}×${image.naturalHeight}`

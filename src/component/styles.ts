@@ -1050,10 +1050,12 @@ input[type="range"]:focus-visible {
 }
 
 .sbs-pane-name {
+  /* One line: pane geometry never depends on label text or role (the full name is in the title) */
   min-inline-size: 0;
   max-inline-size: 100%;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .sbs-pane-meta {

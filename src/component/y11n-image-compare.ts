@@ -41,6 +41,7 @@ import {
   createInitialState,
   inspectorAvailable,
   isFeatureOn,
+  isPairView,
   getImageOffset,
   getImageWarp,
   isValidImageInput,
@@ -73,6 +74,7 @@ import {
   type CompareState,
   type CompareWarningDetail,
   type DiffChangeDetail,
+  type SelectionChangeDetail,
   type DiffUnavailableReason,
   type FitMode,
   type FitReference,
@@ -436,6 +438,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onFitReferenceChange: (ref) => {
         if (ref === this.#state.fitReference) return;
         if (!this.#guardFrameReplacement()) return;
+        this.#endGeometryPin();
         this.#state.fitReference = ref;
         this.#reflectAttribute('fit-reference', ref);
         this.#reclampPan();
@@ -921,6 +924,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (parsed !== 'warp') {
       this.#cancelActiveWarpDrag();
     }
+    this.#endGeometryPin();
     this.#state.fit = parsed;
     if (parsed === 'warp') {
       this.#ensureVisibleWarpTarget();
@@ -937,6 +941,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   public set fitReference(value: FitReference) {
     const parsed = parseFitReference(value);
     if (this.#state.fitReference === parsed) return;
+    this.#endGeometryPin();
     this.#state.fitReference = parsed;
     this.#reclampPan();
     this.#reflectAttribute('fit-reference', parsed);
@@ -1242,32 +1247,77 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#render();
   }
 
+  /**
+   * Flip: exchange Base and Compare in place, keeping the alignment. Offered in pair views (Side-by-
+   * Side, Wipe, Difference, and Toggle, Fade and Onion in their effective pair scope); a no-op
+   * elsewhere. Emits one `y11n-selection-change` and shares the flash guard's budget.
+   */
   public swapPair(): void {
-    if (this.#state.images.length < 2) return;
-    // Fade Sequence displays a stop, not a pair: swapping would change the reported selection and
-    // the alignment base without changing what is shown
-    if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && this.#state.images.length > 2) {
-      return;
+    this.#flip(false);
+  }
+
+  /** The Base and Compare roles of the current pair view (Toggle: Pair A and Pair B) */
+  #pairRoles(): { base: number; compare: number } {
+    const st = this.#state;
+    if (st.mode === 'toggle') {
+      const base = st.referenceIndex;
+      // With exactly two images the roles are the two distinct images, whatever is displayed
+      const compare = st.images.length === 2 ? (base === 0 ? 1 : 0) : st.compareIndex;
+      return { base, compare };
     }
-    if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
-      const prevA = this.#state.referenceIndex;
-      this.#state.referenceIndex = this.#state.compareIndex;
-      this.#state.compareIndex = prevA;
-      this.#state.activeIndex = this.#state.referenceIndex;
+    return { base: st.activeIndex, compare: st.compareIndex };
+  }
+
+  /** Returns whether the swap happened */
+  #flip(fromUser: boolean): boolean {
+    const st = this.#state;
+    if (!isPairView(st)) return false;
+    const { base, compare } = this.#pairRoles();
+    if (base === compare) return false;
+    // Rejected by the flash budget: nothing changes, queued writes stay queued
+    if (!this.#guardFrameReplacement()) return false;
+    // Accepted: an older deferred mirror value must not land in the old orientation
+    this.#cancelDeferredSlider('fade');
+    this.#cancelDeferredSlider('onion');
+    // The geometry reference stays where it is (pinned), whatever the roles become
+    const geometry = geometryReferenceIndex(st);
+    if (st.mode === 'toggle') {
+      st.referenceIndex = compare;
+      st.compareIndex = base;
+      // The displayed image does not change; only its role does
     } else {
-      const prevActive = this.#state.activeIndex;
-      this.#state.activeIndex = this.#state.compareIndex;
-      this.#state.compareIndex = prevActive;
-      if (this.#state.mode !== 'toggle') {
-        this.#state.referenceIndex = this.#state.activeIndex;
+      st.activeIndex = compare;
+      st.compareIndex = base;
+      st.referenceIndex = st.activeIndex;
+      if (st.mode === 'fade') {
+        st.fade = 100 - st.fade;
+        this.#reflectAttribute('fade', String(st.fade));
+      } else if (st.mode === 'onion-skin') {
+        st.onionOpacity = 100 - st.onionOpacity;
+        this.#reflectAttribute('onion-opacity', String(st.onionOpacity));
+      } else if (st.mode === 'side-by-side') {
+        this.#renderer.swapPanes(base, compare);
       }
     }
+    st.geometryPin = geometry === st.referenceIndex ? null : geometry;
     this.#ensureVisibleWarpTarget();
-    this.#reclampPan();
-    this.#reflectAttribute('active-index', String(this.#state.activeIndex));
-    this.#reflectAttribute('compare-index', String(this.#state.compareIndex));
+    this.#reflectAttribute('active-index', String(st.activeIndex));
+    this.#reflectAttribute('compare-index', String(st.compareIndex));
     this.#invalidateAndScheduleDiffMetrics();
     this.#render();
+    this.#emitSelectionChange();
+    if (fromUser) {
+      const roles = this.#pairRoles();
+      const a = st.images[roles.base]?.label ?? 'Base';
+      const b = st.images[roles.compare]?.label ?? 'Compare';
+      this.#announce(`Swapped: Base is now ${a}, Compare is now ${b}`);
+    }
+    return true;
+  }
+
+  /** A real Base change, a fit or reference change, or new sources re-resolve the geometry reference */
+  #endGeometryPin(): void {
+    this.#state.geometryPin = null;
   }
 
   // ---------- Internal Helpers ----------
@@ -1361,6 +1411,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         if (parsedFit !== 'warp') {
           this.#cancelActiveWarpDrag();
         }
+        if (parsedFit !== this.#state.fit) this.#endGeometryPin();
         this.#state.fit = parsedFit;
         if (this.#state.fit === 'warp') {
           this.#ensureVisibleWarpTarget();
@@ -1370,6 +1421,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         break;
       }
       case 'fit-reference':
+        if (parseFitReference(value) !== this.#state.fitReference) this.#endGeometryPin();
         this.#state.fitReference = parseFitReference(value);
         this.#reclampPan();
         this.#invalidateAndScheduleDiffMetrics();
@@ -1728,12 +1780,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#reflectAttribute('fade', String(targetFade));
     } else if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
       if (clamped === this.#state.referenceIndex || clamped === this.#state.compareIndex) {
+        // Selects what is displayed, not Base: the geometry pin stays
         this.#state.activeIndex = clamped;
       } else {
+        this.#endGeometryPin();
         this.#state.referenceIndex = clamped;
         this.#state.activeIndex = clamped;
       }
     } else {
+      if (this.#state.mode !== 'toggle' && clamped !== this.#state.activeIndex) this.#endGeometryPin();
       reconcileSelection(this.#state, clamped, undefined);
       if (this.#state.mode !== 'toggle') {
         this.#state.referenceIndex = this.#state.activeIndex;
@@ -1802,6 +1857,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       prevImages.some((p, i) => p.sourceIdentityKey !== resolved.images[i]?.sourceIdentityKey)
     ) {
       this.#savedTogglePairB = null;
+      // New sources: the geometry reference re-resolves and panes return to image order
+      this.#endGeometryPin();
+      this.#renderer.resetPaneOrder();
       // Play consent was given for the previous images: new sources start paused (WCAG 2.2.2);
       // metadata-only edits (same sources) keep playing
       this.#state.animationsPlaying = false;
@@ -2654,6 +2712,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #setBaseFromUser(index: number): void {
     if (index !== this.#state.activeIndex && !this.#guardFrameReplacement()) return;
+    this.#endGeometryPin();
     reconcileSelection(this.#state, index, undefined);
     this.#state.referenceIndex = this.#state.activeIndex;
     this.#ensureVisibleWarpTarget();
@@ -2675,6 +2734,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         return;
       }
       const prevA = this.#state.referenceIndex;
+      if (index !== prevA) this.#endGeometryPin();
       if (index === this.#state.compareIndex) {
         this.#state.compareIndex = prevA;
       }
@@ -2748,6 +2808,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.compareIndex = (index + 1) % count;
       }
       if (this.#state.mode === 'side-by-side') {
+        if (this.#state.referenceIndex !== index) this.#endGeometryPin();
         this.#state.referenceIndex = this.#state.activeIndex;
       }
     } else {
@@ -2755,6 +2816,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#toolbar.sync(this.#state);
         return;
       }
+      if (index !== this.#state.activeIndex) this.#endGeometryPin();
       reconcileSelection(this.#state, index, undefined);
       this.#state.referenceIndex = this.#state.activeIndex;
     }
@@ -2822,20 +2884,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #swapPairFromUser(): void {
-    if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && this.#state.images.length > 2) {
-      return;
-    }
-    // Swapping changes the base (and thus the shared reference frame) in Side-by-Side too
-    if (!this.#guardFrameReplacement()) return;
-    this.swapPair();
-    this.#emitSelectionChange();
-    const aIdx =
-      this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair'
-        ? this.#state.referenceIndex
-        : this.#state.activeIndex;
-    const a = this.#state.images[aIdx]?.label ?? 'A';
-    const b = this.#state.images[this.#state.compareIndex]?.label ?? 'B';
-    this.#announce(`Swapped Base to ${a} and Compare to ${b}`);
+    this.#flip(true);
   }
 
   #ensureCrosshairVisible(): boolean {
@@ -3080,6 +3129,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.compareIndex = (this.#state.activeIndex + 1) % count;
       }
       if (this.#state.mode !== 'toggle') {
+        this.#endGeometryPin();
         this.#state.referenceIndex = this.#state.activeIndex;
       }
     }
@@ -3632,6 +3682,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (fit !== 'warp') {
       this.#cancelActiveWarpDrag();
     }
+    if (fit !== this.#state.fit) this.#endGeometryPin();
     this.#state.fit = fit;
     this.#state.warpError = null;
     if (fit === 'warp') {
@@ -4299,8 +4350,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #wipeContextToken = 0;
 
   #render(): void {
-    // Leaving Wipe, another pair, new sources or a failed side: drop deferred Wipe work first
     const st = this.#state;
+    // The pin only holds while the pinned image is one of the pair's two roles
+    if (st.geometryPin !== null) {
+      const { base, compare } = this.#pairRoles();
+      if (st.geometryPin !== base && st.geometryPin !== compare) st.geometryPin = null;
+    }
+    // Leaving Wipe, another pair, new sources or a failed side: drop deferred Wipe work first
     const a = st.images[st.activeIndex];
     const b = st.images[st.compareIndex];
     const wipeContext =
@@ -4366,10 +4422,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #emitSelectionChange(): void {
+    const st = this.#state;
     this.#dispatch('y11n-selection-change', {
-      activeIndex: this.#state.activeIndex,
-      compareIndex: this.#state.compareIndex,
-    });
+      activeIndex: st.activeIndex,
+      compareIndex: st.compareIndex,
+      // Toggle's Base role is Pair A, apart from the displayed image
+      baseIndex: st.mode === 'toggle' ? st.referenceIndex : st.activeIndex,
+    } satisfies SelectionChangeDetail);
   }
 
   #emitTransformChange(): void {
