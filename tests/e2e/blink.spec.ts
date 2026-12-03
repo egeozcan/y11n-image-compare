@@ -193,4 +193,16 @@ test.describe('<y11n-image-compare> Blink', () => {
     const stopped = await new AxeBuilder({ page }).include('#demo-compare').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
     expect(stopped.violations).toEqual([]);
   });
+
+  test('review: a same-value fit write does not hand back unpaced; destroyControllers unlocks', async ({ page }) => {
+    const el = await setup(page);
+    await el.locator('[data-ref="blink-btn"]').click();
+    await expect.poll(async () => (await commits(page)).at(-1)?.[1]).toBe('1');
+    const n = (await commits(page)).length;
+    await el.evaluate((node) => ((node as El).fit = (node as El).fit));
+    expect((await commits(page)).length).toBe(n);
+    await el.evaluate((node) => (node as unknown as { destroyControllers: () => void }).destroyControllers());
+    await expect(el.locator('[data-ref="blink-btn"]')).toHaveAttribute('aria-pressed', 'false');
+    await expect(el.locator('[data-ref="stage-badge"]')).not.toContainText('Blinking');
+  });
 });

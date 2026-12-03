@@ -269,8 +269,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
   /** Advances on disconnect and controller disposal: older async work does nothing */
   #workEpoch = 0;
   #disposed = false;
-  /** Images whose animation / media-kind inspection has not finished (restarted on reconnect) */
-  readonly #inflightInspections = new Set<ResolvedImage>();
+  /**
+   * Request generations whose animation / media-kind inspection has not finished (restarted on
+   * reconnect). Keyed by generation, not record: a relabel replaces the record, not the request.
+   */
+  readonly #inflightInspections = new Set<number>();
   /** Wipe grip drag: the committed (painted) value at its start, for cancellation */
   #wipeGestureStart: number | null = null;
 
@@ -336,7 +339,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onToggleLabels: () => this.#toggleLabels(),
       onToggleInspector: () => this.#toggleInspector(),
       onOpenHelp: () => {
-        this.#stopBlink('mutation');
+        this.#stopBlink('stop');
         this.#toolbar.openShortcutsDialog();
       },
       onCloseHelp: () => this.#toolbar.closeShortcutsDialog(true),
@@ -482,7 +485,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onFitChange: (fit) => this.#setFitFromUser(fit),
       onFitReferenceChange: (ref) => {
         if (ref === this.#state.fitReference) return;
-        this.#stopBlink('mutation');
+        this.#stopBlink('stop');
         if (!this.#guardFrameReplacement()) return;
         this.#endGeometryPin();
         this.#state.fitReference = ref;
@@ -495,7 +498,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       },
       onAnchorChange: (anchor) => {
         if (anchor === this.#state.anchor) return;
-        this.#stopBlink('mutation');
+        this.#stopBlink('stop');
         if (!this.#guardFrameReplacement()) return;
         this.#state.anchor = anchor;
         this.#reflectAttribute('anchor', anchor);
@@ -733,7 +736,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         if (was && !dragging) this.#queueDiffSettle();
       },
       onOpenHelp: () => {
-        this.#stopBlink('mutation');
+        this.#stopBlink('stop');
         this.#toolbar.openShortcutsDialog();
       },
       onWipeGestureStart: () => {
@@ -847,7 +850,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     this.#heldDiffOutcome = null;
     this.#heldDiffLive = null;
-    for (const img of this.#inflightInspections) {
+    for (const img of this.#state.images) {
+      if (!this.#inflightInspections.has(img.generation)) continue;
       img.kindCheckedSrc = undefined;
       if (typeof img.authorAnimated !== 'boolean') img.animatedCheckedSrc = undefined;
     }
@@ -974,9 +978,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return this.#state.fit;
   }
   public set fit(value: FitMode) {
-    this.#stopBlink('mutation');
     const parsed = parseFit(value);
     if (this.#state.fit === parsed) return;
+    // Alignment changes stop Blink with its paced hand-back (they do not replace the frame)
+    this.#stopBlink('stop');
     if (parsed !== 'warp') {
       this.#cancelActiveWarpDrag();
     }
@@ -995,9 +1000,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return this.#state.fitReference;
   }
   public set fitReference(value: FitReference) {
-    this.#stopBlink('mutation');
     const parsed = parseFitReference(value);
     if (this.#state.fitReference === parsed) return;
+    this.#stopBlink('stop');
     this.#endGeometryPin();
     this.#state.fitReference = parsed;
     this.#reclampPan();
@@ -1010,9 +1015,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return this.#state.anchor;
   }
   public set anchor(value: AnchorPoint) {
-    this.#stopBlink('mutation');
     const parsed = parseAnchor(value);
     if (this.#state.anchor === parsed) return;
+    this.#stopBlink('stop');
     this.#state.anchor = parsed;
     this.#reclampPan();
     this.#reflectAttribute('anchor', parsed);
@@ -1225,7 +1230,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   public resetAlignment(): void {
-    this.#stopBlink('mutation');
+    this.#stopBlink('stop');
     this.#state.offsets = {};
     this.#state.offsetError = null;
     this.#state.anchor = 'center';
@@ -1236,7 +1241,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   public resetWarp(index?: number): void {
-    this.#stopBlink('mutation');
+    this.#stopBlink('stop');
     this.#cancelActiveWarpDrag();
     this.#state.warpError = null;
     if (index !== undefined) {
@@ -1371,7 +1376,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#reflectAttribute('active-index', String(st.activeIndex));
     this.#reflectAttribute('compare-index', String(st.compareIndex));
     this.#invalidateAndScheduleDiffMetrics();
+    const version = this.#datasetVersion;
     this.#render();
+    // A listener (e.g. of the `stale` publication) replaced the inputs: this Flip lost
+    if (this.#datasetVersion !== version) return true;
     this.#emitSelectionChange();
     if (fromUser) {
       const roles = this.#pairRoles();
@@ -1474,7 +1482,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         break;
       }
       case 'fit': {
-        this.#stopBlink('mutation');
+        this.#stopBlink('stop');
         const parsedFit = parseFit(value);
         if (parsedFit !== 'warp') {
           this.#cancelActiveWarpDrag();
@@ -1489,14 +1497,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
         break;
       }
       case 'fit-reference':
-        this.#stopBlink('mutation');
+        this.#stopBlink('stop');
         if (parseFitReference(value) !== this.#state.fitReference) this.#endGeometryPin();
         this.#state.fitReference = parseFitReference(value);
         this.#reclampPan();
         this.#invalidateAndScheduleDiffMetrics();
         break;
       case 'anchor':
-        this.#stopBlink('mutation');
+        this.#stopBlink('stop');
         this.#state.anchor = parseAnchor(value);
         this.#reclampPan();
         this.#invalidateAndScheduleDiffMetrics();
@@ -2169,7 +2177,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const expectedGeneration = img.generation;
     const win = this.ownerDocument.defaultView;
     const epoch = this.#workEpoch;
-    this.#inflightInspections.add(img);
+    this.#inflightInspections.add(img.generation);
     void detectImageAnimationAsync(url, {
       crossorigin: img.crossorigin,
       referrerpolicy: img.referrerpolicy,
@@ -2187,7 +2195,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     })
       .catch(() => undefined)
       .finally(() => {
-        if (epoch === this.#workEpoch) this.#inflightInspections.delete(img);
+        if (epoch === this.#workEpoch) this.#inflightInspections.delete(expectedGeneration);
       });
   }
 
@@ -2237,7 +2245,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const doc = this.ownerDocument;
     // Bound to the work epoch: a disconnect or disposal releases it, and a reconnect restarts it
     const epoch = this.#workEpoch;
-    this.#inflightInspections.add(img);
+    this.#inflightInspections.add(img.generation);
     void detectImageAnimationAsync(url, {
       crossorigin: img.crossorigin,
       referrerpolicy: img.referrerpolicy,
@@ -2256,7 +2264,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       expectedHeight: img.status === 'loaded' && img.currentSrc === url ? img.naturalHeight : undefined,
     }).then((isAnim) => {
       if (epoch !== this.#workEpoch) return;
-      this.#inflightInspections.delete(img);
+      this.#inflightInspections.delete(expectedGeneration);
       const cur = this.#state.images[index];
       if (
         !cur ||
@@ -2268,6 +2276,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
         return;
       }
       if (cur.animated === isAnim) return;
+      // A participant's presentation is about to change: Blink must not run across it
+      if (this.#blink?.participants.includes(index)) this.#stopBlink('mutation');
       cur.animated = isAnim;
       this.#syncHasAnimatedImages();
       this.#invalidateAndScheduleDiffMetrics();
@@ -2419,6 +2429,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     img.animatedCheckedSrc = typeof img.authorAnimated === 'boolean' ? '__author__' : undefined;
 
     if (sourceUpdated) {
+      // Another source: the geometry reference re-resolves
+      this.#endGeometryPin();
       img.src = nextSrc;
       img.srcset = nextSrcset;
       img.sizes = nextSizes;
@@ -2813,8 +2825,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #setBaseFromUser(index: number): void {
+    if (index === this.#state.activeIndex) return;
     this.#stopBlink('mutation');
-    if (index !== this.#state.activeIndex && !this.#guardFrameReplacement()) return;
+    if (!this.#guardFrameReplacement()) return;
     this.#endGeometryPin();
     reconcileSelection(this.#state, index, undefined);
     this.#state.referenceIndex = this.#state.activeIndex;
@@ -3229,6 +3242,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.activeIndex === this.#state.referenceIndex
           ? this.#state.compareIndex
           : this.#state.referenceIndex;
+    } else if (this.#state.mode === 'toggle' && count === 2) {
+      // Two images are always a pair: the roles stay the two distinct images, whichever is shown
+      this.#state.activeIndex = (this.#state.activeIndex + direction + count) % count;
+      this.#state.compareIndex = this.#state.referenceIndex === 0 ? 1 : 0;
     } else {
       this.#state.activeIndex = (this.#state.activeIndex + direction + count) % count;
       if (this.#state.compareIndex === this.#state.activeIndex) {
@@ -3445,6 +3462,16 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#announce('Pause animations to use Blink');
       return;
     }
+    // An image still being checked for animation could start playing when its verdict lands, and
+    // one whose frozen frame could not be drawn shows nothing: neither can be blinked
+    if (participants.some((i) => st.images[i]?.animated === undefined)) {
+      this.#announce('Blink is available once every image has been checked for animation');
+      return;
+    }
+    if (participants.some((i) => this.#renderer.isStillUnavailable(i))) {
+      this.#announce('Blink is unavailable: an image cannot be shown as a still frame');
+      return;
+    }
     // Restarting inside a restoration keeps the frame on screen
     const prev = this.#blink;
     if (prev?.timer) clearTimeout(prev.timer);
@@ -3557,7 +3584,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const needsRestore = st.blinkDisplayIndex !== null && st.blinkDisplayIndex !== st.activeIndex;
     if (kind === 'teardown' || kind === 'mutation' || !needsRestore) {
       finish();
-      if (kind !== 'teardown') this.#render();
+      // Disposal leaves the element attached: show the selection again, unlocked
+      if (kind !== 'teardown' || this.isConnected) this.#render();
       return;
     }
     b.restoring = true;
@@ -3622,7 +3650,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #selectWarpTargetFromUser(idx: number): void {
-    this.#stopBlink('mutation');
+    this.#stopBlink('stop');
     const target = clamp(idx, 0, Math.max(0, this.#state.images.length - 1));
     // Retargeting to a currently invisible layer replaces the painted frame: share the flash budget
     if (
@@ -4029,9 +4057,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #setFitFromUser(fit: FitMode): void {
-    this.#stopBlink('mutation');
     // Fit changes can replace most of the painted frame (e.g. Actual <-> Stretch in Difference)
     if (fit !== this.#state.fit && !this.#guardFrameReplacement()) return;
+    if (fit !== this.#state.fit) this.#stopBlink('stop');
     if (fit !== 'warp') {
       this.#cancelActiveWarpDrag();
     }
@@ -4101,7 +4129,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #updateOffsetFromUser(axis: 'x' | 'y', valueOrDelta: number, isDelta: boolean): void {
-    this.#stopBlink('mutation');
+    this.#stopBlink('stop');
     const idx = this.#state.offsetTargetIndex;
     const prev = this.#state.offsets[idx] ?? { x: 0, y: 0 };
     const rawVal = Math.round(isDelta ? prev[axis] + valueOrDelta : valueOrDelta);
@@ -4666,12 +4694,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
       img ? `${img.generation}.${img.loadRevision}.${img.status}.${img.naturalWidth}x${img.naturalHeight}` : '-';
     const a = st.activeIndex;
     const b = st.compareIndex;
-    const identity = `${a}:${b}:${compactHash(st.images[a]?.sourceIdentityKey ?? '')}:${compactHash(st.images[b]?.sourceIdentityKey ?? '')}`;
-    return `${identity}#${JSON.stringify([
-      token(st.images[a]),
-      token(st.images[b]),
-      ref.width,
-      ref.height,
+    // `<identity>#<load state>`: an unavailable summary goes stale only when the identity changes
+    // (pair, sources, alignment), not while the same sources reload (Retry, row 9)
+    const identity = JSON.stringify([
+      a,
+      b,
+      compactHash(st.images[a]?.sourceIdentityKey ?? ''),
+      compactHash(st.images[b]?.sourceIdentityKey ?? ''),
       st.fit,
       st.anchor,
       getImageOffset(st, a),
@@ -4679,7 +4708,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       committedWarp(a),
       committedWarp(b),
       st.crispPixels,
-    ])}`;
+    ]).replaceAll('#', '%23');
+    return `${identity}#${JSON.stringify([token(st.images[a]), token(st.images[b]), ref.width, ref.height])}`;
   }
 
   /**

@@ -1049,6 +1049,12 @@ input[type="range"]:focus-visible {
   font-weight: 600;
 }
 
+.sbs-pane-meta > button {
+  /* Fits "Base (A)" and "Set Base" alike, so Flip swapping them never rewraps a header */
+  min-inline-size: 5.5em;
+  justify-content: center;
+}
+
 .sbs-pane-name {
   /* One line: pane geometry never depends on label text or role (the full name is in the title) */
   min-inline-size: 0;

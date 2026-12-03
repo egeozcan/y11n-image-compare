@@ -218,4 +218,14 @@ test.describe('<y11n-image-compare> Flip', () => {
     await page.waitForTimeout(1300);
     expect(await el.evaluate((n) => (n as El).fade)).toBe(after);
   });
+
+  test('review: two-image Toggle keeps distinct roles in events after Flip and steps', async ({ page }) => {
+    const el = await setup(page, { mode: 'toggle' });
+    await el.locator('[data-ref="swap-pair-btn"]').click();
+    await el.locator('[data-action="next-image"]').click();
+    await el.locator('[data-action="next-image"]').click();
+    const log = await selLog(page);
+    for (const d of log) expect(d['baseIndex'], JSON.stringify(d)).not.toBe(d['compareIndex']);
+    await expect(el.locator('[data-ref="flip-readout"]')).toHaveText('Base: Tall. Compare: Wide.');
+  });
 });
