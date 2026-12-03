@@ -2,6 +2,7 @@ export type CompareMode =
   | 'side-by-side'
   | 'toggle'
   | 'fade'
+  | 'wipe'
   | 'onion-skin'
   | 'difference';
 
@@ -205,13 +206,25 @@ export interface CompareState {
   onionScope: OnionScope;
   onionTint: boolean;
   onionLayerVisibility: Record<number, boolean>;
+  /** Wipe divider position as a percentage (1–99) of the stage viewport's width (painted value) */
+  wipe: number;
+  /**
+   * Geometry reference pinned by Flip: the image whose box defines the reference box under
+   * `fit-reference="base"`, held apart from the Base role until Base really changes. `null`: the
+   * geometry reference is `referenceIndex`.
+   */
+  geometryPin: number | null;
+  /** Blink (Toggle): the image the stage shows instead of the selection, or null when not blinking */
+  blinkDisplayIndex: number | null;
+  /** Blink participants while it runs or restores (pan bounds are their union), else null */
+  blinkParticipants: readonly number[] | null;
   diffGain: number;
   diffInvert: boolean;
   diffPercent: number | null;
   diffPercentLabel: string | null;
   diffUnavailableReason: string | null;
   diffCorsBlocked: boolean;
-  diffReadbackState: 'pending' | 'readable' | 'blocked';
+  diffReadbackState: 'pending' | 'readable' | 'blocked' | 'failed';
   diffSpatialSummary: string | null;
   diffRegions: DiffRegionSummary[];
 
@@ -242,6 +255,42 @@ export interface CompareState {
   disabledFeatures: ReadonlySet<CompareFeature>;
 }
 
+/** Why Difference has no measurement for the current inputs (see `y11n-diff-change`) */
+export type DiffUnavailableReason =
+  | 'too-few-images'
+  | 'load-failed'
+  | 'cors-blocked'
+  | 'readback-failed'
+  | 'disabled';
+
+/**
+ * Detail of `y11n-diff-change` and the value of `diffSummary` (`measure-diff`). Frozen.
+ * `revision` counts published measurements; it does not advance for `stale` or `unavailable`.
+ */
+export interface DiffChangeDetail {
+  readonly status: 'ready' | 'stale' | 'unavailable';
+  readonly revision: number;
+  /** Share of the reference box where the two black-matted layers differ at all, 0–100 */
+  readonly percentChanged: number | null;
+  /** Formatted value as shown in the Difference panel, e.g. "12.5%" or "~0.4% (sampled)" */
+  readonly label: string | null;
+  /** The comparison ran on a downsampled grid */
+  readonly sampled: boolean;
+  /** A sampled comparison found no difference; finer differences may remain */
+  readonly inconclusive: boolean;
+  readonly reason: DiffUnavailableReason | null;
+  readonly baseIndex: number | null;
+  readonly compareIndex: number | null;
+}
+
+export interface SelectionChangeDetail {
+  /** The displayed image (Toggle) or the Base image (other modes) */
+  activeIndex: number;
+  compareIndex: number;
+  /** The Base role: Pair A in Toggle Pair, otherwise equal to `activeIndex` */
+  baseIndex: number;
+}
+
 export const MIN_IMAGES = 2;
 export const MAX_IMAGES = 6;
 export const MIN_ZOOM = 0.1;
@@ -254,6 +303,7 @@ export const VALID_MODES: readonly CompareMode[] = [
   'side-by-side',
   'toggle',
   'fade',
+  'wipe',
   'onion-skin',
   'difference',
 ];

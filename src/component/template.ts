@@ -81,6 +81,11 @@ function buildIcons(doc: Document) {
       s(doc, 'circle', { cx: '8', cy: '10', r: '5' }),
       s(doc, 'circle', { cx: '12', cy: '10', r: '5', 'stroke-dasharray': '2.5 2' }),
     ]),
+    wipe: iconSvg(doc, [
+      s(doc, 'rect', { x: '2.5', y: '3', width: '15', height: '14', rx: '1.5' }),
+      s(doc, 'path', { d: 'M10 3v14' }),
+      s(doc, 'path', { d: 'M4.5 7.5h3M4.5 10h3M4.5 12.5h3', 'stroke-dasharray': '1.5 1.5' }),
+    ]),
     onion: iconSvg(doc, [
       s(doc, 'path', { d: 'M10 3L17 7l-7 4-7-4 7-4z' }),
       s(doc, 'path', { d: 'M3 10.5l7 4 7-4' }),
@@ -130,7 +135,11 @@ const CONTROL_PARTS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['[data-fit]', ['fit-button']],
   ['.warp-corner-btn', ['warp-corner-button']],
   ['.warp-handle', ['warp-handle']],
-  ['input[type="range"]', ['slider']],
+  ['input[type="range"]:not(.wipe-range)', ['slider']],
+  ['[data-ref="blink-btn"]', ['blink-button']],
+  ['[data-ref="blink-rate"]', ['blink-rate']],
+  ['[data-ref="swap-pair-btn"]', ['flip-button']],
+  ['[data-ref="measure-again-btn"]', ['measure-again-button']],
   ['.slider-label', ['slider-label']],
   ['.slider-value', ['slider-value']],
   ['select', ['select']],
@@ -172,6 +181,10 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       icons.fade,
       h(doc, 'span', undefined, ['Fade']),
     ]),
+    h(doc, 'button', { type: 'button', class: 'btn mode-btn', 'data-mode': 'wipe', 'aria-pressed': 'false' }, [
+      icons.wipe,
+      h(doc, 'span', undefined, ['Wipe']),
+    ]),
     h(doc, 'button', { type: 'button', class: 'btn mode-btn', 'data-mode': 'onion-skin', 'aria-pressed': 'false' }, [
       icons.onion,
       h(doc, 'span', undefined, ['Onion']),
@@ -212,11 +225,23 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
         h(doc, 'label', { for: 'y11n-select-base' }, ['Base (A)']),
         h(doc, 'select', { id: 'y11n-select-base', class: 'select', 'data-ref': 'select-base' }),
       ]),
-      h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'swap-pair', 'data-ref': 'swap-pair-btn', 'aria-label': 'Swap Base A and Compare B', title: 'Swap A and B' }, ['⇄']),
       h(doc, 'span', { class: 'inline-field', 'data-ref': 'compare-picker-field' }, [
         h(doc, 'label', { for: 'y11n-select-compare' }, ['Compare (B)']),
         h(doc, 'select', { id: 'y11n-select-compare', class: 'select', 'data-ref': 'select-compare' }),
       ]),
+    ]),
+    // Flip has its own visibility rule (pair views), independent of the pickers
+    h(doc, 'div', { class: 'flip-group', part: 'flip-group', 'data-ref': 'flip-group', hidden: true }, [
+      h(doc, 'button', {
+        type: 'button',
+        class: 'btn btn-compact',
+        'data-action': 'swap-pair',
+        'data-ref': 'swap-pair-btn',
+        'aria-label': 'Swap Base and Compare',
+        'aria-describedby': 'y11n-flip-readout',
+        title: 'Swap Base and Compare',
+      }, ['Swap']),
+      h(doc, 'span', { id: 'y11n-flip-readout', class: 'flip-readout', part: 'flip-readout', 'data-ref': 'flip-readout' }),
     ]),
   ]);
 
@@ -232,6 +257,21 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'next-image' }, ['Next']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-scope', 'aria-pressed': 'false', 'data-ref': 'toggle-scope-btn', hidden: true }, ['Pair A↔B Only']),
     h(doc, 'span', { class: 'tabular', 'data-ref': 'toggle-status' }, ['Click image to switch']),
+    h(doc, 'div', { class: 'blink-group', part: 'blink-group', role: 'group', 'aria-label': 'Blink', 'data-ref': 'blink-group' }, [
+      h(doc, 'button', {
+        type: 'button',
+        class: 'btn btn-compact',
+        'data-action': 'toggle-blink',
+        'data-ref': 'blink-btn',
+        'aria-pressed': 'false',
+      }, ['Blink']),
+      h(doc, 'div', { class: 'slider-group' }, [
+        h(doc, 'label', { class: 'slider-label', for: 'y11n-blink-rate' }, ['Blink rate']),
+        h(doc, 'input', { id: 'y11n-blink-rate', type: 'range', min: '1', max: '3', step: '1', value: '2', 'data-ref': 'blink-rate' }),
+        h(doc, 'span', { class: 'slider-value tabular', 'data-ref': 'blink-rate-value' }, ['2/s']),
+      ]),
+      h(doc, 'span', { id: 'y11n-blink-reason', class: 'inline-note', 'data-ref': 'blink-reason', hidden: true }),
+    ]),
   ]);
 
   const fadePanel = h(doc, 'div', { class: 'mode-bar-section', 'data-panel': 'fade', hidden: true }, [
@@ -266,6 +306,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ]),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-diff-invert', 'aria-pressed': 'false', 'data-ref': 'diff-invert-btn' }, ['Invert']),
     h(doc, 'span', { class: 'diff-badge tabular', part: 'diff-metrics', 'data-ref': 'diff-metrics', hidden: true }),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'measure-again', 'data-ref': 'measure-again-btn', hidden: true }, ['Measure again']),
+    h(doc, 'p', { class: 'diff-legend', part: 'diff-legend', 'data-ref': 'diff-legend' }),
     h(doc, 'details', { class: 'diff-details', part: 'diff-details', 'data-ref': 'diff-summary-details', hidden: true }, [
       h(doc, 'summary', undefined, ['Diff Breakdown']),
       h(doc, 'div', { class: 'diff-breakdown-panel' }, [
@@ -339,6 +381,25 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'div', { class: 'sbs-grid', 'data-ref': 'sbs-grid', hidden: true }),
       h(doc, 'div', { class: 'overlay-canvas', 'data-ref': 'overlay-canvas', hidden: true }),
       h(doc, 'div', { class: 'stage-badge tabular', part: 'image-label', 'data-ref': 'stage-badge', hidden: true }),
+      // Wipe: the divider is a native range (keyboard and touch screen readers) under a grip that is
+      // its pointer proxy; both live in viewport space
+      h(doc, 'div', { class: 'wipe-ui', 'data-ref': 'wipe-ui', hidden: true }, [
+        h(doc, 'span', { class: 'wipe-side-label wipe-side-label-base', part: 'image-label wipe-label', 'data-ref': 'wipe-label-base', 'aria-hidden': 'true' }),
+        h(doc, 'span', { class: 'wipe-side-label wipe-side-label-compare', part: 'image-label wipe-label', 'data-ref': 'wipe-label-compare', 'aria-hidden': 'true' }),
+        h(doc, 'div', { class: 'wipe-divider', part: 'wipe-divider', 'data-ref': 'wipe-divider', 'aria-hidden': 'true' }),
+        h(doc, 'input', {
+          type: 'range',
+          class: 'wipe-range',
+          min: '1',
+          max: '99',
+          step: '1',
+          value: '50',
+          'aria-label': 'Wipe divider',
+          'data-ref': 'wipe-range',
+        }),
+        h(doc, 'div', { class: 'wipe-handle', part: 'wipe-handle', 'data-ref': 'wipe-handle', 'aria-hidden': 'true' }),
+      ]),
+      h(doc, 'p', { class: 'diff-stage-legend', part: 'diff-legend', 'data-ref': 'diff-stage-legend', hidden: true }),
     ]),
     warpOverlay,
     // Placed AFTER the viewport so revealing it never shifts the viewport's layout origin
@@ -541,6 +602,16 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       'mode:toggle',
     ],
     [
+      ['Tap or click the image'],
+      ['Move the Wipe divider there (in Wipe mode)'],
+      'mode:wipe',
+    ],
+    [
+      [h(doc, 'kbd', undefined, ['←']), ' ', h(doc, 'kbd', undefined, ['→']), ' / ', h(doc, 'kbd', undefined, ['Home']), ' / ', h(doc, 'kbd', undefined, ['End'])],
+      ['When the Wipe divider is focused: move it 2% (', h(doc, 'kbd', undefined, ['Shift']), ' 10%), or to 1% / 99%'],
+      'mode:wipe',
+    ],
+    [
       [h(doc, 'kbd', undefined, ['Ctrl']), '/', h(doc, 'kbd', undefined, ['⌘']), ' + Wheel'],
       ['Zoom around cursor'],
       'zoom',
@@ -548,7 +619,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     [
       [h(doc, 'kbd', undefined, ['↑']), ' ', h(doc, 'kbd', undefined, ['↓']), ' ', h(doc, 'kbd', undefined, ['←']), ' ', h(doc, 'kbd', undefined, ['→']), ' / ', h(doc, 'kbd', undefined, ['Backspace'])],
       ['When a warp corner handle is focused: move 1px (', h(doc, 'kbd', undefined, ['Shift']), ' 10px) or reset corner'],
-      'inspector',
+      // Wipe hides the handles: the row needs a mode that shows them
+      'inspector mode:side-by-side|mode:toggle|mode:fade|mode:onion-skin|mode:difference',
     ],
     [
       [h(doc, 'kbd', undefined, ['?'])],
@@ -591,6 +663,10 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
           ]),
         ],
       ),
+    ]),
+    // Flip is a native button (Enter or Space), not a shortcut key
+    h(doc, 'p', { class: 'help-note', 'data-ref': 'help-flip-note' }, [
+      'The Swap button exchanges Base and Compare in place and keeps the alignment. It is offered when two images are compared as a pair.',
     ]),
   ]);
 

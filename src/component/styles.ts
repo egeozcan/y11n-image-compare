@@ -1104,6 +1104,178 @@ input[type="range"]:focus-visible {
   border-right: 1px dashed #09090b;
 }
 
+/* ---------- Wipe ---------- */
+
+.wipe-ui {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+}
+
+.wipe-ui[hidden] {
+  display: none;
+}
+
+/* Wipe's clip surfaces sit where the reference frame is and clip in its coordinates */
+.wipe-surface {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  transform-style: flat;
+}
+
+/* Dual-contrast divider (same treatment as the crosshair, visible in forced colours too) */
+.wipe-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  transform: translateX(-50%);
+  border-left: 1px solid #09090b;
+  border-right: 1px solid #09090b;
+  background: #ffffff;
+}
+
+.wipe-handle {
+  position: absolute;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  /* Declared before any contact: setting it at pointerdown is too late under Pointer Events */
+  touch-action: none;
+  cursor: ew-resize;
+  border: 2px solid #09090b;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px #ffffff, 0 2px 6px rgb(0 0 0 / 0.45);
+}
+
+.wipe-handle::before,
+.wipe-handle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  border: 6px solid transparent;
+  transform: translateY(-50%);
+}
+
+.wipe-handle::before {
+  left: 5px;
+  border-right-color: #09090b;
+}
+
+.wipe-handle::after {
+  right: 5px;
+  border-left-color: #09090b;
+}
+
+/* Visually hidden, but with the grip's geometry so it stays reachable and announces in place */
+.wipe-range {
+  position: absolute;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  pointer-events: none;
+  appearance: none;
+  background: transparent;
+}
+
+.wipe-range:focus-visible + .wipe-handle {
+  outline: 3px solid #ffffff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #09090b, 0 0 0 7px #09090b;
+}
+
+.wipe-range:disabled + .wipe-handle {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.wipe-side-label {
+  position: absolute;
+  top: 0.625rem;
+  max-inline-size: calc(var(--_side-width, 50%) - 1rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.375rem;
+  background: color-mix(in oklab, var(--_surface) 90%, transparent);
+  color: var(--_text);
+  border: 1px solid var(--_border);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.wipe-side-label[hidden] {
+  display: none;
+}
+
+.wipe-side-label-base {
+  left: 0.5rem;
+}
+
+.wipe-side-label-compare {
+  right: 0.5rem;
+}
+
+.diff-stage-legend {
+  position: absolute;
+  right: 0.625rem;
+  top: 0.625rem;
+  z-index: 5;
+  margin: 0;
+  max-inline-size: calc(100% - 1.25rem);
+  padding: 0.25rem 0.625rem;
+  border-radius: 0.375rem;
+  background: color-mix(in oklab, var(--_surface) 90%, transparent);
+  color: var(--_text);
+  border: 1px solid var(--_border);
+  font-size: 0.75rem;
+  pointer-events: none;
+}
+
+.diff-stage-legend[hidden] {
+  display: none;
+}
+
+.diff-legend {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--_text-muted);
+}
+
+.flip-group,
+.blink-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.flip-group[hidden],
+.blink-group[hidden] {
+  display: none;
+}
+
+.help-note {
+  margin: 0.75rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--_text-muted);
+}
+
+.flip-readout,
+.inline-note {
+  font-size: 0.75rem;
+  color: var(--_text-muted);
+}
+
 /* ---------- Unscaled Sibling Warp Handle Overlay ---------- */
 
 .warp-overlay {
@@ -1702,6 +1874,39 @@ dialog.shortcuts-dialog::backdrop {
     forced-color-adjust: none;
     border-left: 2px dashed Highlight;
     border-right: 2px solid Canvas;
+  }
+
+  .wipe-divider {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-left: 1px solid Canvas;
+    border-right: 1px solid Canvas;
+  }
+
+  .wipe-handle {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 2px solid Highlight;
+    box-shadow: none;
+  }
+
+  .wipe-handle::before {
+    border-right-color: CanvasText;
+  }
+
+  .wipe-handle::after {
+    border-left-color: CanvasText;
+  }
+
+  .wipe-range:focus-visible + .wipe-handle {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+
+  .wipe-side-label,
+  .diff-stage-legend {
+    border: 1px solid ButtonBorder;
   }
 }
 `;

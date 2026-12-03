@@ -44,7 +44,7 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
     for (const btn of shadow.querySelectorAll('.btn')) {
       expect(partsOf(btn), btn.textContent ?? '').toContain('button');
     }
-    expect(byPart('mode-button')).toHaveLength(5);
+    expect(byPart('mode-button')).toHaveLength(6);
     expect(byPart('chip')).toHaveLength(2);
     expect(byPart('pane')).toHaveLength(2);
     expect(byPart('pane-header')).toHaveLength(2);
@@ -359,7 +359,8 @@ describe('<y11n-image-compare> component lifecycle & features', () => {
 
     const swapBtn = shadow.querySelector<HTMLButtonElement>('[data-action="swap-pair"]')!;
     const cmpField = shadow.querySelector<HTMLElement>('[data-ref="compare-picker-field"]')!;
-    expect(swapBtn.hidden).toBe(true);
+    // Flip is not offered without a Base↔Compare pair (its own group is hidden)
+    expect(swapBtn.closest('[hidden]')).not.toBeNull();
     expect(cmpField?.hidden).toBe(true);
 
     // Target image 4 (index 3) in warp while in All Layers, then switch back to Pair -> warp target must become visible (0 or 1)

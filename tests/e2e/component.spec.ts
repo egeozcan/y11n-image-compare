@@ -12,7 +12,7 @@ async function assertNoA11yViolations(page: Page, contextLabel: string): Promise
 }
 
 test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
-  test('passes axe-core WCAG 2.2 AA across all 5 modes, inspector, warp, and shortcuts dialog', async ({
+  test('passes axe-core WCAG 2.2 AA across all 6 modes, inspector, warp, and shortcuts dialog', async ({
     page,
   }) => {
     await page.goto('/');
@@ -32,6 +32,12 @@ test.describe('<y11n-image-compare> E2E & WCAG 2.2 AA Accessibility', () => {
     await compare.locator('[data-mode="fade"]').click();
     await expect(compare.locator('[data-ref="fade-slider"]')).toBeVisible();
     await assertNoA11yViolations(page, 'Fade');
+
+    // 3b. Wipe, with the divider control focused
+    await compare.locator('[data-mode="wipe"]').click();
+    await expect(compare.locator('[data-ref="wipe-ui"]')).toBeVisible();
+    await compare.locator('[data-ref="wipe-range"]').focus();
+    await assertNoA11yViolations(page, 'Wipe');
 
     // 4. Onion Skin + Color Tint
     await compare.locator('[data-mode="onion-skin"]').click();

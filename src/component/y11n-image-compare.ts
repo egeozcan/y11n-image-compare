@@ -39,9 +39,11 @@ import {
   parseModes,
   parseNumberClamped,
   parseTheme,
+  parseWipe,
   parseZoom,
   reconcileSelection,
   resolveImages,
+  geometryReferenceIndex,
 } from '../core/state';
 import {
   FEATURES,
@@ -135,8 +137,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     'anchor',
     'zoom',
     'fade',
+    'wipe',
     'onion-opacity',
     'diff-gain',
+    'measure-diff',
     'active-index',
     'compare-index',
     'theme',
@@ -225,6 +229,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     prevCorner: WarpCornerKey;
   } | null = null;
   #warpUndoSnapshots: Record<number, { hasPrev: boolean; prevQuad: Quad | undefined }> = {};
+  /** Wipe grip drag: the committed (painted) value at its start, for cancellation */
+  #wipeGestureStart: number | null = null;
 
   constructor() {
     super();
@@ -597,7 +603,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         const ref = computeReferenceDimensions(
           this.#state.images,
           this.#state.fitReference,
-          this.#state.referenceIndex,
+          geometryReferenceIndex(this.#state),
         );
         const current = cloneQuad(
           getImageWarp(this.#state, this.#state.warpTargetIndex) ??
@@ -628,7 +634,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         const ref = computeReferenceDimensions(
           this.#state.images,
           this.#state.fitReference,
-          this.#state.referenceIndex,
+          geometryReferenceIndex(this.#state),
         );
         const def = createDefaultQuad(ref.width, ref.height);
         const applied = this.#setWarpCornerPoint(corner, def[CORNER_INDEX[corner]], false, true);
@@ -643,6 +649,24 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#syncCustomStates();
       },
       onOpenHelp: () => this.#toolbar.openShortcutsDialog(),
+      onWipeGestureStart: () => {
+        this.#wipeGestureStart = this.#state.wipe;
+      },
+      onWipePreview: (pct) => this.#requestSliderChange('wipe', pct),
+      onWipeGestureCommit: () => {
+        this.#wipeGestureStart = null;
+      },
+      onWipeGestureCancel: () => {
+        const start = this.#wipeGestureStart;
+        this.#wipeGestureStart = null;
+        if (start === null || this.#state.mode !== 'wipe') return;
+        // The rollback is itself a guarded change
+        this.#requestSliderChange('wipe', start);
+        this.#announce('Wipe adjustment cancelled');
+      },
+      onWipeTap: (pct) => this.#requestSliderChange('wipe', pct),
+      onWipeRequest: (pct) => this.#requestSliderChange('wipe', pct),
+      getWipeRequested: () => this.#wipeHeld ?? this.#state.wipe,
     });
   }
 
@@ -722,7 +746,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     oldVal: string | null,
     newVal: string | null,
   ): void {
-    if (oldVal === newVal || this.#reflectingAttribute) return;
+    if (this.#reflectingAttribute) return;
+    // An author write of the same `wipe` value still supersedes a queued gesture value or rollback
+    if (oldVal === newVal && name !== 'wipe') return;
     // Attributes can remove the focused control (opt-outs, `modes`): if focus was inside and has
     // nowhere left once the new state is rendered, move it to the first usable control
     const hadFocus = this.#hasFocusInside();
@@ -899,6 +925,20 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#reclampPan();
     this.#reflectAttribute('fade', String(parsed));
     this.#render();
+  }
+
+  /** Wipe divider position: a percentage (1–99) of the stage width, Base on the left */
+  public get wipe(): number {
+    return this.#state.wipe;
+  }
+  public set wipe(value: number) {
+    const parsed = parseWipe(value);
+    if (this.getAttribute('wipe') === String(parsed)) {
+      this.#applyWipeFromAuthor(parsed);
+      this.#render();
+      return;
+    }
+    this.setAttribute('wipe', String(parsed));
   }
 
   public get onionOpacity(): number {
@@ -1084,7 +1124,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const fitScale = this.#renderer.getFitScale(this.#state, ref);
     const current = this.#renderer.getEffectiveScale(this.#state);
@@ -1170,8 +1210,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
       'anchor',
       'zoom',
       'fade',
+      'wipe',
       'onionOpacity',
       'diffGain',
+      'measureDiff',
       'activeIndex',
       'compareIndex',
       'theme',
@@ -1279,6 +1321,13 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         break;
+      case 'wipe': {
+        const parsed = parseWipe(value);
+        this.#applyWipeFromAuthor(parsed);
+        // Reflect the normalized value (`wipe="150"` reads back 99); removal means the default
+        if (value !== null && value !== String(parsed)) this.#reflectAttribute('wipe', String(parsed));
+        break;
+      }
       case 'onion-opacity':
         this.#cancelDeferredSlider('onion');
         this.#state.onionOpacity = Math.round(parseNumberClamped(value, 50, 0, 100));
@@ -1346,6 +1395,17 @@ export class Y11nImageCompare extends BaseHTMLElement {
         attachComponentStyles(this.#shadow, this);
         break;
     }
+  }
+
+  /**
+   * An author write applies at once and supersedes any queued gesture value or rollback, and ends
+   * the active grip drag (a later Escape or release cannot restore the pre-write value).
+   */
+  #applyWipeFromAuthor(value: number): void {
+    this.#cancelDeferredSlider('wipe');
+    this.#pointer.endWipeGestureSilently();
+    this.#wipeGestureStart = null;
+    this.#state.wipe = value;
   }
 
   /**
@@ -1426,9 +1486,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#state.crosshairWorld = null;
     }
     if (!isFeatureOn(this.#state, 'pan')) this.#cancelDeferredPan();
-    // Hidden sliders must not commit a value the flash guard deferred
+    // Hidden sliders must not commit a value the flash guard deferred. Wipe stays: its divider is
+    // on the stage and remains its own control under `no-controls`.
     if (!isFeatureOn(this.#state, 'controls')) {
-      for (const key of [...this.#deferredSliderTimers.keys()]) this.#cancelDeferredSlider(key);
+      for (const key of [...this.#deferredSliderTimers.keys()]) {
+        if (key !== 'wipe') this.#cancelDeferredSlider(key);
+      }
     }
     if (!isFeatureOn(this.#state, 'help')) this.#toolbar.closeShortcutsDialog(false);
     if (!inspectorAvailable(this.#state)) this.#state.inspectorOpen = false;
@@ -2279,18 +2342,18 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     const current = this.#sliderStateValue(key);
     if (next === current) {
-      if (this.#toolbar.setHeldSliderValue(key, null)) this.#toolbar.sync(this.#state);
+      if (this.#setHeld(key, null)) this.#syncHeld(key);
       return;
     }
-    // Gain: guard 1x <-> 10x jumps and single-step alternation; Fade/Onion: jumps of 40% or more
+    // Gain: guard 1x <-> 10x jumps and single-step alternation; Fade/Onion/Wipe: jumps of 40% or more
     const largeJump = key === 'gain' ? 3 : 40;
     if (this.#checkContinuousChange(key, current, next, largeJump)) {
-      this.#toolbar.setHeldSliderValue(key, null);
+      this.#setHeld(key, null);
       this.#applySliderValue(key, next);
       return;
     }
-    this.#toolbar.setHeldSliderValue(key, next);
-    this.#toolbar.sync(this.#state);
+    this.#setHeld(key, next);
+    this.#syncHeld(key);
     this.#deferredSliderTimers.set(
       key,
       setTimeout(() => {
@@ -2300,9 +2363,28 @@ export class Y11nImageCompare extends BaseHTMLElement {
     );
   }
 
+  /** Wipe's requested value lives on the stage's range; the others on toolbar sliders */
+  #wipeHeld: number | null = null;
+
+  #setHeld(key: SliderKey, value: number | null): boolean {
+    if (key === 'wipe') {
+      const changed = this.#wipeHeld !== value;
+      this.#wipeHeld = value;
+      this.#renderer.setWipeHeld(value);
+      return changed;
+    }
+    return this.#toolbar.setHeldSliderValue(key, value);
+  }
+
+  #syncHeld(key: SliderKey): void {
+    if (key === 'wipe') this.#render();
+    else this.#toolbar.sync(this.#state);
+  }
+
   #sliderStateValue(key: SliderKey): number {
     if (key === 'fade') return this.#state.fade;
     if (key === 'onion') return this.#state.onionOpacity;
+    if (key === 'wipe') return this.#state.wipe;
     return this.#state.diffGain;
   }
 
@@ -2318,6 +2400,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#ensureVisibleWarpTarget();
       this.#reclampPan();
       this.#reflectAttribute('onion-opacity', String(next));
+    } else if (key === 'wipe') {
+      // A deferred write lands only while Wipe still shows the same pair (see #cancelDeferredSlider)
+      if (this.#state.mode !== 'wipe') return;
+      this.#state.wipe = next;
+      this.#reflectAttribute('wipe', String(next));
     } else {
       this.#state.diffGain = next;
       this.#reflectAttribute('diff-gain', String(next));
@@ -2331,7 +2418,17 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const pending = this.#deferredSliderTimers.get(key);
     if (pending !== undefined) clearTimeout(pending);
     this.#deferredSliderTimers.delete(key);
-    this.#toolbar.setHeldSliderValue(key, null);
+    this.#setHeld(key, null);
+  }
+
+  /**
+   * Leaving Wipe, replacing the pair, losing a side or disposal drops a deferred Wipe write and any
+   * grip drag (its rollback would land in another view)
+   */
+  #dropWipeWork(): void {
+    this.#cancelDeferredSlider('wipe');
+    this.#pointer.endWipeGestureSilently();
+    this.#wipeGestureStart = null;
   }
 
   /** Time until the shared flash budget has room for one more transition */
@@ -2354,7 +2451,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
    */
   #guardAbruptZoom(toFit: boolean): boolean {
     const current = this.#renderer.getEffectiveScale(this.#state);
-    const ref = computeReferenceDimensions(this.#state.images, this.#state.fitReference, this.#state.referenceIndex);
+    const ref = computeReferenceDimensions(this.#state.images, this.#state.fitReference, geometryReferenceIndex(this.#state));
     const target = toFit ? this.#renderer.getFitScale(this.#state, ref) : 1;
     if (!(current > 0) || !(target > 0)) return true;
     const ratio = Math.max(target / current, current / target);
@@ -2659,7 +2756,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const vp = this.#renderer.getViewportDimensions(this.#state, this.#state.activeIndex);
     const scale = this.#renderer.getEffectiveScale(this.#state, this.#state.activeIndex);
@@ -2750,7 +2847,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     if (!this.#state.crosshairWorld) {
       this.#state.crosshairWorld = {
@@ -2775,7 +2872,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const bounds = computeContentBounds(
       this.#state.images,
@@ -2812,7 +2909,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const panOn = isFeatureOn(this.#state, 'pan');
     if (panOn) {
@@ -3137,7 +3234,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const bounds = computeContentBounds(
       this.#state.images,
@@ -3167,7 +3264,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const targetIdx = this.#state.warpTargetIndex;
     const quad = getImageWarp(this.#state, targetIdx) ?? createDefaultQuad(ref.width, ref.height);
@@ -3238,7 +3335,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const targetIdx = this.#state.warpTargetIndex;
     const quad = getImageWarp(this.#state, targetIdx) ?? createDefaultQuad(ref.width, ref.height);
@@ -3476,7 +3573,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const quad = getImageWarp(this.#state, idx) ?? createDefaultQuad(ref.width, ref.height);
     const prevVal = Math.round(quad[CORNER_INDEX[corner]][axis]);
@@ -3538,7 +3635,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const current = cloneQuad(
       getImageWarp(this.#state, this.#state.warpTargetIndex) ??
@@ -3570,7 +3667,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const ref = computeReferenceDimensions(
       this.#state.images,
       this.#state.fitReference,
-      this.#state.referenceIndex,
+      geometryReferenceIndex(this.#state),
     );
     const idx = targetIndexOverride ?? this.#state.warpTargetIndex;
     const prevExisting = this.#state.warps[idx];
@@ -3791,7 +3888,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       const ref = computeReferenceDimensions(
         this.#state.images,
         this.#state.fitReference,
-        this.#state.referenceIndex,
+        geometryReferenceIndex(this.#state),
       );
       const placementA = resolvedA
         ? computeImagePlacement(
@@ -3895,7 +3992,21 @@ export class Y11nImageCompare extends BaseHTMLElement {
     toggle('warping', this.#state.fit === 'warp');
   }
 
+  #lastWipeContext = '';
+
   #render(): void {
+    // Leaving Wipe, another pair, new sources or a failed side: drop deferred Wipe work first
+    const st = this.#state;
+    const a = st.images[st.activeIndex];
+    const b = st.images[st.compareIndex];
+    const wipeContext =
+      st.mode === 'wipe' && canCompare(st)
+        ? `${st.activeIndex}|${st.compareIndex}|${a?.sourceIdentityKey}|${b?.sourceIdentityKey}|${a?.status === 'error' || b?.status === 'error'}`
+        : '';
+    if (wipeContext !== this.#lastWipeContext) {
+      if (this.#lastWipeContext !== '') this.#dropWipeWork();
+      this.#lastWipeContext = wipeContext;
+    }
     const hadFocus = this.#hasFocusInside();
     this.#toolbar.syncLayoutPanels(this.#state);
     this.#renderer.render(this.#state);

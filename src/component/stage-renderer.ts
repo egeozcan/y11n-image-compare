@@ -19,6 +19,7 @@ import {
   isAnimationFrozen,
   isFeatureOn,
   shortcutsActive,
+  geometryReferenceIndex,
 } from '../core/state';
 import {
   VALID_MODES,
@@ -136,6 +137,16 @@ export class StageRenderer {
   private readonly warpPolyOuter: SVGPolygonElement;
   private readonly warpPolyInner: SVGPolygonElement;
   private readonly warpHandles: Record<WarpCornerKey, HTMLButtonElement>;
+  private readonly wipeUi: HTMLDivElement;
+  private readonly wipeDivider: HTMLDivElement;
+  private readonly wipeRange: HTMLInputElement;
+  private readonly wipeHandle: HTMLDivElement;
+  private readonly wipeLabelBase: HTMLSpanElement;
+  private readonly wipeLabelCompare: HTMLSpanElement;
+  private readonly diffStageLegend: HTMLParagraphElement;
+  private corsNoticeText!: HTMLParagraphElement;
+  /** Wipe value the user asked for while the flash guard defers it (the range shows it first) */
+  private wipeHeld: number | null = null;
 
   // Persistent DOM pools to avoid recreating <img> nodes or losing focus
   private readonly sbsPanes: PaneRecord[] = [];
@@ -172,6 +183,13 @@ export class StageRenderer {
       br: shadow.querySelector('.warp-handle[data-corner="br"]')!,
       bl: shadow.querySelector('.warp-handle[data-corner="bl"]')!,
     };
+    this.wipeUi = shadow.querySelector('[data-ref="wipe-ui"]')!;
+    this.wipeDivider = shadow.querySelector('[data-ref="wipe-divider"]')!;
+    this.wipeRange = shadow.querySelector('[data-ref="wipe-range"]')!;
+    this.wipeHandle = shadow.querySelector('[data-ref="wipe-handle"]')!;
+    this.wipeLabelBase = shadow.querySelector('[data-ref="wipe-label-base"]')!;
+    this.wipeLabelCompare = shadow.querySelector('[data-ref="wipe-label-compare"]')!;
+    this.diffStageLegend = shadow.querySelector('[data-ref="diff-stage-legend"]')!;
 
     this.initOverlayScaffold();
   }
@@ -196,6 +214,7 @@ export class StageRenderer {
     addPart(this.overlayCorsNotice, 'error');
     this.overlayCorsNotice.hidden = true;
     const corsMsg = document.createElement('p');
+    this.corsNoticeText = corsMsg;
     corsMsg.style.margin = '0';
     corsMsg.textContent =
       'Difference mode is unavailable for cross-origin images without CORS or an author-provided diffDescription / diffDescriptions text alternative.';
@@ -216,6 +235,31 @@ export class StageRenderer {
 
   public getStageViewport(): HTMLDivElement {
     return this.stageViewport;
+  }
+
+  public getWipeRange(): HTMLInputElement {
+    return this.wipeRange;
+  }
+
+  public getWipeHandle(): HTMLDivElement {
+    return this.wipeHandle;
+  }
+
+  /** The first Retry button of the stage's failure card or banner, if one is shown */
+  public getStageRetryButton(): HTMLButtonElement | null {
+    const container = this.overlayErrorContainer;
+    if (!container || container.hidden) return null;
+    return container.querySelector<HTMLButtonElement>('button');
+  }
+
+  /** Shows `value` on the Wipe range ahead of the stage while the flash guard defers it (null releases it) */
+  public setWipeHeld(value: number | null): void {
+    this.wipeHeld = value;
+  }
+
+  /** Viewport x (local CSS px) of the Wipe divider for a percentage */
+  public wipeDividerX(state: CompareState, pct: number): number {
+    return (this.getViewportDimensions(state).width * pct) / 100;
   }
 
   public getStageShell(): HTMLDivElement {
@@ -282,7 +326,7 @@ export class StageRenderer {
    * different magnifications.
    */
   public getFitScale(state: CompareState, ref?: Dimensions): number {
-    const r = ref ?? computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const r = ref ?? computeReferenceDimensions(state.images, state.fitReference, geometryReferenceIndex(state));
     if (state.mode === 'side-by-side' && state.images.length > 0) {
       let minScale = Number.POSITIVE_INFINITY;
       for (let i = 0; i < state.images.length; i++) {
@@ -313,7 +357,7 @@ export class StageRenderer {
     if (state.diffReadbackState === 'readable') {
       return { hideCameraVisual: false, showCorsNotice: false };
     }
-    if (state.diffReadbackState === 'blocked') {
+    if (state.diffReadbackState === 'blocked' || state.diffReadbackState === 'failed') {
       return { hideCameraVisual: true, showCorsNotice: true };
     }
     // Pending verification: keep visual map hidden until readback succeeds or blocks
@@ -485,6 +529,8 @@ export class StageRenderer {
       this.hideSafely(this.overlayCanvas);
       this.stageBadge.hidden = true;
       this.hideSafely(this.warpOverlay);
+      this.hideWipeUi();
+      this.diffStageLegend.hidden = true;
       this.retireUnusedPools(state.images.length, 'empty');
       return;
     }
@@ -510,12 +556,14 @@ export class StageRenderer {
       this.stageFloatingControls.hidden = false;
     }
 
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const ref = computeReferenceDimensions(state.images, state.fitReference, geometryReferenceIndex(state));
 
     if (state.mode === 'side-by-side') {
       this.sbsGrid.hidden = false;
       this.hideSafely(this.overlayCanvas);
       this.stageBadge.hidden = true;
+      this.hideWipeUi();
+      this.diffStageLegend.hidden = true;
       this.renderSideBySide(state, ref);
       this.retireUnusedPools(state.images.length, 'side-by-side');
     } else {
@@ -562,6 +610,13 @@ export class StageRenderer {
 
   /** Screen-reader instructions for the focused stage, listing only the keys that currently work. */
   private describeStageKeyboard(state: CompareState): string {
+    const text = this.describeStageKeyboardBase(state);
+    return state.mode === 'wipe'
+      ? `${text} In Wipe mode, tap or click the image to move the divider there, or use the Wipe divider control that follows the viewport in the Tab order.`
+      : text;
+  }
+
+  private describeStageKeyboardBase(state: CompareState): string {
     if (state.mode === 'side-by-side' && state.keyboardCrosshairActive) {
       return 'Crosshair cursor active in comparison viewport. Use arrow keys to move crosshair 10 pixels, Shift plus arrow keys for 1 pixel, Home to center, and Escape to exit crosshair mode.';
     }
@@ -602,7 +657,7 @@ export class StageRenderer {
   /** Fast path for synced crosshair updates during pointermove without full layout/homography re-render. */
   public renderCrosshair(state: CompareState): void {
     if (state.mode !== 'side-by-side' || !canCompare(state)) return;
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const ref = computeReferenceDimensions(state.images, state.fitReference, geometryReferenceIndex(state));
     const scale = state.isFit ? this.getFitScale(state, ref) : state.zoom;
     const count = state.images.length;
     for (let i = 0; i < count; i++) {
@@ -1050,6 +1105,13 @@ export class StageRenderer {
     if (this.overlayCorsNotice) {
       if (diffVis.showCorsNotice) {
         this.overlayCorsNotice.hidden = false;
+        // Terminal failure text belongs on the stage too (no-controls removes the options bar)
+        this.corsNoticeText.textContent =
+          state.diffReadbackState === 'failed'
+            ? `Difference could not read this pair's pixels in this browser.${
+                isFeatureOn(state, 'controls') ? ' Use Measure again to retry,' : ''
+              } Provide a diffDescription text alternative to show the map without measuring.`
+            : 'Difference mode is unavailable for cross-origin images without CORS or an author-provided diffDescription / diffDescriptions text alternative.';
         // Offer the way out only when the user may switch modes and `modes` allows Side-by-Side
         const canSwitch =
           state.allowedModes.includes('side-by-side') &&
@@ -1110,9 +1172,18 @@ export class StageRenderer {
 
     const failedCheckedOnionIndices: number[] = [];
 
+    const isWipe = state.mode === 'wipe';
     if (state.mode === 'toggle') {
+      const shown = state.blinkDisplayIndex ?? state.activeIndex;
+      opacities.set(shown, 1);
+      zOrders.set(shown, 2);
+    } else if (isWipe) {
       opacities.set(state.activeIndex, 1);
-      zOrders.set(state.activeIndex, 2);
+      zOrders.set(state.activeIndex, 1);
+      if (state.compareIndex !== state.activeIndex) {
+        opacities.set(state.compareIndex, 1);
+        zOrders.set(state.compareIndex, 2);
+      }
     } else if (state.mode === 'fade') {
       if (state.fadeScope === 'sequence' && count > 2) {
         const seq = computeFadeSequence(state.fade, count);
@@ -1201,6 +1272,11 @@ export class StageRenderer {
 
     const failedVisibleIndices: number[] = [...failedCheckedOnionIndices];
     let validVisibleCount = 0;
+    // Wipe: complementary clips in viewport space, so transparent Compare pixels never reveal Base.
+    // The divider is converted into reference-frame coordinates on every render (camera changes
+    // move the images under a divider that stays put).
+    const wipeWorldX = isWipe ? (this.wipeDividerX(state, state.wipe) - origin.x) / scale : 0;
+    const FAR = 1_000_000;
 
     for (let i = 0; i < count; i++) {
       const image = state.images[i]!;
@@ -1226,7 +1302,20 @@ export class StageRenderer {
       const hideNode = !isParticipating || image.status === 'error';
 
       // Configure Difference matte surface vs passthrough wrapper
-      if (isDiff && isParticipating && image.status !== 'error') {
+      if (isWipe && isParticipating && image.status !== 'error') {
+        rec.surface.hidden = false;
+        rec.surface.style.display = 'block';
+        rec.surface.classList.remove('diff-surface', 'is-diff-compare');
+        rec.surface.classList.add('wipe-surface');
+        rec.surface.style.zIndex = String(zOrders.get(i) ?? 1);
+        const x = `${wipeWorldX}px`;
+        rec.surface.style.clipPath =
+          i === state.activeIndex
+            ? `polygon(${-FAR}px ${-FAR}px, ${x} ${-FAR}px, ${x} ${FAR}px, ${-FAR}px ${FAR}px)`
+            : `polygon(${x} ${-FAR}px, ${FAR}px ${-FAR}px, ${FAR}px ${FAR}px, ${x} ${FAR}px)`;
+      } else if (isDiff && isParticipating && image.status !== 'error') {
+        rec.surface.classList.remove('wipe-surface');
+        rec.surface.style.clipPath = '';
         rec.surface.hidden = false;
         rec.surface.style.display = 'block';
         rec.surface.classList.add('diff-surface');
@@ -1235,8 +1324,9 @@ export class StageRenderer {
       } else {
         rec.surface.hidden = hideNode;
         rec.surface.style.display = hideNode ? '' : 'contents';
-        rec.surface.classList.remove('diff-surface', 'is-diff-compare');
+        rec.surface.classList.remove('diff-surface', 'is-diff-compare', 'wipe-surface');
         rec.surface.style.zIndex = '';
+        rec.surface.style.clipPath = '';
       }
 
       rec.layer.hidden = hideNode;
@@ -1281,6 +1371,80 @@ export class StageRenderer {
     this.contributingFailedIndices = failedVisibleIndices;
     this.renderOverlayErrors(state, failedVisibleIndices, validVisibleCount);
     this.renderStageBadge(state);
+    this.renderWipeUi(state);
+    this.renderDiffStageLegend(state, diffVis.hideCameraVisual);
+  }
+
+  /** The legend Difference shows in its panel and, under `no-controls`, on the stage */
+  public static diffLegendText(invert: boolean): string {
+    return invert
+      ? 'White: no difference. Any other colour: the images differ there.'
+      : 'Black: no difference. Any other colour: the images differ there.';
+  }
+
+  private renderDiffStageLegend(state: CompareState, mapHidden: boolean): void {
+    const show = state.mode === 'difference' && !isFeatureOn(state, 'controls') && !mapHidden;
+    this.diffStageLegend.hidden = !show;
+    if (show) this.diffStageLegend.textContent = StageRenderer.diffLegendText(state.diffInvert);
+  }
+
+  private hideWipeUi(): void {
+    if (this.wipeUi.hidden) return;
+    this.hideSafely(this.wipeUi);
+  }
+
+  private renderWipeUi(state: CompareState): void {
+    if (state.mode !== 'wipe') {
+      this.hideWipeUi();
+      return;
+    }
+    this.wipeUi.hidden = false;
+    const vp = this.getViewportDimensions(state);
+    const x = this.wipeDividerX(state, state.wipe);
+    this.wipeDivider.style.left = `${x}px`;
+    // The grip's hit area and focus ring stay inside the viewport at 1 and 99
+    const half = 22 + 6;
+    const gripX = vp.width > half * 2 ? Math.min(Math.max(x, half), vp.width - half) : vp.width / 2;
+    this.wipeHandle.style.left = `${gripX}px`;
+    this.wipeRange.style.left = `${gripX}px`;
+
+    const requested = this.wipeHeld ?? state.wipe;
+    if (this.wipeRange.value !== String(requested)) this.wipeRange.value = String(requested);
+    const base = state.images[state.activeIndex];
+    const compare = state.images[state.compareIndex];
+    this.wipeRange.setAttribute(
+      'aria-valuetext',
+      `Base ${requested}%, Compare ${100 - requested}%`,
+    );
+
+    // A failed side leaves nothing to compare: the divider is inert (disabled, so the value cannot
+    // change either), and its description is the failure
+    const failed = base?.status === 'error' || compare?.status === 'error';
+    if (failed && !this.wipeRange.disabled) {
+      if (this.shadow.activeElement === this.wipeRange) {
+        const retry = this.getStageRetryButton();
+        if (retry) retry.focus();
+        else this.callbacks.onPreserveFocus(this.wipeRange);
+      }
+    }
+    this.wipeRange.disabled = failed;
+    if (failed) {
+      const names = [base, compare].filter((img) => img?.status === 'error').map((img) => img!.label);
+      this.wipeRange.setAttribute('aria-description', `Unavailable: failed to load ${names.join(' and ')}`);
+    } else {
+      this.wipeRange.removeAttribute('aria-description');
+    }
+
+    const showLabels = state.showLabels && isFeatureOn(state, 'labels');
+    const leftWidth = x;
+    const rightWidth = vp.width - x;
+    // Hidden when its side is narrower than about one character (plus padding)
+    this.wipeLabelBase.hidden = !showLabels || !base || leftWidth < 32;
+    this.wipeLabelCompare.hidden = !showLabels || !compare || rightWidth < 32;
+    this.wipeLabelBase.textContent = base ? `Base: ${base.label}` : '';
+    this.wipeLabelCompare.textContent = compare ? `Compare: ${compare.label}` : '';
+    this.wipeLabelBase.style.setProperty('--_side-width', `${leftWidth}px`);
+    this.wipeLabelCompare.style.setProperty('--_side-width', `${rightWidth}px`);
   }
 
   private renderOverlayErrors(
@@ -1350,8 +1514,20 @@ export class StageRenderer {
       return;
     }
 
+    if (state.mode === 'wipe') {
+      // Wipe pins each label to its side instead
+      this.stageBadge.hidden = true;
+      return;
+    }
     this.stageBadge.hidden = false;
-    if (state.mode === 'toggle') {
+    if (state.mode === 'toggle' && state.blinkParticipants) {
+      // Never name an image the stage is not showing
+      const parts = state.blinkParticipants;
+      this.stageBadge.textContent =
+        parts.length === 2
+          ? `Blinking ${state.images[parts[0]!]?.label ?? ''} ↔ ${state.images[parts[1]!]?.label ?? ''}`
+          : 'Blinking all images';
+    } else if (state.mode === 'toggle') {
       const dims = base.status === 'loaded' ? ` · ${base.naturalWidth}×${base.naturalHeight}` : '';
       this.stageBadge.textContent = `${state.activeIndex + 1}/${state.images.length} · ${base.label}${dims}`;
     } else if (state.mode === 'fade') {
@@ -1377,11 +1553,15 @@ export class StageRenderer {
   private renderWarpOverlay(state: CompareState, ref: Dimensions): void {
     const diffVis = this.getDifferenceVisibility(state);
     // Warp handles edit the transform, so they go with the Transform & Align panel (`no-inspector`)
+    // Hidden in Wipe (the whole stage is its tap track) and while Blink runs (no editing an image
+    // that is not the one shown)
     const showWarp =
       state.fit === 'warp' &&
       canCompare(state) &&
       !diffVis.hideCameraVisual &&
-      isFeatureOn(state, 'inspector');
+      isFeatureOn(state, 'inspector') &&
+      state.mode !== 'wipe' &&
+      state.blinkParticipants === null;
     if (!showWarp) {
       this.hideSafely(this.warpOverlay);
       return;

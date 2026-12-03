@@ -522,7 +522,16 @@ export function getVisibleImageIndices(state: CompareState): number[] {
     return state.images.map((img) => img.index);
   }
   if (state.mode === 'toggle') {
+    // Blink shows every participant in turn: they all count (pan bounds are their union)
+    if (state.blinkParticipants && state.blinkParticipants.length > 0) {
+      return state.blinkParticipants.filter((i) => i >= 0 && i < count);
+    }
     return [clamp(state.activeIndex, 0, count - 1)];
+  }
+  if (state.mode === 'wipe') {
+    return state.compareIndex !== state.activeIndex
+      ? [state.activeIndex, state.compareIndex]
+      : [state.activeIndex];
   }
   if (state.mode === 'fade') {
     if (state.fadeScope === 'sequence' && count > 2) {

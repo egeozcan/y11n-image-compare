@@ -201,8 +201,8 @@ describe('modes attribute', () => {
 
   it('allows every mode when unset', () => {
     const el = createComponent();
-    expect(el.modes).toEqual(['side-by-side', 'toggle', 'fade', 'onion-skin', 'difference']);
-    expect(visibleModeButtons(el)).toHaveLength(5);
+    expect(el.modes).toEqual(['side-by-side', 'toggle', 'fade', 'wipe', 'onion-skin', 'difference']);
+    expect(visibleModeButtons(el)).toHaveLength(6);
   });
 
   it('shows only the listed modes and falls back to the first one listed', () => {
@@ -244,7 +244,7 @@ describe('modes attribute', () => {
 
     el.modes = null;
     expect(el.hasAttribute('modes')).toBe(false);
-    expect(visibleModeButtons(el)).toHaveLength(5);
+    expect(visibleModeButtons(el)).toHaveLength(6);
     expect(el.mode).toBe('fade');
   });
 
@@ -252,12 +252,12 @@ describe('modes attribute', () => {
     const el = createComponent();
     const warnings: string[] = [];
     el.addEventListener('y11n-warning', (e) => warnings.push((e as CustomEvent).detail.code));
-    el.setAttribute('modes', 'fade wipe');
+    el.setAttribute('modes', 'fade slider');
     expect(warnings).toEqual(['INVALID_MODES']);
     expect(el.modes).toEqual(['fade']);
 
-    el.setAttribute('modes', 'wipe');
-    expect(el.modes).toHaveLength(5);
+    el.setAttribute('modes', 'slider');
+    expect(el.modes).toHaveLength(6);
   });
 
   it('ignores mode buttons for disallowed modes', () => {
@@ -354,7 +354,7 @@ describe('opt-out review fixes, round 2', () => {
     const el = document.createElement('y11n-image-compare') as Y11nImageCompare;
     const warnings: string[] = [];
     el.addEventListener('y11n-warning', (e) => warnings.push((e as CustomEvent).detail.code));
-    el.modes = 'fade wipe';
+    el.modes = 'fade slider';
     document.body.append(el);
     expect(warnings).toEqual(['INVALID_MODES']);
   });
@@ -405,7 +405,7 @@ describe('opt-out review fixes, round 3', () => {
 
   it('rewrites an unknown mode name when modes is set, even if it falls back to Side-by-Side', () => {
     const el = createComponent({ modes: 'side-by-side fade' });
-    el.setAttribute('mode', 'wipe');
+    el.setAttribute('mode', 'slider');
     expect(el.mode).toBe('side-by-side');
     expect(el.getAttribute('mode')).toBe('side-by-side');
   });

@@ -177,6 +177,10 @@ export function createInitialState(): CompareState {
     onionScope: 'pair',
     onionTint: false,
     onionLayerVisibility: {},
+    wipe: 50,
+    geometryPin: null,
+    blinkDisplayIndex: null,
+    blinkParticipants: null,
     diffGain: 1,
     diffInvert: false,
     diffPercent: null,
@@ -403,6 +407,44 @@ export function reachableModes(state: CompareState): readonly CompareMode[] {
 /** The Transform & Align panel can only be opened from the toolbar, so it needs both */
 export function inspectorAvailable(state: CompareState): boolean {
   return isFeatureOn(state, 'inspector') && isFeatureOn(state, 'toolbar');
+}
+
+/**
+ * The image whose box is the reference box under `fit-reference="base"`: Flip's pin when set,
+ * else `referenceIndex`.
+ */
+export function geometryReferenceIndex(state: Pick<CompareState, 'geometryPin' | 'referenceIndex' | 'images'>): number {
+  const pin = state.geometryPin;
+  return pin !== null && pin >= 0 && pin < state.images.length ? pin : state.referenceIndex;
+}
+
+/** Normalizes a `wipe` value to an integer percentage in 1–99 (default 50) */
+export function parseWipe(value: string | number | null): number {
+  if (value === null || value === '') return 50;
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return 50;
+  return clamp(Math.round(num), 1, 99);
+}
+
+/**
+ * Pair views offer Flip: Side-by-Side, Wipe and Difference, and Toggle, Fade and Onion in their
+ * effective pair scope (with exactly two images, every scope is effectively a pair).
+ */
+export function isPairView(state: CompareState): boolean {
+  const n = state.images.length;
+  if (n < 2) return false;
+  switch (state.mode) {
+    case 'side-by-side':
+    case 'wipe':
+    case 'difference':
+      return true;
+    case 'toggle':
+      return n === 2 || state.toggleScope === 'pair';
+    case 'fade':
+      return n === 2 || state.fadeScope === 'pair';
+    case 'onion-skin':
+      return n === 2 || state.onionScope === 'pair';
+  }
 }
 
 export function canCompare(state: CompareState): boolean {

@@ -31,7 +31,7 @@ test.describe('feature opt-out attributes', () => {
 
     await compare.screenshot({ path: 'test-results/barebones-side-by-side.png' });
 
-    for (const mode of ['side-by-side', 'toggle', 'fade', 'onion-skin', 'difference'] as const) {
+    for (const mode of ['side-by-side', 'toggle', 'fade', 'wipe', 'onion-skin', 'difference'] as const) {
       await compare.evaluate((el, m) => el.setAttribute('mode', m), mode);
       await assertNoA11yViolations(page, `barebones ${mode}`);
     }
@@ -64,7 +64,7 @@ test.describe('feature opt-out attributes', () => {
   test('modes limits the mode switcher and passes axe', async ({ page }) => {
     await page.goto('/');
     const compare = page.locator('#demo-compare');
-    for (const mode of ['side-by-side', 'toggle', 'onion-skin']) {
+    for (const mode of ['side-by-side', 'toggle', 'wipe', 'onion-skin']) {
       await page.locator(`input[data-allowed-mode="${mode}"]`).uncheck();
     }
     await expect(compare).toHaveAttribute('modes', 'fade difference');

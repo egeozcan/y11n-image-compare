@@ -3,6 +3,7 @@ import { createDefaultQuad } from '../core/homography';
 import { computeFadeSequence, computeReferenceDimensions } from '../core/math';
 import {
   canCompare,
+  isPairView,
   getImageOffset,
   getImageWarp,
   hasActiveTransforms,
@@ -11,6 +12,7 @@ import {
   isFeatureOn,
   reachableModes,
   shortcutsActive,
+  geometryReferenceIndex,
 } from '../core/state';
 import type {
   AnchorPoint,
@@ -32,6 +34,7 @@ const MODE_LABELS: Record<CompareMode, string> = {
   'side-by-side': 'Side-by-Side',
   toggle: 'Click to Toggle',
   fade: 'Fade',
+  wipe: 'Wipe',
   'onion-skin': 'Onion Skin',
   difference: 'Difference',
 };
@@ -45,7 +48,7 @@ const FIT_LABELS: Record<FitMode, string> = {
 };
 
 /** Toolbar sliders whose stage update the WCAG 2.3.1 flash guard may defer */
-export type SliderKey = 'fade' | 'onion' | 'gain';
+export type SliderKey = 'fade' | 'onion' | 'gain' | 'wipe';
 
 export interface ToolbarCallbacks {
   getState: () => CompareState;
@@ -133,12 +136,14 @@ export class ToolbarController {
   private readonly modeBarEl: HTMLDivElement;
   private readonly imageChipsContainer: HTMLDivElement;
   private readonly pairPickers: HTMLDivElement;
-  private readonly swapPairBtn: HTMLButtonElement;
   private readonly comparePickerField: HTMLSpanElement;
   private readonly selectBase: HTMLSelectElement;
   private readonly selectCompare: HTMLSelectElement;
 
-  private readonly modePanels: Record<CompareMode, HTMLDivElement>;
+  /** Modes with their own options panel (Wipe has none: it shows only the shared pickers) */
+  private readonly modePanels: Partial<Record<CompareMode, HTMLDivElement>>;
+  private readonly flipGroup: HTMLDivElement;
+  private readonly flipReadout: HTMLSpanElement;
   private readonly toggleScopeBtn: HTMLButtonElement;
   private readonly toggleStatus: HTMLSpanElement;
 
@@ -245,17 +250,18 @@ export class ToolbarController {
     this.modeBarEl = shadow.querySelector('[data-ref="mode-bar"]')!;
     this.imageChipsContainer = shadow.querySelector('[data-ref="image-chips"]')!;
     this.pairPickers = shadow.querySelector('[data-ref="pair-pickers"]')!;
-    this.swapPairBtn = shadow.querySelector('[data-ref="swap-pair-btn"]')!;
     this.comparePickerField = shadow.querySelector('[data-ref="compare-picker-field"]')!;
     this.selectBase = shadow.querySelector('[data-ref="select-base"]')!;
     this.selectCompare = shadow.querySelector('[data-ref="select-compare"]')!;
+    this.flipGroup = shadow.querySelector('[data-ref="flip-group"]')!;
+    this.flipReadout = shadow.querySelector('[data-ref="flip-readout"]')!;
 
     this.modePanels = {
-      'side-by-side': shadow.querySelector('[data-panel="side-by-side"]')!,
-      toggle: shadow.querySelector('[data-panel="toggle"]')!,
-      fade: shadow.querySelector('[data-panel="fade"]')!,
-      'onion-skin': shadow.querySelector('[data-panel="onion-skin"]')!,
-      difference: shadow.querySelector('[data-panel="difference"]')!,
+      'side-by-side': shadow.querySelector<HTMLDivElement>('[data-panel="side-by-side"]')!,
+      toggle: shadow.querySelector<HTMLDivElement>('[data-panel="toggle"]')!,
+      fade: shadow.querySelector<HTMLDivElement>('[data-panel="fade"]')!,
+      'onion-skin': shadow.querySelector<HTMLDivElement>('[data-panel="onion-skin"]')!,
+      difference: shadow.querySelector<HTMLDivElement>('[data-panel="difference"]')!,
     };
 
     this.toggleScopeBtn = shadow.querySelector('[data-ref="toggle-scope-btn"]')!;
@@ -1076,18 +1082,18 @@ export class ToolbarController {
     }
     this.warpFieldset.hidden = hideWarp;
 
-    const modes: CompareMode[] = ['side-by-side', 'toggle', 'fade', 'onion-skin', 'difference'];
-    for (const m of modes) {
+    for (const [m, panel] of Object.entries(this.modePanels) as Array<[CompareMode, HTMLDivElement]>) {
       const shouldHide = state.mode !== m || !enabled;
       if (shouldHide) {
-        this.preserveFocusBeforeHide(this.modePanels[m]);
+        this.preserveFocusBeforeHide(panel);
       }
-      this.modePanels[m].hidden = shouldHide;
+      panel.hidden = shouldHide;
     }
 
     const showPairPickers =
       enabled &&
       ((state.mode === 'fade' && !(state.fadeScope === 'sequence' && state.images.length > 2)) ||
+        state.mode === 'wipe' ||
         state.mode === 'onion-skin' ||
         state.mode === 'difference' ||
         (state.mode === 'toggle' && state.toggleScope === 'pair' && state.images.length > 2));
@@ -1103,19 +1109,35 @@ export class ToolbarController {
     }
     this.pairPickers.hidden = !showPairPickers;
 
-    const hideSwap = !showPairPickers || isOnionAllLayers;
-    if (hideSwap) {
-      this.preserveFocusBeforeHide(this.swapPairBtn, this.selectBase);
+    const hideCompare = !showPairPickers || isOnionAllLayers;
+    if (hideCompare) {
       this.preserveFocusBeforeHide(this.comparePickerField, this.selectBase);
     }
-    this.swapPairBtn.hidden = hideSwap;
-    this.comparePickerField.hidden = hideSwap;
+    this.comparePickerField.hidden = hideCompare;
+
+    // Flip: its own rule (a pair view, two or more images, controls on), not the pickers'
+    const showFlip = enabled && isPairView(state);
+    if (!showFlip) this.preserveFocusBeforeHide(this.flipGroup);
+    this.flipGroup.hidden = !showFlip;
+    if (showFlip) {
+      const baseIdx = state.mode === 'toggle' ? state.referenceIndex : state.activeIndex;
+      const compareIdx = state.mode === 'toggle' ? this.toggleCompareIndex(state, baseIdx) : state.compareIndex;
+      const base = state.images[baseIdx]?.label ?? 'Base';
+      const compare = state.images[compareIdx]?.label ?? 'Compare';
+      this.flipReadout.textContent = `Base: ${base}. Compare: ${compare}.`;
+    }
 
     const hideChips = !enabled || showPairPickers || hideChipsForSequence;
     if (hideChips) {
       this.preserveFocusBeforeHide(this.imageChipsContainer);
     }
     this.imageChipsContainer.hidden = hideChips;
+  }
+
+  /** Toggle's Compare role: Pair B, or with exactly two images the image that is not Base */
+  private toggleCompareIndex(state: CompareState, baseIdx: number): number {
+    if (state.images.length === 2) return baseIdx === 0 ? 1 : 0;
+    return state.compareIndex;
   }
 
   /**
@@ -1334,6 +1356,13 @@ export class ToolbarController {
     // Warp inspector
     this.warpFieldset.hidden = !enabled || state.fit !== 'warp';
     if (enabled && state.fit === 'warp') {
+      // Wipe shows two images: only they can be warp targets there (keyed by index, not label)
+      for (const opt of this.warpTargetSelect.options) {
+        const idx = Number(opt.value);
+        const eligible = state.mode !== 'wipe' || idx === state.activeIndex || idx === state.compareIndex;
+        opt.disabled = !eligible;
+        opt.hidden = !eligible;
+      }
       this.warpTargetSelect.value = String(state.warpTargetIndex);
       this.syncWarpNumericInputs(state, false);
       const canUndo = this.cb.canUndoWarp();
@@ -1401,12 +1430,14 @@ export class ToolbarController {
       if (!row.hidden) visibleRows++;
     }
     this.shortcutsEmptyRow.hidden = visibleRows > 0;
+    const flipNote = this.shortcutsDialog.querySelector<HTMLElement>('[data-ref="help-flip-note"]');
+    if (flipNote) flipNote.hidden = !isFeatureOn(state, 'controls');
     // Mirror aria-pressed / aria-expanded into part names (covers stage panes and warp handles too)
     syncStateParts(this.rootEl);
   }
 
   private syncWarpNumericInputs(state: CompareState, forceFocused: boolean): void {
-    const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+    const ref = computeReferenceDimensions(state.images, state.fitReference, geometryReferenceIndex(state));
     const quad =
       getImageWarp(state, state.warpTargetIndex) ?? createDefaultQuad(ref.width, ref.height);
     const corners: WarpCornerKey[] = ['tl', 'tr', 'br', 'bl'];
@@ -1667,7 +1698,7 @@ export class ToolbarController {
 
     const mismatch = hasDimensionMismatch(state.images);
     if (mismatch) {
-      const ref = computeReferenceDimensions(state.images, state.fitReference, state.referenceIndex);
+      const ref = computeReferenceDimensions(state.images, state.fitReference, geometryReferenceIndex(state));
       this.statusDimensions.textContent = `Dimensions differ (ref ${ref.width}×${ref.height})`;
       const shouldHideQuick =
         state.fit === 'stretch' || state.fit === 'warp' || !isFeatureOn(state, 'inspector');
