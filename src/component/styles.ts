@@ -1960,6 +1960,16 @@ ${FORCED_COLOR_TOKENS}  }
   overflow: auto;
 }
 
+/*
+ * Absolutely positioned descendants (visually hidden label text) are contained by the scroller
+ * they sit in: with the initial containing block they escaped .root's and the in-place inspector's
+ * scrolling and made the page itself overflow (a stacked inspector's hidden labels below the fold)
+ */
+:host([layout="fill"]) .root,
+:host([layout="fill"]) .inspector {
+  position: relative;
+}
+
 :host([layout="fill"]) .root:focus-visible {
   outline-offset: -2px;
 }
