@@ -89,6 +89,7 @@ import {
   type WarpCornerKey,
 } from '../types';
 import { PointerController, ZOOM_FACTOR } from './pointer-controller';
+import { ShadowRoots } from './shadow-roots';
 import { resolvePairDiffDescription, StageRenderer } from './stage-renderer';
 import { attachComponentStyles } from './styles';
 import { getComponentTemplate } from './template';
@@ -191,6 +192,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
   ] as const;
 
   readonly #shadow: ShadowRoot;
+  /** The main shadow root plus any root hosting one of the regions (none until panels exist) */
+  readonly #roots: ShadowRoots;
   readonly #internals: ElementInternals | null;
   readonly #state: CompareState;
   readonly #renderer: StageRenderer;
@@ -328,6 +331,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     super();
 
     this.#shadow = this.attachShadow({ mode: 'open' });
+    this.#roots = new ShadowRoots(this.#shadow, {
+      onAdd: (root) => this.#toolbar.delegateClicks(root),
+      onRemove: (root) => this.#toolbar.stopDelegatingClicks(root),
+    });
     this.#internals =
       typeof this.attachInternals === 'function' ? this.attachInternals() : null;
 
@@ -355,12 +362,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#reclampPan();
         this.#render();
       },
+      getActiveElement: () => this.#getActiveElement(),
     });
     // Before panning starts: a page that became scrollable since zoom began gets the Fit bar back
     this.#renderer.getStageViewport().addEventListener('pointerdown', this.#handleFillStagePointerDown, true);
 
     this.#toolbar = new ToolbarController(this.#shadow, {
       getState: () => this.#state,
+      getActiveElement: () => this.#getActiveElement(),
+      getHostedRoots: () => this.#roots.hosted,
       getEffectiveScale: () => this.#renderer.getEffectiveScale(this.#state),
       onModeChange: (mode) => this.#setModeFromUser(mode),
       onZoomStep: (dir) => this.#zoomStepFromUser(dir),
@@ -597,6 +607,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
     this.#pointer = new PointerController(this.#shadow, this.#renderer, {
       getState: () => this.#state,
+      getActiveElement: () => this.#getActiveElement(),
       onPan: (panX, panY) => {
         this.#state.panX = panX;
         this.#state.panY = panY;
@@ -932,10 +943,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
     for (const detail of pending) this.#dispatch('y11n-warning', detail);
   }
 
+  /** The focused element in the main shadow root or in a root hosting one of the regions */
+  #getActiveElement(): Element | null {
+    return this.#roots.getActiveElement();
+  }
+
   /** Focus snapshot before a state change: whether focus is inside, and whether the stage is a Tab stop */
   #hasFocusInside(): { inside: boolean; stageTabStop: boolean } {
     return {
-      inside: this.isConnected && this.#shadow.activeElement !== null,
+      inside: this.isConnected && this.#getActiveElement() !== null,
       stageTabStop: this.#renderer.getStageViewport().getAttribute('tabindex') === '0',
     };
   }
@@ -947,7 +963,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
    */
   #repairFocus(before: { inside: boolean; stageTabStop: boolean }): void {
     if (!before.inside || !this.isConnected) return;
-    const active = this.#shadow.activeElement;
+    const active = this.#getActiveElement();
     if (active === null || active.closest('[hidden], dialog:not([open])') !== null) {
       this.#toolbar.focusFallback(active ?? undefined);
       return;
@@ -3873,7 +3889,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   /** While Blink runs, editing an image that is not shown is locked: move focus off locked controls */
   #repairFocusForBlinkLock(): void {
-    const active = this.#shadow.activeElement;
+    const active = this.#getActiveElement();
     if (!active) return;
     if (active.closest('[data-blink-lock]') || active.classList.contains('warp-handle') || active.matches('[data-ref="quick-stretch-btn"]')) {
       this.#toolbar.focusBlinkButton();
@@ -4022,7 +4038,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #guardFocusedWarpHandle(): void {
     if (this.#guardingWarpFocus || this.#pointer.isDraggingWarp()) return;
     if (this.#state.fit !== 'warp' || !canCompare(this.#state)) return;
-    const active = this.#shadow.activeElement;
+    const active = this.#getActiveElement();
     if (!isHtmlButton(active) || !active.classList.contains('warp-handle')) {
       return;
     }
@@ -4344,7 +4360,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       return;
     }
     if (!this.#rootTabindexAdded) return;
-    if (this.#shadow.activeElement === el) {
+    if (this.#getActiveElement() === el) {
       el.addEventListener('blur', this.#handleRootBlur, { once: true });
       return;
     }
@@ -4363,7 +4379,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
    */
   #revealFocusedWarpHandleInPage(corner: WarpCornerKey): void {
     const handle = this.#shadow.querySelector<HTMLElement>(`.warp-handle[data-corner="${corner}"]`);
-    if (!handle || this.#shadow.activeElement !== handle || handle.hidden) return;
+    if (!handle || this.#getActiveElement() !== handle || handle.hidden) return;
     const win = this.ownerDocument.defaultView;
     if (!win) return;
     const bar = this.#shadow.querySelector<HTMLElement>('[data-ref="stage-floating-controls"]');
@@ -4409,7 +4425,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       return inspectorAvailable(this.#state) ? o !== 'none' : o === 'full';
     };
     const reveal = (): void => {
-      if (this.#shadow.activeElement !== handle || handle.hidden || !tooHidden()) return;
+      if (this.#getActiveElement() !== handle || handle.hidden || !tooHidden()) return;
       try {
         handle.scrollIntoView({ block: 'center', inline: 'center' });
       } catch {

@@ -1,4 +1,4 @@
-import { addPart, closestInShadow, isElementNode, syncStateParts } from '../core/dom-utils';
+import { addPart, closestInShadow, isElementNode, isVisiblyUsable, syncStateParts } from '../core/dom-utils';
 import { createDefaultQuad } from '../core/homography';
 import { diffLegendText } from '../core/diff-metrics';
 import { computeFadeSequence, computeReferenceDimensions } from '../core/math';
@@ -53,6 +53,10 @@ export type SliderKey = 'fade' | 'onion' | 'gain' | 'wipe';
 
 export interface ToolbarCallbacks {
   getState: () => CompareState;
+  /** The focused element in the component's main shadow root or in a root hosting one of its regions */
+  getActiveElement: () => Element | null;
+  /** Shadow roots other than the main one that currently host a region */
+  getHostedRoots: () => readonly ShadowRoot[];
   getEffectiveScale: () => number;
   onModeChange: (mode: CompareMode) => void;
   onZoomStep: (dir: 1 | -1) => void;
@@ -232,6 +236,13 @@ export class ToolbarController {
   private lastOptionsSignature = '';
   private lastDiffRegionsSig = '';
   private readonly abortController = new AbortController();
+  /** Delegated button clicks, one listener per shadow root holding toolbar controls */
+  private readonly clickDelegation = new Map<ShadowRoot, AbortController>();
+  /**
+   * A region holding a focused field is being moved between shadow roots: the focus loss and any
+   * `change` it fires are not the user leaving the field, so offset/warp drafts are kept
+   */
+  private regionMoving = false;
 
   constructor(shadow: ShadowRoot, cb: ToolbarCallbacks) {
     this.shadow = shadow;
@@ -354,7 +365,7 @@ export class ToolbarController {
 
   private bind(): void {
     const { signal } = this.abortController;
-    this.shadow.addEventListener('click', this.handleClick, { signal });
+    this.delegateClicks(this.shadow);
 
     this.selectBase.addEventListener(
       'change',
@@ -478,6 +489,7 @@ export class ToolbarController {
     this.offsetXInput.addEventListener(
       'change',
       () => {
+        if (this.regionMoving) return;
         if (inspectorGone() || !isOffsetSessionCurrent()) {
           this.offsetEditSession = null;
           const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
@@ -498,6 +510,7 @@ export class ToolbarController {
     this.offsetYInput.addEventListener(
       'change',
       () => {
+        if (this.regionMoving) return;
         if (inspectorGone() || !isOffsetSessionCurrent()) {
           this.offsetEditSession = null;
           const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
@@ -527,6 +540,7 @@ export class ToolbarController {
     this.warpXInput.addEventListener(
       'change',
       () => {
+        if (this.regionMoving) return;
         if (inspectorGone() || !isWarpSessionCurrent()) {
           this.warpEditSession = null;
           this.syncWarpNumericInputs(this.cb.getState(), true);
@@ -545,6 +559,7 @@ export class ToolbarController {
     this.warpYInput.addEventListener(
       'change',
       () => {
+        if (this.regionMoving) return;
         if (inspectorGone() || !isWarpSessionCurrent()) {
           this.warpEditSession = null;
           this.syncWarpNumericInputs(this.cb.getState(), true);
@@ -566,6 +581,7 @@ export class ToolbarController {
       kind: 'offset' | 'warp',
       axis: 'x' | 'y',
     ) => {
+      if (this.regionMoving) return;
       const sessionOk =
         !inspectorGone() && (kind === 'offset' ? isOffsetSessionCurrent() : isWarpSessionCurrent());
       if (kind === 'offset') this.offsetEditSession = null;
@@ -623,6 +639,7 @@ export class ToolbarController {
         this.dialogInvoker = null;
         const isFocusable = (el: HTMLElement): boolean => {
           if (!el.isConnected || el.hidden || (el as HTMLButtonElement).disabled) return false;
+          if (el.getRootNode() !== this.shadow && !this.isVisiblyUsable(el)) return false;
           const tag = el.tagName.toLowerCase();
           if (tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'a') {
             return el.tabIndex >= 0;
@@ -631,13 +648,13 @@ export class ToolbarController {
         };
         if (invoker && isFocusable(invoker)) {
           invoker.focus();
-          if (this.shadow.activeElement === invoker) {
+          if (this.cb.getActiveElement() === invoker) {
             return;
           }
         }
         if (isFocusable(this.helpBtn)) {
           this.helpBtn.focus();
-          if (this.shadow.activeElement === this.helpBtn) {
+          if (this.cb.getActiveElement() === this.helpBtn) {
             return;
           }
         }
@@ -650,10 +667,34 @@ export class ToolbarController {
   public dispose(): void {
     // Close an open Help (restoring the page) before its handlers go: never leave a dead dialog
     // open, and never strand focus that was inside it
-    const focusInHelp = this.shortcutsDialog.contains(this.shadow.activeElement);
+    const focusInHelp = this.shortcutsDialog.contains(this.cb.getActiveElement());
     this.closeShortcutsDialog(focusInHelp);
     this.fallbackModalCleanup?.();
     this.abortController.abort();
+    for (const controller of this.clickDelegation.values()) controller.abort();
+    this.clickDelegation.clear();
+  }
+
+  /** Handles button clicks inside `root` (the main shadow root, or one hosting a region) */
+  public delegateClicks(root: ShadowRoot): void {
+    if (this.abortController.signal.aborted || this.clickDelegation.has(root)) return;
+    const controller = new AbortController();
+    root.addEventListener('click', this.handleClick, { signal: controller.signal });
+    this.clickDelegation.set(root, controller);
+  }
+
+  public stopDelegatingClicks(root: ShadowRoot): void {
+    this.clickDelegation.get(root)?.abort();
+    this.clickDelegation.delete(root);
+  }
+
+  /** Set while a region is moved between shadow roots (see `regionMoving`) */
+  public setRegionMoving(moving: boolean): void {
+    this.regionMoving = moving;
+  }
+
+  private isVisiblyUsable(el: Element): boolean {
+    return isVisiblyUsable(el, this.shadow);
   }
 
   public focusFallback(exitingEl?: Element): void {
@@ -672,7 +713,7 @@ export class ToolbarController {
 
     const isUsable = (el: HTMLElement): boolean => {
       if (exitingEl && (el === exitingEl || exitingEl.contains(el))) return false;
-      if (el.closest('[hidden]') !== null || el.closest('dialog:not([open])') !== null) return false;
+      if (!this.isVisiblyUsable(el) || el.closest('dialog:not([open])') !== null) return false;
       return !(el as HTMLButtonElement).disabled;
     };
     // While Help is open, focus stays in it (content behind a modal dialog is inert)
@@ -681,15 +722,16 @@ export class ToolbarController {
     for (const candidate of candidates) {
       if (!candidate || !isUsable(candidate)) continue;
       candidate.focus();
-      if (this.shadow.activeElement === candidate) return;
+      if (this.cb.getActiveElement() === candidate) return;
     }
-    // Last resort: any control still on screen (e.g. the Fade slider when the toolbar is gone)
-    for (const el of this.rootEl.querySelectorAll<HTMLElement>(
-      'button, input, select, summary, [tabindex="0"]',
-    )) {
-      if (!isUsable(el) || el.tabIndex < 0) continue;
-      el.focus();
-      if (this.shadow.activeElement === el) return;
+    // Last resort: any control still on screen (e.g. the Fade slider when the toolbar is gone),
+    // in the main root first, then in the roots hosting a region
+    for (const scope of [this.rootEl, ...this.cb.getHostedRoots()]) {
+      for (const el of scope.querySelectorAll<HTMLElement>('button, input, select, summary, [tabindex="0"]')) {
+        if (!isUsable(el) || el.tabIndex < 0) continue;
+        el.focus();
+        if (this.cb.getActiveElement() === el) return;
+      }
     }
     // Nothing interactive left: the visible stage holds focus programmatically (tabindex -1;
     // also an empty stage, which otherwise has no tabindex)
@@ -742,25 +784,29 @@ export class ToolbarController {
   }
 
   public focusBlinkButton(): void {
-    if (this.blinkBtn.closest('[hidden]') === null) this.blinkBtn.focus();
+    if (this.isVisiblyUsable(this.blinkBtn)) this.blinkBtn.focus();
     else this.focusFallback();
   }
 
   public focusWarpXInput(): void {
-    if (!this.warpXInput.hidden && !this.inspectorEl.hidden) {
+    if (
+      !this.warpXInput.hidden &&
+      !this.inspectorEl.hidden &&
+      (this.warpXInput.getRootNode() === this.shadow || this.isVisiblyUsable(this.warpXInput))
+    ) {
       this.warpXInput.focus();
     }
   }
 
   private preserveFocusBeforeHide(container: HTMLElement, preferredFallback?: HTMLElement): void {
     if (container.hidden) return;
-    const active = this.shadow.activeElement;
+    const active = this.cb.getActiveElement();
     if (!active) return;
     if (active === container || container.contains(active)) {
       if (
         preferredFallback &&
         !preferredFallback.hidden &&
-        preferredFallback.closest('[hidden]') === null &&
+        this.isVisiblyUsable(preferredFallback) &&
         !(preferredFallback as HTMLButtonElement).disabled &&
         preferredFallback !== container &&
         !container.contains(preferredFallback)
@@ -774,14 +820,14 @@ export class ToolbarController {
 
   private preserveFocusBeforeDisable(btn: HTMLButtonElement): void {
     if (btn.disabled) return;
-    if (this.shadow.activeElement === btn) {
+    if (this.cb.getActiveElement() === btn) {
       this.focusFallback(btn);
     }
   }
 
   public openShortcutsDialog(): void {
     this.suppressDialogRestore = false;
-    const active = this.shadow.activeElement;
+    const active = this.cb.getActiveElement();
     if (isElementNode(active) && !this.shortcutsDialog.contains(active)) {
       this.dialogInvoker = active as HTMLElement;
     } else if (!this.dialogInvoker) {
@@ -888,7 +934,7 @@ export class ToolbarController {
       }
       const first = items[0]!;
       const last = items[items.length - 1]!;
-      const active = this.shadow.activeElement;
+      const active = this.cb.getActiveElement();
       if (e.shiftKey && (active === first || !dialog.contains(active))) {
         e.preventDefault();
         last.focus();
@@ -972,8 +1018,8 @@ export class ToolbarController {
       this.shortcutsDialog.removeAttribute('open');
       if (restoreFocus) {
         const target = invoker && invoker.isConnected && !invoker.hidden ? invoker : this.helpBtn;
-        if (target.isConnected && target.closest('[hidden]') === null) target.focus();
-        if (this.shadow.activeElement !== target) this.focusFallback();
+        if (target.isConnected && this.isVisiblyUsable(target)) target.focus();
+        if (this.cb.getActiveElement() !== target) this.focusFallback();
       }
       return;
     }
@@ -992,7 +1038,7 @@ export class ToolbarController {
   }
 
   private readonly handleClick = (e: Event): void => {
-    const target = closestInShadow<HTMLElement>(this.shadow, e.target, 'button');
+    const target = closestInShadow<HTMLElement>([this.shadow, ...this.cb.getHostedRoots()], e.target, 'button');
     if (!target) return;
 
     const mode = target.dataset['mode'] as CompareMode | undefined;
@@ -1140,7 +1186,7 @@ export class ToolbarController {
         this.cb.onResetAllWarps();
         break;
       case 'quick-stretch':
-        if (this.shadow.activeElement === this.quickStretchBtn) {
+        if (this.cb.getActiveElement() === this.quickStretchBtn) {
           this.inspectorBtn.focus();
         }
         this.cb.onFitChange('stretch');
@@ -1405,8 +1451,8 @@ export class ToolbarController {
       this.offsetEditSession.targetIndex === state.offsetTargetIndex &&
       this.offsetEditSession.sourceIdentityKey ===
         (state.images[state.offsetTargetIndex]?.sourceIdentityKey ?? '');
-    const offsetFieldFocused =
-      this.shadow.activeElement === this.offsetXInput || this.shadow.activeElement === this.offsetYInput;
+    const offsetActive = this.cb.getActiveElement();
+    const offsetFieldFocused = offsetActive === this.offsetXInput || offsetActive === this.offsetYInput;
     if (this.offsetEditSession !== null && !offsetSessionMatches && offsetFieldFocused) {
       // Target changed under a focused field: discard the stale draft and bind the
       // still-focused field to the NEW target so the next valid edit applies (not silently reverted)
@@ -1419,10 +1465,10 @@ export class ToolbarController {
       this.offsetXInput.value = String(Math.round(offset.x));
       this.offsetYInput.value = String(Math.round(offset.y));
     }
-    if (this.shadow.activeElement !== this.offsetXInput || !offsetSessionMatches) {
+    if (this.cb.getActiveElement() !== this.offsetXInput || !offsetSessionMatches) {
       this.offsetXInput.value = String(Math.round(offset.x));
     }
-    if (this.shadow.activeElement !== this.offsetYInput || !offsetSessionMatches) {
+    if (this.cb.getActiveElement() !== this.offsetYInput || !offsetSessionMatches) {
       this.offsetYInput.value = String(Math.round(offset.y));
     }
     const activeOffsetErr =
@@ -1500,7 +1546,7 @@ export class ToolbarController {
     this.syncStatusBar(state, zoomPct);
     this.shortcutsCheckbox.checked = shortcutsActive(state);
     const lockShortcuts = !isFeatureOn(state, 'shortcuts');
-    if (lockShortcuts && this.shadow.activeElement === this.shortcutsCheckbox) this.dialogCloseBtn.focus();
+    if (lockShortcuts && this.cb.getActiveElement() === this.shortcutsCheckbox) this.dialogCloseBtn.focus();
     this.shortcutsCheckbox.disabled = lockShortcuts;
     // Without the toolbar's Help button, `?` is the only way back into Help: turning shortcuts off
     // there would be one-way, so the switch is not offered (they only work on the focused stage)
@@ -1535,6 +1581,7 @@ export class ToolbarController {
     if (flipNote) flipNote.hidden = !isFeatureOn(state, 'controls');
     // Mirror aria-pressed / aria-expanded into part names (covers stage panes and warp handles too)
     syncStateParts(this.rootEl);
+    for (const root of this.cb.getHostedRoots()) syncStateParts(root);
   }
 
   /**
@@ -1583,10 +1630,10 @@ export class ToolbarController {
     // another image (the Pan Pad stays, as drag pan's single-pointer alternative)
     const locked = state.blinkParticipants !== null;
     for (const fs of this.inspectorEl.querySelectorAll<HTMLFieldSetElement>('[data-blink-lock]')) {
-      if (locked && !fs.disabled && fs.contains(this.shadow.activeElement)) this.focusBlinkButton();
+      if (locked && !fs.disabled && fs.contains(this.cb.getActiveElement())) this.focusBlinkButton();
       fs.disabled = locked;
     }
-    if (locked && this.shadow.activeElement === this.quickStretchBtn) this.focusBlinkButton();
+    if (locked && this.cb.getActiveElement() === this.quickStretchBtn) this.focusBlinkButton();
     this.quickStretchBtn.disabled = locked;
   }
 
@@ -1610,8 +1657,8 @@ export class ToolbarController {
       this.warpEditSession.sourceIdentityKey ===
         (state.images[state.warpTargetIndex]?.sourceIdentityKey ?? '') &&
       this.warpEditSession.corner === state.selectedWarpCorner;
-    const warpFieldFocused =
-      this.shadow.activeElement === this.warpXInput || this.shadow.activeElement === this.warpYInput;
+    const warpActive = this.cb.getActiveElement();
+    const warpFieldFocused = warpActive === this.warpXInput || warpActive === this.warpYInput;
     if (this.warpEditSession !== null && !warpSessionMatches && warpFieldFocused) {
       // Target/corner changed under a focused field: discard the stale draft and re-bind to the new target
       this.warpEditSession = {
@@ -1626,10 +1673,10 @@ export class ToolbarController {
       this.warpXInput.value = String(Math.round(selPt.x));
       this.warpYInput.value = String(Math.round(selPt.y));
     }
-    if (forceFocused || this.shadow.activeElement !== this.warpXInput || !warpSessionMatches) {
+    if (forceFocused || this.cb.getActiveElement() !== this.warpXInput || !warpSessionMatches) {
       this.warpXInput.value = String(Math.round(selPt.x));
     }
-    if (forceFocused || this.shadow.activeElement !== this.warpYInput || !warpSessionMatches) {
+    if (forceFocused || this.cb.getActiveElement() !== this.warpYInput || !warpSessionMatches) {
       this.warpYInput.value = String(Math.round(selPt.y));
     }
   }

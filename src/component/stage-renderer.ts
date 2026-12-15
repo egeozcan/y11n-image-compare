@@ -86,6 +86,8 @@ export interface StageRendererCallbacks {
   onSwitchToSideBySide: () => void;
   /** `layout="fill"`: a Side-by-Side arrangement change was held to the next frame; render again */
   onRequestRender: () => void;
+  /** The focused element in the component's main shadow root or in a root hosting one of its regions */
+  getActiveElement: () => Element | null;
 }
 
 interface PaneRecord {
@@ -124,7 +126,6 @@ interface OverlayLayerRecord {
 }
 
 export class StageRenderer {
-  private readonly shadow: ShadowRoot;
   private readonly callbacks: StageRendererCallbacks;
 
   private readonly stageShell: HTMLDivElement;
@@ -183,7 +184,6 @@ export class StageRenderer {
   }
 
   constructor(shadow: ShadowRoot, callbacks: StageRendererCallbacks) {
-    this.shadow = shadow;
     this.callbacks = callbacks;
 
     this.stageShell = shadow.querySelector('.stage-shell')!;
@@ -578,7 +578,7 @@ export class StageRenderer {
 
   private hideSafely(el: HTMLElement): void {
     if (!el.hidden) {
-      const active = this.shadow.activeElement;
+      const active = this.callbacks.getActiveElement();
       if (active && (active === el || el.contains(active))) {
         this.callbacks.onPreserveFocus(el);
       }
@@ -626,7 +626,7 @@ export class StageRenderer {
     } else if (active) {
       // Only when the stage *leaves* the Tab order; a stage clicked while out of it keeps focus
       if (
-        this.shadow.activeElement === this.stageViewport &&
+        this.callbacks.getActiveElement() === this.stageViewport &&
         this.stageViewport.getAttribute('tabindex') === '0'
       ) {
         this.callbacks.onPreserveFocus(this.stageViewport);
@@ -636,12 +636,12 @@ export class StageRenderer {
       this.stageViewport.removeAttribute('aria-roledescription');
       this.stageViewport.removeAttribute('aria-describedby');
     } else {
-      if (this.shadow.activeElement === this.stageViewport) {
+      if (this.callbacks.getActiveElement() === this.stageViewport) {
         this.callbacks.onPreserveFocus(this.stageViewport);
       }
       // Empty stage: not a Tab stop. If nothing else could take focus (e.g. `barebones` while the
       // app swaps datasets), keep holding it programmatically so it isn't dropped to <body>.
-      if (this.shadow.activeElement === this.stageViewport) {
+      if (this.callbacks.getActiveElement() === this.stageViewport) {
         this.stageViewport.setAttribute('tabindex', '-1');
       } else {
         this.stageViewport.removeAttribute('tabindex');
@@ -665,10 +665,8 @@ export class StageRenderer {
     }
 
     if (!this.emptyState.hidden) {
-      const hadEmptyFocus =
-        this.shadow.activeElement !== null &&
-        (this.shadow.activeElement === this.emptyState ||
-          this.emptyState.contains(this.shadow.activeElement));
+      const active = this.callbacks.getActiveElement();
+      const hadEmptyFocus = active !== null && (active === this.emptyState || this.emptyState.contains(active));
       this.emptyState.hidden = true;
       if (hadEmptyFocus) {
         this.stageViewport.focus();
@@ -819,7 +817,8 @@ export class StageRenderer {
       return;
     }
     this.emptyState.dataset['renderKey'] = key;
-    if (this.shadow.activeElement && this.emptyState.contains(this.shadow.activeElement)) {
+    const active = this.callbacks.getActiveElement();
+    if (active && this.emptyState.contains(active)) {
       this.callbacks.onPreserveFocus(this.emptyState);
     }
     this.emptyState.replaceChildren();
@@ -923,12 +922,12 @@ export class StageRenderer {
     const roots = this.paneOrder.map((i) => this.sbsPanes[i]!.root);
     const current = [...this.sbsGrid.children].filter((c) => roots.includes(c as HTMLDivElement));
     if (current.length === roots.length && current.every((c, i) => c === roots[i])) return;
-    const active = this.shadow.activeElement as HTMLElement | null;
+    const active = this.callbacks.getActiveElement() as HTMLElement | null;
     const restore = active && roots.some((r) => r.contains(active)) ? active : null;
     for (const root of roots) this.sbsGrid.append(root);
     // Retired panes (beyond `count`) stay after the visible ones
     for (let i = count; i < this.sbsPanes.length; i++) this.sbsGrid.append(this.sbsPanes[i]!.root);
-    if (restore && this.shadow.activeElement !== restore) restore.focus({ preventScroll: true });
+    if (restore && this.callbacks.getActiveElement() !== restore) restore.focus({ preventScroll: true });
   }
 
   private ensureSideBySidePanes(count: number): void {
@@ -1139,7 +1138,7 @@ export class StageRenderer {
     record.retryBtn.textContent = 'Retry';
     record.retryBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (this.shadow.activeElement === record.retryBtn) {
+      if (this.callbacks.getActiveElement() === record.retryBtn) {
         this.stageViewport.focus();
       }
       this.callbacks.onRetryImage(index);
@@ -1675,7 +1674,7 @@ export class StageRenderer {
     const displaced = this.wipeFocusDisplacedTo;
     if (displaced && (failed || !unready)) {
       this.wipeFocusDisplacedTo = null;
-      if (this.shadow.activeElement === displaced) {
+      if (this.callbacks.getActiveElement() === displaced) {
         if (failed) focusRetry();
         else {
           this.wipeRange.disabled = false;
@@ -1683,12 +1682,12 @@ export class StageRenderer {
         }
       }
     }
-    if (failed && !this.wipeRange.disabled && this.shadow.activeElement === this.wipeRange) {
+    if (failed && !this.wipeRange.disabled && this.callbacks.getActiveElement() === this.wipeRange) {
       focusRetry();
     }
-    if (unready && !failed && !this.wipeRange.disabled && this.shadow.activeElement === this.wipeRange) {
+    if (unready && !failed && !this.wipeRange.disabled && this.callbacks.getActiveElement() === this.wipeRange) {
       this.callbacks.onPreserveFocus(this.wipeRange);
-      this.wipeFocusDisplacedTo = this.shadow.activeElement;
+      this.wipeFocusDisplacedTo = this.callbacks.getActiveElement();
     }
     this.wipeRange.disabled = unready;
     if (failed) {
@@ -1734,7 +1733,8 @@ export class StageRenderer {
     if (sig === this.lastOverlayErrorSig) return;
     this.lastOverlayErrorSig = sig;
 
-    if (this.shadow.activeElement && container.contains(this.shadow.activeElement)) {
+    const active = this.callbacks.getActiveElement();
+    if (active && container.contains(active)) {
       this.stageViewport.focus();
     }
     container.replaceChildren();
@@ -1754,7 +1754,7 @@ export class StageRenderer {
       btn.setAttribute('aria-label', `Retry ${img.label}`);
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (this.shadow.activeElement === btn) {
+        if (this.callbacks.getActiveElement() === btn) {
           this.stageViewport.focus();
         }
         this.callbacks.onRetryImage(idx);

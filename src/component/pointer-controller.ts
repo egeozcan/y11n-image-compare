@@ -35,6 +35,8 @@ const CORNER_INDEX: Record<WarpCornerKey, 0 | 1 | 2 | 3> = {
 
 export interface PointerControllerCallbacks {
   getState: () => CompareState;
+  /** The focused element in the component's main shadow root or in a root hosting one of its regions */
+  getActiveElement: () => Element | null;
   onPan: (panX: number, panY: number) => void;
   /**
    * Keyboard arrow-key pan step as a world-space delta (discrete, so direction reversals share the
@@ -904,7 +906,7 @@ export class PointerController {
    */
   private readonly handleStageKeyDown = (e: KeyboardEvent): void => {
     const state = this.cb.getState();
-    if (this.shadow.activeElement !== this.stageViewport) return;
+    if (this.cb.getActiveElement() !== this.stageViewport) return;
     if (!canCompare(state)) return;
 
     if (state.mode === 'side-by-side' && state.keyboardCrosshairActive) {
