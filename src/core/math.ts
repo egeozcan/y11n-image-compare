@@ -568,3 +568,99 @@ export function getVisibleImageIndices(state: CompareState): number[] {
     ? [state.activeIndex, state.compareIndex]
     : [state.activeIndex];
 }
+
+/** A pane minimum (`layout="fill"` Side-by-Side): the size to aim for, and the least that still works. */
+export interface PaneMinimum {
+  preferred: number;
+  hard: number;
+}
+
+export type SbsGridRegime = 'preferred' | 'hard' | 'none';
+
+export interface SbsGridChoice {
+  cols: number;
+  rows: number;
+  /** Every pane meets at least the hard minimums */
+  fits: boolean;
+  regime: SbsGridRegime;
+  /** Fitted image area of one pane (all panes are the same size) */
+  score: number;
+}
+
+export interface SbsGridOptions {
+  /** Pane header height, subtracted from the pane for the image area (default 0) */
+  headerHeight?: number;
+  /** Reference image aspect ratio, width / height (default 1) */
+  aspect?: number;
+  /** Grid gap in px (default 2) */
+  gap?: number;
+  /** Arrangement on screen now: kept unless a candidate in the same regime is better by more than `hysteresis` */
+  current?: { cols: number; rows: number } | null;
+  /** Relative score gain needed to leave `current` (default 0.08) */
+  hysteresis?: number;
+}
+
+const REGIME_RANK: Record<SbsGridRegime, number> = { preferred: 2, hard: 1, none: 0 };
+
+/**
+ * Chooses the Side-by-Side pane grid for a stage of `stageW × stageH` (`layout="fill"`). Prefers
+ * arrangements meeting the preferred pane minimums, then the hard ones, then (nothing fits) the
+ * smallest total overflow. Within a regime the score is the fitted image area of a pane; ties go
+ * to fewer rows, then fewer columns.
+ */
+export function chooseSbsGrid(
+  count: number,
+  stageW: number,
+  stageH: number,
+  minPaneW: PaneMinimum,
+  minPaneH: PaneMinimum,
+  options: SbsGridOptions = {},
+): SbsGridChoice {
+  const n = Math.max(1, Math.floor(Number.isFinite(count) ? count : 1));
+  const W = Number.isFinite(stageW) ? Math.max(0, stageW) : 0;
+  const H = Number.isFinite(stageH) ? Math.max(0, stageH) : 0;
+  const header = Math.max(0, options.headerHeight ?? 0);
+  const aspect = options.aspect !== undefined && options.aspect > 0 && Number.isFinite(options.aspect) ? options.aspect : 1;
+  const gap = Math.max(0, options.gap ?? 2);
+  const eps = 1e-6;
+
+  type Candidate = SbsGridChoice & { overflow: number };
+  const candidates: Candidate[] = [];
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    // Same rows with fewer columns exists: this one only has narrower panes
+    if (cols > 1 && Math.ceil(n / (cols - 1)) === rows) continue;
+    const paneW = (W - gap * (cols - 1)) / cols;
+    const paneH = (H - gap * (rows - 1)) / rows;
+    const meets = (m: { w: number; h: number }) => paneW + eps >= m.w && paneH + eps >= m.h;
+    const regime: SbsGridRegime = meets({ w: minPaneW.preferred, h: minPaneH.preferred })
+      ? 'preferred'
+      : meets({ w: minPaneW.hard, h: minPaneH.hard })
+        ? 'hard'
+        : 'none';
+    const w = Math.max(0, paneW);
+    const h = Math.max(0, paneH - header);
+    const score = Math.min(w, h * aspect) * Math.min(h, w / aspect);
+    const overflow =
+      Math.max(0, cols * minPaneW.hard + gap * (cols - 1) - W) +
+      Math.max(0, rows * minPaneH.hard + gap * (rows - 1) - H);
+    candidates.push({ cols, rows, fits: regime !== 'none', regime, score, overflow });
+  }
+
+  candidates.sort(
+    (a, b) =>
+      REGIME_RANK[b.regime] - REGIME_RANK[a.regime] ||
+      (a.regime === 'none' ? a.overflow - b.overflow : 0) ||
+      b.score - a.score ||
+      a.rows - b.rows ||
+      a.cols - b.cols,
+  );
+  let pick = candidates[0]!;
+  const cur = options.current;
+  if (cur && (cur.cols !== pick.cols || cur.rows !== pick.rows)) {
+    const kept = candidates.find((c) => c.cols === cur.cols && c.rows === cur.rows);
+    const margin = 1 + (options.hysteresis ?? 0.08);
+    if (kept && kept.fits && kept.regime === pick.regime && pick.score <= kept.score * margin) pick = kept;
+  }
+  return { cols: pick.cols, rows: pick.rows, fits: pick.fits, regime: pick.regime, score: pick.score };
+}
