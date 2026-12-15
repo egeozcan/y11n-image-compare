@@ -45,6 +45,7 @@ export type {
   ImageLoadStatus,
   ImageOffset,
   ImagePlacement,
+  LayoutMode,
   OffsetFieldError,
   OnionScope,
   Point2D,

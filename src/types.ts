@@ -23,6 +23,9 @@ export type AnchorPoint =
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 
+/** `layout` attribute: `auto` sizes to content, `fill` fills the box the container gives it */
+export type LayoutMode = 'auto' | 'fill';
+
 /**
  * Optional features an author can turn off with a `no-<feature>` attribute (or all at once with
  * `barebones`). Turning a feature off removes its UI and its pointer/keyboard input; the matching
@@ -185,6 +188,8 @@ export interface CompareState {
   fitReference: FitReference;
   anchor: AnchorPoint;
   theme: ThemeMode;
+  /** `layout` attribute (optional so existing state literals keep compiling; absent = `auto`) */
+  layout?: LayoutMode;
   accessibleLabel: string;
   diffDescription: string;
   diffDescriptions: Record<string, string>;
@@ -351,3 +356,5 @@ export const FEATURES: readonly CompareFeature[] = [
 ];
 
 export const VALID_THEMES: readonly ThemeMode[] = ['auto', 'light', 'dark'];
+
+export const VALID_LAYOUTS: readonly LayoutMode[] = ['auto', 'fill'];

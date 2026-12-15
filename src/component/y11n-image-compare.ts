@@ -53,6 +53,7 @@ import {
   parseMode,
   parseModes,
   parseNumberClamped,
+  parseLayout,
   parseTheme,
   parseWipe,
   parseZoom,
@@ -83,6 +84,7 @@ import {
   type Point2D,
   type Quad,
   type ResolvedImage,
+  type LayoutMode,
   type ThemeMode,
   type WarpCornerKey,
 } from '../types';
@@ -185,6 +187,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     'no-pan',
     'no-shortcuts',
     'no-crosshair',
+    'layout',
   ] as const;
 
   readonly #shadow: ShadowRoot;
@@ -206,6 +209,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
   readonly #slotRetryOverrides = new WeakMap<HTMLImageElement, SlotRetryOverride>();
   #mutationObserver: MutationObserver | null = null;
   #resizeObserver: ResizeObserver | null = null;
+  /** `layout="fill"`: watches the page (content appended to it can make it scroll) */
+  #pageResizeObserver: ResizeObserver | null = null;
+  readonly #rootEl: HTMLElement;
+  /** `layout="fill"`: `.root` got `tabindex="0"` from us because it overflows */
+  #rootTabindexAdded = false;
+  /** `layout="fill"`: whether something around the comparison can scroll (checked on its triggers) */
+  #ancestorCanScroll = false;
+  /** `isFit` at the last render, to notice zoom leaving Fit */
+  #renderedFit = true;
   #announceTimer: ReturnType<typeof setTimeout> | null = null;
   #announceSetTimer: ReturnType<typeof setTimeout> | null = null;
   #diffTimer: ReturnType<typeof setTimeout> | null = null;
@@ -327,6 +339,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#liveAnnouncer = this.#shadow.querySelector('[data-ref="live-announcer"]')!;
     this.#diffStatusLive = this.#shadow.querySelector('[data-ref="diff-status-live"]')!;
     this.#datasetStatusLive = this.#shadow.querySelector('[data-ref="dataset-status-live"]')!;
+    this.#rootEl = this.#shadow.querySelector('.root')!;
     this.#shadow.addEventListener('focusin', this.#handleFocusInRevealFromStickyBar);
 
     this.#renderer = new StageRenderer(this.#shadow, {
@@ -337,7 +350,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onSetBaseImage: (index) => this.#setBaseFromUser(index),
       onPreserveFocus: (el) => this.#toolbar.focusFallback(el),
       onSwitchToSideBySide: () => this.#setModeFromUser('side-by-side'),
+      onRequestRender: () => {
+        if (!this.isConnected || this.#disposed) return;
+        this.#reclampPan();
+        this.#render();
+      },
     });
+    // Before panning starts: a page that became scrollable since zoom began gets the Fit bar back
+    this.#renderer.getStageViewport().addEventListener('pointerdown', this.#handleFillStagePointerDown, true);
 
     this.#toolbar = new ToolbarController(this.#shadow, {
       getState: () => this.#state,
@@ -840,6 +860,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#mutationObserver = null;
     this.#resizeObserver?.disconnect();
     this.#resizeObserver = null;
+    this.#pageResizeObserver?.disconnect();
+    this.#pageResizeObserver = null;
     this.#pointer.resetInteractionState();
     this.#toolbar.closeShortcutsDialog(false);
     if (this.#announceTimer !== null) {
@@ -1204,6 +1226,17 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#render();
   }
 
+  /** `auto` (default) sizes to content; `fill` fills the box its container gives it */
+  public get layout(): LayoutMode {
+    return this.#state.layout ?? 'auto';
+  }
+  public set layout(value: LayoutMode) {
+    const parsed = parseLayout(value);
+    this.#reflectAttribute('layout', parsed);
+    this.#applyLayout(parsed);
+    this.#render();
+  }
+
   public get accessibleLabel(): string {
     return this.#state.accessibleLabel;
   }
@@ -1485,6 +1518,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       'activeIndex',
       'compareIndex',
       'theme',
+      'layout',
       'accessibleLabel',
       'diffDescription',
       'diffDescriptions',
@@ -1632,6 +1666,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
       case 'theme':
         this.#state.theme = parseTheme(value);
+        break;
+      case 'layout':
+        this.#applyLayout(parseLayout(value));
         break;
       case 'label':
         this.#state.accessibleLabel = value?.trim() || 'Image comparison';
@@ -1823,11 +1860,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
     if (typeof ResizeObserver !== 'undefined' && !this.#resizeObserver) {
       this.#resizeObserver = new ResizeObserver(() => {
+        // A host resize is one of the Fit bar's scroll-check triggers in fill
+        if (this.#state.layout === 'fill') this.#ancestorCanScroll = this.#computeAncestorCanScroll();
         this.#reclampPan();
         this.#render();
       });
       this.#resizeObserver.observe(this.#renderer.getStageShell());
     }
+    this.#syncLayoutObservers();
   }
 
   readonly #handleSlotChange = (): void => {
@@ -4156,6 +4196,19 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   /** Nearest ancestor (across shadow boundaries) that scrolls vertically, or null for the viewport. */
   #findScrollContainer(): HTMLElement | null {
+    return this.#scrollContainers(false)[0] ?? null;
+  }
+
+  /**
+   * Boxes that scroll vertically around the stage, nearest first (the viewport not included): in
+   * fill an overflowing `.root` first, then ancestors across shadow boundaries (`all`: every one).
+   */
+  #scrollContainers(all: boolean): HTMLElement[] {
+    const found: HTMLElement[] = [];
+    if (this.#state.layout === 'fill' && this.#rootEl.scrollHeight > this.#rootEl.clientHeight) {
+      found.push(this.#rootEl);
+      if (!all) return found;
+    }
     const doc = this.ownerDocument;
     const win = doc.defaultView;
     let node: Node | null = this.parentNode;
@@ -4166,15 +4219,142 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
       if (node.nodeType !== 1) break;
       const el = node as HTMLElement;
-      if (el === doc.body || el === doc.documentElement) return null;
+      if (el === doc.body || el === doc.documentElement) break;
       const oy = win?.getComputedStyle(el).overflowY ?? '';
       if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight) {
-        return el;
+        found.push(el);
+        if (!all) break;
       }
       node = el.parentNode;
     }
-    return null;
+    return found;
   }
+
+  // ---------- layout="fill" ----------
+
+  #applyLayout(layout: LayoutMode): void {
+    if (layout === (this.#state.layout ?? 'auto')) return;
+    this.#state.layout = layout;
+    this.#ancestorCanScroll = layout === 'fill' && this.isConnected && this.#computeAncestorCanScroll();
+    this.#syncLayoutObservers();
+    this.#reclampPan();
+  }
+
+  /** In fill the ResizeObserver also watches the host and `.root`, and a second one the page */
+  #syncLayoutObservers(): void {
+    const fill = this.#state.layout === 'fill';
+    const ro = this.#resizeObserver;
+    if (ro) {
+      if (fill) {
+        ro.observe(this);
+        ro.observe(this.#rootEl);
+      } else {
+        ro.unobserve(this);
+        ro.unobserve(this.#rootEl);
+      }
+    }
+    if (fill && this.isConnected && typeof ResizeObserver !== 'undefined') {
+      if (!this.#pageResizeObserver) {
+        this.#pageResizeObserver = new ResizeObserver(() => this.#recheckFitBar());
+        this.#pageResizeObserver.observe(this.ownerDocument.documentElement);
+      }
+    } else {
+      this.#pageResizeObserver?.disconnect();
+      this.#pageResizeObserver = null;
+    }
+  }
+
+  /**
+   * The sticky Fit (Unlock Scroll) bar lets zoomed touch users get page scrolling back. A fill
+   * comparison hides it while the view controls offer the same Fit action and nothing around it
+   * can scroll; in a scrolling page it stays.
+   */
+  #fitBarSuppressed(): boolean {
+    const st = this.#state;
+    return st.layout === 'fill' && isFeatureOn(st, 'toolbar') && isFeatureOn(st, 'zoom') && !this.#ancestorCanScroll;
+  }
+
+  #recheckFitBar(): void {
+    if (this.#state.layout !== 'fill' || !this.isConnected) return;
+    const before = this.#ancestorCanScroll;
+    this.#ancestorCanScroll = this.#computeAncestorCanScroll();
+    if (before !== this.#ancestorCanScroll && !this.#state.isFit) this.#render();
+  }
+
+  readonly #handleFillStagePointerDown = (): void => {
+    if (this.#state.layout === 'fill' && !this.#state.isFit) this.#recheckFitBar();
+  };
+
+  /** Whether any ancestor (across shadow boundaries) or the page has scrollable overflow, either axis */
+  #computeAncestorCanScroll(): boolean {
+    const doc = this.ownerDocument;
+    const win = doc.defaultView;
+    if (!win) return false;
+    const scrolls = (v: string) => v === 'auto' || v === 'scroll' || v === 'overlay';
+    let node: Node | null = this.parentNode;
+    while (node) {
+      if (node.nodeType === 11) {
+        node = (node as ShadowRoot).host ?? null;
+        continue;
+      }
+      if (node.nodeType !== 1) break;
+      const el = node as Element;
+      if (el === doc.body || el === doc.documentElement) break;
+      const cs = win.getComputedStyle(el);
+      if (
+        (scrolls(cs.overflowY) && el.scrollHeight > el.clientHeight) ||
+        (scrolls(cs.overflowX) && el.scrollWidth > el.clientWidth)
+      ) {
+        return true;
+      }
+      node = el.parentNode;
+    }
+    // The viewport scrolls unless <html> (or <body>, propagated from a visible <html>) blocks it
+    const page = doc.scrollingElement ?? doc.documentElement;
+    const html = win.getComputedStyle(doc.documentElement);
+    const body = doc.body ? win.getComputedStyle(doc.body) : null;
+    const blocked = (axis: 'overflowX' | 'overflowY') => {
+      const h = html[axis];
+      if (h === 'hidden' || h === 'clip') return true;
+      const b = body?.[axis] ?? 'visible';
+      return h === 'visible' && (b === 'hidden' || b === 'clip');
+    };
+    return (
+      (!blocked('overflowY') && page.scrollHeight > page.clientHeight) ||
+      (!blocked('overflowX') && page.scrollWidth > page.clientWidth)
+    );
+  }
+
+  /**
+   * In fill, an overflowing `.root` is a scroller the stage's arrow keys do not scroll: make it a
+   * Tab stop (WCAG 2.1.1) while it overflows. The tab stop stays while it has focus (removing it
+   * would drop focus to <body>) and goes at its blur. Nothing changes in `auto`.
+   */
+  #ensureScrollerReachable(el: HTMLElement, label: string): void {
+    const overflows =
+      this.#state.layout === 'fill' &&
+      this.isConnected &&
+      (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth);
+    if (overflows) {
+      if (!el.hasAttribute('tabindex')) {
+        el.setAttribute('tabindex', '0');
+        this.#rootTabindexAdded = true;
+      }
+      if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby')) el.setAttribute('aria-label', label);
+      return;
+    }
+    if (!this.#rootTabindexAdded) return;
+    if (this.#shadow.activeElement === el) {
+      el.addEventListener('blur', this.#handleRootBlur, { once: true });
+      return;
+    }
+    el.removeAttribute('tabindex');
+    this.#rootTabindexAdded = false;
+  }
+
+  readonly #handleRootBlur = (): void => {
+    this.#ensureScrollerReachable(this.#rootEl, this.#state.accessibleLabel);
+  };
 
   /**
    * After any camera re-centering, verify the focused handle's FINAL rectangle against the
@@ -4187,7 +4367,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const win = this.ownerDocument.defaultView;
     if (!win) return;
     const bar = this.#shadow.querySelector<HTMLElement>('[data-ref="stage-floating-controls"]');
-    const scroller = this.#findScrollContainer();
+    // In fill the handle is clipped by every scroller around it (`.root`, then each ancestor)
+    const scrollers = this.#state.layout === 'fill' ? this.#scrollContainers(true) : this.#scrollContainers(false);
     /**
      * 'partial': clipped or partly covered; 'full': less than a quarter of the handle shows (a
      * sliver beside the sticky bar or a scroll container's edge cannot be seen or aimed at)
@@ -4202,7 +4383,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       let bottom = Math.min(r.bottom, vh);
       let left = Math.max(r.left, 0);
       let right = Math.min(r.right, vw);
-      if (scroller) {
+      for (const scroller of scrollers) {
         const c = scroller.getBoundingClientRect();
         top = Math.max(top, c.top);
         bottom = Math.min(bottom, c.bottom);
@@ -5037,6 +5218,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     const hadFocus = this.#hasFocusInside();
     this.#toolbar.syncLayoutPanels(this.#state);
+    // Zoom leaving Fit re-checks whether anything around a fill comparison can scroll
+    if (st.layout === 'fill' && !st.isFit && this.#renderedFit) {
+      this.#ancestorCanScroll = this.#computeAncestorCanScroll();
+    }
+    this.#renderedFit = st.isFit;
+    this.#renderer.setFitBarSuppressed(this.#fitBarSuppressed());
     this.#renderer.render(this.#state);
     // After layout: any change that affects the measured raster (e.g. zoom/resize changing the
     // display scale of a vector pair) must invalidate a settled Difference result (WCAG 1.1.1)
@@ -5049,6 +5236,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#guardFocusedWarpHandle();
     this.#repairFocus(hadFocus);
     this.#checkDiffInputs();
+    this.#ensureScrollerReachable(this.#rootEl, st.accessibleLabel);
   }
 
   #announce(message: string): void {

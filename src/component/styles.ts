@@ -1937,6 +1937,118 @@ dialog.shortcuts-dialog::backdrop {
     border: 1px solid ButtonBorder;
   }
 }
+
+/* ---------- layout="fill" (every rule gated) ---------- */
+
+:host([layout="fill"]) {
+  min-block-size: 0;
+  min-inline-size: 0;
+  --_stage-min-height: var(--y11n-stage-min-height, 120px);
+}
+
+/* Scrolls (not clips) when the host is shorter than its content */
+:host([layout="fill"]) .root {
+  block-size: 100%;
+  min-block-size: 0;
+  overflow: auto;
+}
+
+:host([layout="fill"]) .root:focus-visible {
+  outline-offset: -2px;
+}
+
+:host([layout="fill"]) .toolbar,
+:host([layout="fill"]) .mode-bar,
+:host([layout="fill"]) .status-bar {
+  flex: none;
+}
+
+:host([layout="fill"]) .workspace {
+  flex: 1 0 auto;
+  min-block-size: var(--_stage-min-height);
+}
+
+:host([layout="fill"]) .stage-viewport {
+  min-height: 0;
+}
+
+:host([layout="fill"]) .sbs-grid,
+:host([layout="fill"]) .sbs-pane-viewport {
+  min-height: 0;
+}
+
+:host([layout="fill"]) .sbs-pane {
+  min-height: 0;
+  container: y11n-pane / inline-size;
+}
+
+/* One-line pane header: same height at any width */
+:host([layout="fill"]) .sbs-pane-header {
+  flex-wrap: nowrap;
+  padding-block: 2px;
+}
+
+:host([layout="fill"]) .sbs-pane-title {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+:host([layout="fill"]) .sbs-pane-meta {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+:host([layout="fill"]) .sbs-pane-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container y11n-pane (max-width: 219.98px) {
+  :host([layout="fill"]) .sbs-pane-meta > span {
+    display: none;
+  }
+}
+
+:host([layout="fill"]) .empty-state {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto;
+  align-content: center;
+  justify-content: center;
+  justify-items: start;
+  gap: 0.25rem 0.75rem;
+  padding: 0.75rem;
+  min-height: 0;
+  block-size: 100%;
+  text-align: start;
+}
+
+:host([layout="fill"]) .empty-state > * {
+  grid-column: 1;
+}
+
+:host([layout="fill"]) .empty-state > :is(.single-preview, .single-preview-still) {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  max-block-size: 5rem;
+  max-inline-size: 10rem;
+}
+
+:host([layout="fill"]) .inspector {
+  flex: none;
+  max-block-size: var(--y11n-inspector-max-block-size, 16rem);
+  overflow-y: auto;
+}
+
+@container y11n-root (min-width: 860px) {
+  :host([layout="fill"]) .inspector {
+    contain: size;
+    align-self: stretch;
+    overflow-y: auto;
+    max-block-size: none;
+  }
+}
 `;
 
 const sheetCache = new WeakMap<Document, CSSStyleSheet>();

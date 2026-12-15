@@ -2,6 +2,7 @@ import { addPart } from '../core/dom-utils';
 import { diffLegendText } from '../core/diff-metrics';
 import { createDefaultQuad } from '../core/homography';
 import {
+  chooseSbsGrid,
   computeFadePairOpacities,
   computeFadeSequence,
   computeFitScale,
@@ -83,6 +84,8 @@ export interface StageRendererCallbacks {
   onSetBaseImage: (index: number) => void;
   onPreserveFocus: (exitingContainer: Element) => void;
   onSwitchToSideBySide: () => void;
+  /** `layout="fill"`: a Side-by-Side arrangement change was held to the next frame; render again */
+  onRequestRender: () => void;
 }
 
 interface PaneRecord {
@@ -167,6 +170,13 @@ export class StageRenderer {
   private overlayCorsNotice: HTMLDivElement | null = null;
   private lastOverlayErrorSig = '';
   private contributingFailedIndices: number[] = [];
+  /** `layout="fill"`: the Fit bar is not shown (the view controls offer Fit and nothing around scrolls) */
+  private fitBarSuppressed = false;
+  /** `layout="fill"`: Side-by-Side arrangement written inline, or null when the stylesheet decides */
+  private sbsArrangement: { cols: number; rows: number } | null = null;
+  /** An arrangement was written this frame (at most one write per frame while it does not fit) */
+  private sbsWriteLocked = false;
+  private sbsRecheckQueued = false;
 
   public getContributingFailedIndices(): readonly number[] {
     return this.contributingFailedIndices;
@@ -245,6 +255,10 @@ export class StageRenderer {
 
   public getStageViewport(): HTMLDivElement {
     return this.stageViewport;
+  }
+
+  public setFitBarSuppressed(suppressed: boolean): void {
+    this.fitBarSuppressed = suppressed;
   }
 
   /** Flip in Side-by-Side: the two panes trade positions, the others keep theirs */
@@ -665,7 +679,7 @@ export class StageRenderer {
     const reservesTouch = isFeatureOn(state, 'pan');
     unlockBtn.textContent = reservesTouch ? 'Fit (Unlock Scroll)' : 'Fit';
     unlockBtn.title = reservesTouch ? 'Reset zoom to Fit and unlock page scrolling' : 'Reset zoom to Fit';
-    if (state.isFit || !isFeatureOn(state, 'zoom')) {
+    if (state.isFit || !isFeatureOn(state, 'zoom') || this.fitBarSuppressed) {
       this.hideSafely(this.stageFloatingControls);
     } else {
       this.stageFloatingControls.hidden = false;
@@ -934,6 +948,88 @@ export class StageRenderer {
     }
   }
 
+  /**
+   * `layout="fill"`: picks the pane grid from the stage's own size (`chooseSbsGrid`) and writes it
+   * inline; any other layout removes it so the container queries apply again.
+   */
+  private arrangeSideBySideForFill(state: CompareState, count: number, ref: Dimensions): void {
+    const grid = this.sbsGrid;
+    if (state.layout !== 'fill') {
+      if (this.sbsArrangement !== null || grid.hasAttribute('data-fits')) {
+        grid.style.removeProperty('grid-template-columns');
+        grid.style.removeProperty('grid-template-rows');
+        grid.removeAttribute('data-fits');
+        this.sbsArrangement = null;
+      }
+      return;
+    }
+    const { height: headerH, minWidth: headerMinW } = this.measurePaneHeader(count);
+    const bar = this.stageFloatingControls;
+    const barH = bar.hidden ? 0 : bar.getBoundingClientRect().height;
+    const stageW = this.stageViewport.clientWidth;
+    const stageH = Math.max(0, this.stageShell.clientHeight - barH);
+    const prefExtra = parseFloat(getComputedStyle(grid).getPropertyValue('--y11n-pane-min-height'));
+    const choice = chooseSbsGrid(
+      count,
+      stageW,
+      stageH,
+      { preferred: Math.max(140, headerMinW), hard: Math.max(120, headerMinW) },
+      { preferred: headerH + (Number.isFinite(prefExtra) ? prefExtra : 48), hard: headerH + 12 },
+      {
+        headerHeight: headerH,
+        aspect: ref.height > 0 ? ref.width / ref.height : 1,
+        current: this.sbsArrangement,
+      },
+    );
+    grid.dataset['fits'] = String(choice.fits);
+    const cur = this.sbsArrangement;
+    if (cur && cur.cols === choice.cols && cur.rows === choice.rows) return;
+    // Not fitting, the rows' minimum can resize the stage and notify the ResizeObserver again: at
+    // most one arrangement change per frame, the next one is re-checked after it
+    if (!choice.fits && this.sbsWriteLocked) {
+      if (!this.sbsRecheckQueued) {
+        this.sbsRecheckQueued = true;
+        requestAnimationFrame(() => {
+          this.sbsRecheckQueued = false;
+          this.callbacks.onRequestRender();
+        });
+      }
+      return;
+    }
+    grid.style.gridTemplateColumns = `repeat(${choice.cols}, minmax(0, 1fr))`;
+    grid.style.gridTemplateRows = `repeat(${choice.rows}, minmax(0, 1fr))`;
+    this.sbsArrangement = { cols: choice.cols, rows: choice.rows };
+    this.sbsWriteLocked = true;
+    requestAnimationFrame(() => {
+      this.sbsWriteLocked = false;
+    });
+  }
+
+  /**
+   * Height of a pane header (one line in fill, the same for every pane) and its minimum width:
+   * index chip + gaps + widest pane button + padding (the name ellipsizes, the dimensions hide).
+   */
+  private measurePaneHeader(count: number): { height: number; minWidth: number } {
+    const panes = this.sbsPanes.slice(0, count).filter((p) => !p.header.hidden && !p.root.hidden);
+    const first = panes[0];
+    if (!first) return { height: 0, minWidth: 0 };
+    const px = (v: string) => parseFloat(v) || 0;
+    const header = getComputedStyle(first.header);
+    const title = getComputedStyle(first.headerIndex.parentElement!);
+    let button = 0;
+    for (const p of panes) button = Math.max(button, p.setBaseBtn.getBoundingClientRect().width);
+    const minWidth =
+      px(header.paddingLeft) +
+      px(header.paddingRight) +
+      px(header.borderLeftWidth) +
+      px(header.borderRightWidth) +
+      px(header.columnGap) +
+      first.headerIndex.getBoundingClientRect().width +
+      px(title.columnGap) +
+      button;
+    return { height: first.header.getBoundingClientRect().height, minWidth: Math.ceil(minWidth) };
+  }
+
   private createPaneRecord(index: number): PaneRecord {
     const root = document.createElement('div');
     root.className = 'sbs-pane';
@@ -1115,6 +1211,8 @@ export class StageRenderer {
         pane.layer.hidden = false;
       }
     }
+
+    this.arrangeSideBySideForFill(state, count, ref);
 
     const sharedScale = state.isFit ? this.getFitScale(state, ref) : state.zoom;
 

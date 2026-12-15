@@ -6,6 +6,7 @@ import {
   VALID_ANCHORS,
   VALID_FITS,
   VALID_FIT_REFERENCES,
+  VALID_LAYOUTS,
   VALID_MODES,
   VALID_THEMES,
   type AnchorPoint,
@@ -15,6 +16,7 @@ import {
   type CompareState,
   type FitMode,
   type FitReference,
+  type LayoutMode,
   type Quad,
   type ResolvedImage,
   type ThemeMode,
@@ -123,6 +125,10 @@ export function parseTheme(value: string | null): ThemeMode {
   return VALID_THEMES.includes(value as ThemeMode) ? (value as ThemeMode) : 'auto';
 }
 
+export function parseLayout(value: string | null): LayoutMode {
+  return VALID_LAYOUTS.includes(value as LayoutMode) ? (value as LayoutMode) : 'auto';
+}
+
 export function parseZoom(value: string | number | null): { zoom: number; isFit: boolean } {
   if (value === null || value === '' || value === 'fit') {
     return { zoom: 0, isFit: true };
@@ -157,6 +163,7 @@ export function createInitialState(): CompareState {
     fitReference: 'base',
     anchor: 'center',
     theme: 'auto',
+    layout: 'auto',
     accessibleLabel: 'Image comparison',
     diffDescription: '',
     diffDescriptions: {},
