@@ -1,3 +1,55 @@
+/** Declarations of the explicit themes, shared by the comparison's and the panels' theme rules */
+const LIGHT_TOKENS = `  color-scheme: light;
+  --_t-bg: var(--_bg-light);
+  --_t-surface: var(--_surface-light);
+  --_t-surface-elevated: var(--_surface-elevated-light);
+  --_t-border: var(--_border-light);
+  --_t-border-subtle: var(--_border-subtle-light);
+  --_t-text: var(--_text-light);
+  --_t-text-muted: var(--_text-muted-light);
+  --_t-accent: var(--_accent-light);
+  --_t-accent-hover: var(--_accent-hover-light);
+  --_t-accent-text: var(--_accent-text-light);
+  --_t-focus-ring: var(--_focus-ring-light);
+  --_t-danger: var(--_danger-light);
+  --_t-danger-bg: var(--_danger-bg-light);
+  --_t-checker-a: var(--_checker-a-light);
+  --_t-checker-b: var(--_checker-b-light);
+`;
+
+const DARK_TOKENS = `  color-scheme: dark;
+  --_t-bg: var(--_bg-dark);
+  --_t-surface: var(--_surface-dark);
+  --_t-surface-elevated: var(--_surface-elevated-dark);
+  --_t-border: var(--_border-dark);
+  --_t-border-subtle: var(--_border-subtle-dark);
+  --_t-text: var(--_text-dark);
+  --_t-text-muted: var(--_text-muted-dark);
+  --_t-accent: var(--_accent-dark);
+  --_t-accent-hover: var(--_accent-hover-dark);
+  --_t-accent-text: var(--_accent-text-dark);
+  --_t-focus-ring: var(--_focus-ring-dark);
+  --_t-danger: var(--_danger-dark);
+  --_t-danger-bg: var(--_danger-bg-dark);
+  --_t-checker-a: var(--_checker-a-dark);
+  --_t-checker-b: var(--_checker-b-dark);
+`;
+
+const FORCED_COLOR_TOKENS = `    --_bg: Canvas;
+    --_surface: Canvas;
+    --_surface-elevated: Canvas;
+    --_border: ButtonBorder;
+    --_border-subtle: ButtonBorder;
+    --_text: CanvasText;
+    --_text-muted: CanvasText;
+    --_accent: Highlight;
+    --_accent-hover: Highlight;
+    --_accent-text: HighlightText;
+    --_focus-ring: Highlight;
+    --_danger: CanvasText;
+    --_danger-bg: Canvas;
+`;
+
 export const COMPONENT_CSS = /* css */ `
 :host {
   display: block;
@@ -124,42 +176,10 @@ export const COMPONENT_CSS = /* css */ `
 }
 
 :host([theme="light"]) {
-  color-scheme: light;
-  --_t-bg: var(--_bg-light);
-  --_t-surface: var(--_surface-light);
-  --_t-surface-elevated: var(--_surface-elevated-light);
-  --_t-border: var(--_border-light);
-  --_t-border-subtle: var(--_border-subtle-light);
-  --_t-text: var(--_text-light);
-  --_t-text-muted: var(--_text-muted-light);
-  --_t-accent: var(--_accent-light);
-  --_t-accent-hover: var(--_accent-hover-light);
-  --_t-accent-text: var(--_accent-text-light);
-  --_t-focus-ring: var(--_focus-ring-light);
-  --_t-danger: var(--_danger-light);
-  --_t-danger-bg: var(--_danger-bg-light);
-  --_t-checker-a: var(--_checker-a-light);
-  --_t-checker-b: var(--_checker-b-light);
-}
+${LIGHT_TOKENS}}
 
 :host([theme="dark"]) {
-  color-scheme: dark;
-  --_t-bg: var(--_bg-dark);
-  --_t-surface: var(--_surface-dark);
-  --_t-surface-elevated: var(--_surface-elevated-dark);
-  --_t-border: var(--_border-dark);
-  --_t-border-subtle: var(--_border-subtle-dark);
-  --_t-text: var(--_text-dark);
-  --_t-text-muted: var(--_text-muted-dark);
-  --_t-accent: var(--_accent-dark);
-  --_t-accent-hover: var(--_accent-hover-dark);
-  --_t-accent-text: var(--_accent-text-dark);
-  --_t-focus-ring: var(--_focus-ring-dark);
-  --_t-danger: var(--_danger-dark);
-  --_t-danger-bg: var(--_danger-bg-dark);
-  --_t-checker-a: var(--_checker-a-dark);
-  --_t-checker-b: var(--_checker-b-dark);
-}
+${DARK_TOKENS}}
 
 :host([hidden]),
 [hidden] {
@@ -1783,20 +1803,7 @@ dialog.shortcuts-dialog::backdrop {
   :host,
   :host([theme="light"]),
   :host([theme="dark"]) {
-    --_bg: Canvas;
-    --_surface: Canvas;
-    --_surface-elevated: Canvas;
-    --_border: ButtonBorder;
-    --_border-subtle: ButtonBorder;
-    --_text: CanvasText;
-    --_text-muted: CanvasText;
-    --_accent: Highlight;
-    --_accent-hover: Highlight;
-    --_accent-text: HighlightText;
-    --_focus-ring: Highlight;
-    --_danger: CanvasText;
-    --_danger-bg: Canvas;
-  }
+${FORCED_COLOR_TOKENS}  }
 
   .root,
   .inspector-fieldset,
@@ -2048,6 +2055,130 @@ dialog.shortcuts-dialog::backdrop {
     overflow-y: auto;
     max-block-size: none;
   }
+}
+
+/* ---------- inspector-placement (explicit values only; auto keeps the rules above) ---------- */
+
+@container y11n-root (min-width: 520px) {
+  :host([inspector-placement="end"]) .workspace,
+  :host([inspector-placement="start"]) .workspace {
+    flex-direction: row;
+    align-items: stretch;
+  }
+
+  :host([inspector-placement="end"]) .inspector,
+  :host([inspector-placement="start"]) .inspector {
+    display: flex;
+    width: var(--y11n-inspector-width, 304px);
+    flex-shrink: 0;
+    border-top: 0;
+    border-left: 0;
+    max-height: 760px;
+    overflow-y: auto;
+  }
+
+  :host([inspector-placement="end"]) .inspector {
+    border-inline-start: 1px solid var(--_border-subtle);
+  }
+
+  :host([inspector-placement="start"]) .inspector {
+    border-inline-end: 1px solid var(--_border-subtle);
+  }
+
+  :host([layout="fill"][inspector-placement="end"]) .inspector,
+  :host([layout="fill"][inspector-placement="start"]) .inspector {
+    flex: none;
+    contain: size;
+    align-self: stretch;
+    max-height: none;
+    max-block-size: none;
+  }
+}
+
+@container y11n-root (min-width: 860px) {
+  :host([inspector-placement="bottom"]) .workspace {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  :host([inspector-placement="bottom"]) .inspector {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    width: auto;
+    flex-shrink: 1;
+    border-left: 0;
+    border-top: 1px solid var(--_border-subtle);
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  :host([layout="fill"][inspector-placement="bottom"]) .inspector {
+    flex: none;
+    contain: none;
+    align-self: auto;
+    max-block-size: var(--y11n-inspector-max-block-size, 16rem);
+    overflow-y: auto;
+  }
+}
+
+/* ---------- <y11n-compare-panel>: a region hosted outside the comparison ---------- */
+
+:host([y11n-panel]) {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  contain-intrinsic-inline-size: auto var(--y11n-panel-fallback-inline-size, 0px);
+}
+
+:host([y11n-panel]:not([y11n-state~="attached"])),
+:host([y11n-panel][y11n-state~="empty"]) {
+  display: none;
+}
+
+:host([y11n-panel]) .root.panel {
+  display: block;
+  overflow: visible;
+}
+
+:host([y11n-panel]) .root.panel > .mode-group,
+:host([y11n-panel]) .root.panel > .toolbar-section {
+  padding: 0.5rem 0.75rem;
+  background: var(--_surface-elevated);
+}
+
+:host([y11n-panel]) .root.panel > .mode-bar {
+  border-bottom: 0;
+}
+
+:host([y11n-panel]) .root.panel > .status-bar {
+  border-top: 0;
+}
+
+:host([y11n-panel]) .root.panel > .toolbar {
+  border-bottom: 0;
+}
+
+:host([y11n-panel]) .inspector {
+  width: auto;
+  max-height: none;
+  max-block-size: none;
+  border-left: 0;
+  border-top: 0;
+  border-inline-start: 0;
+}
+
+:host([y11n-panel][y11n-state~="theme-light"]) {
+${LIGHT_TOKENS}}
+
+:host([y11n-panel][y11n-state~="theme-dark"]) {
+${DARK_TOKENS}}
+
+@media (forced-colors: active) {
+  :host([y11n-panel]),
+  :host([y11n-panel][y11n-state~="theme-light"]),
+  :host([y11n-panel][y11n-state~="theme-dark"]) {
+${FORCED_COLOR_TOKENS}  }
 }
 `;
 

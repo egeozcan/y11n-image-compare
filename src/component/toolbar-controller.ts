@@ -11,6 +11,7 @@ import {
   hasDimensionMismatch,
   inspectorAvailable,
   isFeatureOn,
+  toolbarGroupHidden,
   reachableModes,
   shortcutsActive,
   geometryReferenceIndex,
@@ -756,13 +757,21 @@ export class ToolbarController {
     for (const btn of this.modeButtons) {
       this.setHidden(btn, !state.allowedModes.includes(btn.dataset['mode'] as CompareMode));
     }
-    // A single allowed mode leaves nothing to switch to
-    this.setHidden(this.modeGroupEl, !on('mode-switcher') || state.allowedModes.length < 2);
+    // A single allowed mode leaves nothing to switch to; `no-toolbar` also hides a detached group
+    this.setHidden(
+      this.modeGroupEl,
+      toolbarGroupHidden({
+        groupOff: !on('mode-switcher') || state.allowedModes.length < 2,
+        toolbarOn: on('toolbar'),
+        detached: this.modeGroupEl.parentElement !== this.toolbarEl,
+      }),
+    );
     for (const btn of [this.zoomOutBtn, this.zoomReadoutBtn, this.zoomInBtn, this.resetViewBtn]) {
       this.setHidden(btn, !on('zoom'));
     }
     this.setHidden(this.labelsBtn, !on('labels'));
-    this.setHidden(this.inspectorBtn, !inspectorAvailable(state));
+    // A detached inspector is always shown: no button opens it
+    this.setHidden(this.inspectorBtn, !inspectorAvailable(state) || state.inspectorDetached === true);
     this.setHidden(this.helpBtn, !on('help'));
     this.setHidden(this.crosshairBtn, !on('crosshair'));
     this.setHidden(this.keyboardCrosshairBtn, !on('crosshair'));
@@ -772,11 +781,21 @@ export class ToolbarController {
     this.setHidden(this.statusBarEl, !on('status-bar'));
   }
 
-  /** Hides toolbar groups left empty by removed features so no blank bar remains. */
+  /**
+   * Hides toolbar groups left empty by removed features so no blank bar remains. A group detached
+   * into a panel is no longer a child of the toolbar, so it counts as absent.
+   */
   private syncToolbarVisibility(state: CompareState): void {
     const hasVisibleChild = (el: HTMLElement) =>
       [...el.children].some((child) => !(child as HTMLElement).hidden);
-    this.setHidden(this.viewControlsEl, !hasVisibleChild(this.viewControlsEl));
+    this.setHidden(
+      this.viewControlsEl,
+      toolbarGroupHidden({
+        groupOff: !hasVisibleChild(this.viewControlsEl),
+        toolbarOn: isFeatureOn(state, 'toolbar'),
+        detached: this.viewControlsEl.parentElement !== this.toolbarEl,
+      }),
+    );
     this.setHidden(
       this.toolbarEl,
       !isFeatureOn(state, 'toolbar') || !hasVisibleChild(this.toolbarEl),
@@ -1205,7 +1224,9 @@ export class ToolbarController {
     }
     this.modeBarEl.hidden = hideModeBar;
 
-    const hideInspector = !enabled || !state.inspectorOpen || !inspectorAvailable(state);
+    // Detached, it is shown whenever available: the app shows or hides its panel
+    const hideInspector =
+      !enabled || (!state.inspectorOpen && state.inspectorDetached !== true) || !inspectorAvailable(state);
     if (hideInspector) {
       this.preserveFocusBeforeHide(this.inspectorEl, enabled ? this.inspectorBtn : this.helpBtn);
     }
