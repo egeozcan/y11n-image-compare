@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>y11n-compare-panel fixture</title>
+    <!--
+      E2E fixture for <y11n-compare-panel>: an app shell with a header, a sidebar and a footer. Panels
+      are added by the tests. ?no-move-before=1 deletes moveBefore (the insertBefore + re-focus path);
+      ?defer=1 loads no module (the test imports them itself, e.g. to define elements late).
+    -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+      }
+      #app {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        block-size: 100vh;
+      }
+      main {
+        display: flex;
+        min-block-size: 0;
+      }
+      main > y11n-image-compare {
+        flex: 1 1 0;
+        min-inline-size: 0;
+      }
+      aside {
+        inline-size: 320px;
+        overflow: auto;
+      }
+      #wide {
+        inline-size: 1400px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <header id="header"></header>
+      <main>
+        <y11n-image-compare id="cmp" label="Fixture comparison"></y11n-image-compare>
+        <aside id="sidebar"></aside>
+      </main>
+      <footer id="footer"></footer>
+    </div>
+    <div id="wide"></div>
+    <script type="module">
+      const params = new URLSearchParams(location.search);
+      if (params.get('no-move-before') === '1') {
+        for (const proto of [Element.prototype, Document.prototype, DocumentFragment.prototype]) {
+          delete proto.moveBefore;
+        }
+      }
+      if (params.get('defer') !== '1') {
+        await import('/src/index.ts');
+        await import('/src/panel.ts');
+      }
+      window.fixtureReady = true;
+    </script>
+  </body>
+</html>
