@@ -339,9 +339,11 @@ describe('hidden or inert target (§3.5, edge case 33)', () => {
     expect(tokens(a)).toContain('empty');
     expect(tokens(b)).toContain('empty');
     cmp.hidden = false;
-    await settle();
-    expect(tokens(a)).not.toContain('empty');
-    expect(tokens(b)).not.toContain('empty');
+    // Un-hiding converges on the comparison's next render (RegionHost.syncAfterRender), not a fixed tick
+    await vi.waitFor(() => {
+      expect(tokens(a)).not.toContain('empty');
+      expect(tokens(b)).not.toContain('empty');
+    });
     cmp.toggleAttribute('inert', true);
     await settle();
     expect(frame(a).hasAttribute('inert')).toBe(true);
