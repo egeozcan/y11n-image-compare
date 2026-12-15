@@ -507,14 +507,18 @@ export class ToolbarController {
       'change',
       () => {
         if (this.regionMoving) return;
+        // Read the draft and its session now: a deferred commit (detached region) may run after
+        // the blur that follows change (Firefox on Tab, any engine on script focus), which ends
+        // the session and writes the applied value back into the field
+        const stale = inspectorGone() || !isOffsetSessionCurrent();
+        const val = stale ? null : parseStrictNumericInput(this.offsetXInput);
         settle(this.offsetXInput, () => {
-          if (inspectorGone() || !isOffsetSessionCurrent()) {
+          if (stale) {
             this.offsetEditSession = null;
             const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
             this.offsetXInput.value = String(Math.round(applied.x));
             return;
           }
-          const val = parseStrictNumericInput(this.offsetXInput);
           if (val === null) {
             this.cb.onOffsetInvalidInput('x');
           } else {
@@ -530,14 +534,18 @@ export class ToolbarController {
       'change',
       () => {
         if (this.regionMoving) return;
+        // Read the draft and its session now: a deferred commit (detached region) may run after
+        // the blur that follows change (Firefox on Tab, any engine on script focus), which ends
+        // the session and writes the applied value back into the field
+        const stale = inspectorGone() || !isOffsetSessionCurrent();
+        const val = stale ? null : parseStrictNumericInput(this.offsetYInput);
         settle(this.offsetYInput, () => {
-          if (inspectorGone() || !isOffsetSessionCurrent()) {
+          if (stale) {
             this.offsetEditSession = null;
             const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
             this.offsetYInput.value = String(Math.round(applied.y));
             return;
           }
-          const val = parseStrictNumericInput(this.offsetYInput);
           if (val === null) {
             this.cb.onOffsetInvalidInput('y');
           } else {
@@ -562,13 +570,15 @@ export class ToolbarController {
       'change',
       () => {
         if (this.regionMoving) return;
+        // Draft and session read now, applied later: see the offset handlers
+        const stale = inspectorGone() || !isWarpSessionCurrent();
+        const val = stale ? null : parseStrictNumericInput(this.warpXInput);
         settle(this.warpXInput, () => {
-          if (inspectorGone() || !isWarpSessionCurrent()) {
+          if (stale) {
             this.warpEditSession = null;
             this.syncWarpNumericInputs(this.cb.getState(), true);
             return;
           }
-          const val = parseStrictNumericInput(this.warpXInput);
           if (val === null) {
             this.cb.onWarpInvalidInput('x');
           } else {
@@ -583,13 +593,15 @@ export class ToolbarController {
       'change',
       () => {
         if (this.regionMoving) return;
+        // Draft and session read now, applied later: see the offset handlers
+        const stale = inspectorGone() || !isWarpSessionCurrent();
+        const val = stale ? null : parseStrictNumericInput(this.warpYInput);
         settle(this.warpYInput, () => {
-          if (inspectorGone() || !isWarpSessionCurrent()) {
+          if (stale) {
             this.warpEditSession = null;
             this.syncWarpNumericInputs(this.cb.getState(), true);
             return;
           }
-          const val = parseStrictNumericInput(this.warpYInput);
           if (val === null) {
             this.cb.onWarpInvalidInput('y');
           } else {
