@@ -15,6 +15,12 @@ export const REGION_HOST_KEY: unique symbol = Symbol.for('y11n-image-compare.reg
  */
 export const PANEL_SCOPE_COUNT_KEY: unique symbol = Symbol.for('y11n-image-compare.panel-scope-count') as never;
 
+/**
+ * Test hook: on a panel, the number of times it recomputed the custom properties it carries over
+ * from its target (the cost check asserts at most one recompute per frame)
+ */
+export const STYLE_RECOMPUTES_KEY: unique symbol = Symbol.for('y11n-image-compare.panel-style-recomputes') as never;
+
 /** Regions a panel can host (`status` is accepted as an alias of `status-bar`) */
 export type PanelRegion = 'toolbar' | 'mode-switcher' | 'view-controls' | 'controls' | 'inspector' | 'status-bar';
 
@@ -52,11 +58,18 @@ export interface PanelClient {
   update(presentation: PanelPresentation): void;
   /** Re-run target resolution (the target's `id`, document or connection changed) */
   recheck(): void;
+  /** Recompute the custom properties carried over from the target (`refreshPanelStyles()`) */
+  refreshStyles(): void;
 }
 
 /** A target's side, found under {@link REGION_HOST_KEY} */
 export interface RegionHostProtocol {
   readonly protocol: number;
+  /**
+   * The public `--y11n-*` custom properties: a panel copies those whose value on the target differs
+   * from the one on their common ancestor (so the list never ships in the panel bundle)
+   */
+  readonly customProperties: readonly string[];
   claim(client: PanelClient): void;
   release(client: PanelClient): void;
   /** Attaches the component stylesheet (or its `nonce` / `style-href` fallback) to a panel root */

@@ -3,6 +3,7 @@ import {
   PANEL_PROTOCOL,
   PANEL_SCOPE_COUNT_KEY,
   REGION_HOST_KEY,
+  STYLE_RECOMPUTES_KEY,
   type PanelClient,
   type PanelPresentation,
   type PanelRegion,
@@ -31,6 +32,22 @@ function composedContains(outer: Node, inner: Node): boolean {
   }
   return false;
 }
+
+/** The parent in the flat tree (where custom properties inherit from) */
+function flatParent(node: Node): Node | null {
+  return (node as Element).assignedSlot ?? node.parentNode ?? (node as ShadowRoot).host ?? null;
+}
+
+/** The nearest element containing both nodes in the flat tree */
+function commonAncestor(a: Node, b: Node): Element | null {
+  const above = new Set<Node>();
+  for (let n: Node | null = b; n; n = flatParent(n)) above.add(n);
+  for (let n = flatParent(a); n; n = flatParent(n)) if (above.has(n) && n.nodeType === 1) return n as Element;
+  return null;
+}
+
+const isThemeAttribute = (name: string | null): boolean =>
+  name === 'class' || name === 'style' || name?.startsWith('data-') === true;
 
 type ScopeRoot = Node & { [PANEL_SCOPE_COUNT_KEY]?: number };
 type BrandedTarget = HTMLElement & { [REGION_HOST_KEY]?: RegionHostProtocol };
@@ -108,6 +125,21 @@ export class Y11nComparePanel extends BaseHTMLElement {
   #scope: ScopeRoot | null = null;
   #lastWarning = '';
   readonly #awaitingDefinition = new Set<string>();
+  /** The target whose custom properties this panel carries over (while attached) */
+  #styleTarget: HTMLElement | null = null;
+  #styleDoc: Document | null = null;
+  #styleObserver: MutationObserver | null = null;
+  /** `:host { --y11n-…: … }` copied from the target, adopted after every other sheet */
+  #styleCss = '';
+  #styleSheet: CSSStyleSheet | null = null;
+  /** See {@link STYLE_RECOMPUTES_KEY} */
+  [STYLE_RECOMPUTES_KEY] = 0;
+
+  /** Attached panels per document: `<html>` / `<body>` and media watchers exist only for them */
+  static readonly #watchers = new Map<Document, { panels: Set<Y11nComparePanel>; stop: () => void }>();
+  /** Panels whose carried-over properties are recomputed at the next frame (one per frame) */
+  static readonly #dirty = new Set<Y11nComparePanel>();
+  static #frameQueued = false;
 
   constructor() {
     super();
@@ -143,6 +175,15 @@ export class Y11nComparePanel extends BaseHTMLElement {
   }
 
   public adoptedCallback(): void {
+    // A constructed sheet belongs to its document: start over in the new one
+    const old = this.#styleSheet;
+    this.#styleSheet = null;
+    this.#styleCss = '';
+    try {
+      if (old) this.#shadow.adoptedStyleSheets = this.#shadow.adoptedStyleSheets.filter((s) => s !== old);
+    } catch {
+      // Already dropped by the engine
+    }
     attachBootStyles(this.#shadow, this);
     this.#resolve();
   }
@@ -151,6 +192,7 @@ export class Y11nComparePanel extends BaseHTMLElement {
     if (oldValue === newValue) return;
     if (name === 'nonce') {
       attachBootStyles(this.#shadow, this);
+      this.#placeStyles();
       return;
     }
     if (this.isConnected) this.#resolve();
@@ -326,6 +368,9 @@ export class Y11nComparePanel extends BaseHTMLElement {
       recheck: () => {
         if (this.#client === client) this.#resolve();
       },
+      refreshStyles: () => {
+        if (this.#client === client) this.#refreshStyles();
+      },
     };
     return client;
   }
@@ -355,6 +400,7 @@ export class Y11nComparePanel extends BaseHTMLElement {
   };
 
   #writeState(): void {
+    this.#watchStyles();
     if (!this.isConnected && !this.hasAttribute('y11n-state')) return;
     const attached = this.#client !== null && this.#presentation.attached;
     const tokens: string[] = [];
@@ -378,6 +424,152 @@ export class Y11nComparePanel extends BaseHTMLElement {
         }
       }
     }
+  }
+
+  // ---------- Custom properties carried over from the target ----------
+
+  /**
+   * While attached, the `--y11n-*` values set on the target (or between it and the nearest
+   * ancestor it shares with this panel) are copied into a `:host` rule: it beats the component's
+   * defaults and loses to any author rule on the panel. Inherited values (set on a common
+   * ancestor) are not copied: they reach the panel anyway and stay live.
+   */
+  #watchStyles(): void {
+    const target = this.#client && this.#presentation.attached ? (this.#claimTarget?.deref() ?? null) : null;
+    if (target === this.#styleTarget) return;
+    this.#styleObserver?.disconnect();
+    this.#styleObserver = null;
+    const doc = this.#styleDoc;
+    const watcher = doc ? Y11nComparePanel.#watchers.get(doc) : undefined;
+    if (watcher) {
+      watcher.panels.delete(this);
+      if (watcher.panels.size === 0) {
+        watcher.stop();
+        Y11nComparePanel.#watchers.delete(doc!);
+      }
+    }
+    this.#styleTarget = target;
+    this.#styleDoc = null;
+    if (!target) {
+      this.#writeStyles('');
+      return;
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      this.#styleObserver = new MutationObserver(() => Y11nComparePanel.#schedule([this]));
+      this.#styleObserver.observe(target, { attributeFilter: ['theme', 'style', 'class'] });
+      this.#styleDoc = this.ownerDocument;
+      Y11nComparePanel.#watch(this);
+    }
+    this.#refreshStyles();
+  }
+
+  /** `<html>` / `<body>` class, style and data-* changes, colour-scheme and contrast preferences */
+  static #watch(panel: Y11nComparePanel): void {
+    const doc = panel.ownerDocument;
+    let watcher = Y11nComparePanel.#watchers.get(doc);
+    if (!watcher) {
+      const panels = new Set<Y11nComparePanel>();
+      const schedule = (): void => Y11nComparePanel.#schedule(panels);
+      const observer = new MutationObserver((records) => {
+        if (records.some((r) => isThemeAttribute(r.attributeName))) schedule();
+      });
+      for (const el of [doc.documentElement, doc.body]) if (el) observer.observe(el, { attributes: true });
+      const win = doc.defaultView;
+      const queries =
+        typeof win?.matchMedia === 'function'
+          ? ['(prefers-color-scheme: dark)', '(prefers-contrast: no-preference)'].map((q) => win.matchMedia(q))
+          : [];
+      for (const q of queries) q.addEventListener?.('change', schedule);
+      watcher = {
+        panels,
+        stop: () => {
+          observer.disconnect();
+          for (const q of queries) q.removeEventListener?.('change', schedule);
+        },
+      };
+      Y11nComparePanel.#watchers.set(doc, watcher);
+    }
+    watcher.panels.add(panel);
+  }
+
+  /** Coalesces recomputes to one per animation frame */
+  static #schedule(panels: Iterable<Y11nComparePanel>): void {
+    for (const panel of panels) Y11nComparePanel.#dirty.add(panel);
+    if (Y11nComparePanel.#frameQueued) return;
+    Y11nComparePanel.#frameQueued = true;
+    const run = (): void => {
+      Y11nComparePanel.#frameQueued = false;
+      const list = [...Y11nComparePanel.#dirty];
+      Y11nComparePanel.#dirty.clear();
+      for (const panel of list) panel.#refreshStyles();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+
+  #refreshStyles(): void {
+    const target = this.#styleTarget;
+    const names = this.#claimHost?.deref()?.customProperties;
+    const win = this.ownerDocument.defaultView;
+    if (!target || !names || !win || !this.isConnected) return;
+    this[STYLE_RECOMPUTES_KEY] += 1;
+    const ancestor = commonAncestor(target, this);
+    const own = win.getComputedStyle(target);
+    const shared = ancestor ? win.getComputedStyle(ancestor) : null;
+    let css = '';
+    for (const name of names) {
+      const value = own.getPropertyValue(name).trim();
+      if (value && value !== (shared?.getPropertyValue(name).trim() ?? '')) css += `${name}:${value};`;
+    }
+    this.#writeStyles(css && `:host{${css}}`);
+  }
+
+  #writeStyles(css: string): void {
+    if (css === this.#styleCss) return;
+    this.#styleCss = css;
+    const root = this.#shadow;
+    const Ctor = this.ownerDocument.defaultView?.CSSStyleSheet;
+    if (Ctor && 'replaceSync' in Ctor.prototype && 'adoptedStyleSheets' in root) {
+      try {
+        this.#styleSheet ??= new Ctor();
+        this.#styleSheet.replaceSync(css);
+        this.#placeStyles();
+        return;
+      } catch {
+        this.#styleSheet = null;
+      }
+    }
+    let style = root.querySelector<HTMLStyleElement>('style[data-y11n-panel-theme]');
+    if (!css) {
+      style?.remove();
+      return;
+    }
+    if (!style) {
+      style = this.ownerDocument.createElement('style');
+      style.setAttribute('data-y11n-panel-theme', '');
+      const target = this.#styleTarget as (HTMLElement & { nonce?: string }) | null;
+      const nonce = this.nonce || this.getAttribute('nonce') || target?.nonce || target?.getAttribute('nonce');
+      if (nonce) style.nonce = nonce;
+      root.append(style);
+    }
+    style.textContent = css;
+    this.#placeStyles();
+  }
+
+  /** The carried-over sheet comes last (after the component, boot and any re-attached sheet) */
+  #placeStyles(): void {
+    const root = this.#shadow;
+    const sheet = this.#styleSheet;
+    if (sheet && 'adoptedStyleSheets' in root) {
+      const others = root.adoptedStyleSheets.filter((s) => s !== sheet);
+      const next = this.#styleCss ? [...others, sheet] : others;
+      if (next.some((s, i) => root.adoptedStyleSheets[i] !== s) || next.length !== root.adoptedStyleSheets.length) {
+        root.adoptedStyleSheets = next;
+      }
+      return;
+    }
+    const style = root.querySelector('style[data-y11n-panel-theme]');
+    if (style && root.lastChild !== style) root.append(style);
   }
 
   #warn(code: Exclude<PanelWarningDetail['code'], 'PANEL_REGION_TAKEN'>, message: string): void {

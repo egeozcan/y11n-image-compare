@@ -1320,6 +1320,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return this.#regionHost.detachedRegions;
   }
 
+  /**
+   * Panels carry over the `--y11n-*` values set on this element (or between it and their common
+   * ancestor). Changes on the element itself, `<html>` / `<body>` and colour-scheme / contrast
+   * preferences are followed automatically; call this after any other change that restyles it.
+   */
+  public refreshPanelStyles(): void {
+    this.#regionHost.refreshStyles();
+  }
+
   public get accessibleLabel(): string {
     return this.#state.accessibleLabel;
   }

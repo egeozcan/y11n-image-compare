@@ -1,4 +1,5 @@
 import { isVisiblyUsable } from '../core/dom-utils';
+import { Y11N_CUSTOM_PROPERTIES } from './custom-properties';
 import {
   PANEL_PROTOCOL,
   PANEL_SCOPE_COUNT_KEY,
@@ -101,6 +102,8 @@ export function moveRegion(
  */
 export class RegionHost implements RegionHostProtocol {
   readonly protocol = PANEL_PROTOCOL;
+  /** The public custom properties a panel carries over from its target (read by the panel) */
+  readonly customProperties = Y11N_CUSTOM_PROPERTIES;
   readonly #el: HTMLElement;
   readonly #main: ShadowRoot;
   readonly #cb: RegionHostCallbacks;
@@ -200,6 +203,10 @@ export class RegionHost implements RegionHostProtocol {
     this.#push();
   }
 
+  /** `refreshPanelStyles()`: panels recompute the custom properties they carry over */
+  refreshStyles(): void {
+    for (const client of this.#holders.values()) client.refreshStyles();
+  }
 
   connected(): void {
     this.#live = true;
