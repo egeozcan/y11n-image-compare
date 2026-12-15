@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>&lt;y11n-image-compare&gt; — app-shell layout demo</title>
+    <!--
+      App-shell demo for layout="fill" and <y11n-compare-panel> (plan §5). The toolbar sits in the
+      header, Transform & Align (and the mode options) in a sidebar, the status bar in the footer;
+      the comparison fills the rest. Below 720px wide the sidebar's regions move into a bottom
+      sheet; below 320px tall the page reflows into a normal scrolling document.
+
+      URL switches (for the E2E sweeps): ?images=default|six|mismatch|animated|one, ?count=1..6,
+      ?toolbar=responsive, ?controls=footer, ?inspector=inplace, ?shell=flex, ?stage-min=default,
+      ?view=inplace, ?compare=logos, ?theme=light|dark.
+    -->
+    <style>
+      :root {
+        color-scheme: light dark;
+        --page-bg: light-dark(#e2e8f0, #09090b);
+        --page-fg: light-dark(#0f172a, #fafafa);
+        --bar-bg: light-dark(#f1f5f9, #27272a);
+        --frame-bg: light-dark(#ffffff, #18181b);
+        --bar-line: light-dark(#64748b, #82828c);
+        --focus: light-dark(#1d4ed8, #93c5fd);
+        --sidebar-w: 320px;
+        --hdr-h: 0px;
+        --ftr-h: 0px;
+      }
+
+      @media (forced-colors: active) {
+        :root {
+          --page-bg: Canvas;
+          --page-fg: CanvasText;
+          --bar-bg: Canvas;
+          --frame-bg: Canvas;
+          --bar-line: CanvasText;
+          --focus: Highlight;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+      }
+
+      body {
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--page-bg);
+        color: var(--page-fg);
+      }
+
+      /* The demo's own comparisons: a smaller stage minimum than the component's 120px default */
+      html:not([data-stage-min="default"]) y11n-image-compare {
+        --y11n-stage-min-height: 96px;
+      }
+
+      @media (pointer: coarse) {
+        html:not([data-stage-min="default"]) y11n-image-compare {
+          --y11n-stage-min-height: 104px;
+        }
+      }
+
+      /* Focus scrolling keeps the ring inside the capped bars (Firefox ignores scroll-padding there) */
+      y11n-compare-panel::part(button),
+      y11n-compare-panel::part(select),
+      y11n-compare-panel::part(number-input),
+      y11n-compare-panel::part(slider),
+      y11n-compare-panel::part(checkbox) {
+        scroll-margin: 6px;
+      }
+
+      /* Panel frames in the bars: no border or radius, the bar draws the separators */
+      y11n-compare-panel::part(base) {
+        border: 0;
+        border-radius: 0;
+        background: none;
+      }
+
+      /* ---------- Shell: CSS grid (default) or flex column (?shell=flex) ---------- */
+
+      #app {
+        display: grid;
+        block-size: 100dvh;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+        grid-template-areas: "hdr" "main" "ftr" "bottom" "sheet";
+      }
+
+      #app[hidden] {
+        display: none;
+      }
+
+      html[data-shell="flex"] #app {
+        display: flex;
+        flex-direction: column;
+      }
+
+      html[data-shell="flex"] #app > * {
+        flex: none;
+      }
+
+      html[data-shell="flex"] #app > main {
+        flex: 1 1 0;
+        min-block-size: 0;
+      }
+
+      #hdr {
+        grid-area: hdr;
+      }
+
+      #main {
+        grid-area: main;
+      }
+
+      #ftr {
+        grid-area: ftr;
+      }
+
+      #bottom {
+        grid-area: bottom;
+      }
+
+      #sheet {
+        grid-area: sheet;
+      }
+
+      /* ---------- Bars and capped scrollers ---------- */
+
+      .bar {
+        position: relative;
+        background: var(--bar-bg);
+        overflow: auto;
+        overscroll-behavior: contain;
+        /* Focus scrolling keeps the whole ring (3px outline + 2px offset) inside */
+        scroll-padding: 8px;
+        min-inline-size: 0;
+      }
+
+      .bar:focus-visible,
+      #splitter:focus-visible,
+      .demo-btn:focus-visible,
+      #settings :is(button, select, input, a):focus-visible {
+        outline: 3px solid var(--focus);
+        outline-offset: -3px;
+      }
+
+      /* Scroll affordance: a shadow at an edge with more content beyond it (sticky, 0px tall) */
+      .bar::before,
+      .bar::after {
+        content: "";
+        display: block;
+        position: sticky;
+        z-index: 3;
+        block-size: 10px;
+        flex: none;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.15s;
+      }
+
+      .bar::before {
+        inset-block-start: 0;
+        margin-block-end: -10px;
+        background: linear-gradient(to bottom, rgb(0 0 0 / 0.3), transparent);
+      }
+
+      .bar::after {
+        inset-block-end: 0;
+        margin-block-start: -10px;
+        background: linear-gradient(to top, rgb(0 0 0 / 0.3), transparent);
+      }
+
+      .bar[data-more-above]::before,
+      .bar[data-more-below]::after {
+        opacity: 1;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .bar::before,
+        .bar::after {
+          transition: none;
+        }
+      }
+
+      .bar-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 4px;
+      }
+
+      #hdr {
+        box-shadow: 0 1px 0 var(--bar-line);
+        z-index: 1;
+      }
+
+      #hdr .bar-row > y11n-compare-panel,
+      #bottom .bar-row > y11n-compare-panel {
+        flex: 1 1 0;
+      }
+
+      #ftr {
+        box-shadow: 0 -1px 0 var(--bar-line);
+      }
+
+      #bottom {
+        box-shadow: 0 -1px 0 var(--bar-line);
+      }
+
+      .demo-btn {
+        font: inherit;
+        color: inherit;
+        background: var(--frame-bg);
+        border: 1px solid var(--bar-line);
+        border-radius: 8px;
+        min-block-size: 44px;
+        min-inline-size: 44px;
+        cursor: pointer;
+      }
+
+      #settings-wrap {
+        position: sticky;
+        inset-block-start: 4px;
+        flex: none;
+      }
+
+      #settings-btn {
+        display: grid;
+        place-items: center;
+        inline-size: 44px;
+        block-size: 44px;
+        padding: 0;
+      }
+
+      #settings-btn svg {
+        inline-size: 22px;
+        block-size: 22px;
+      }
+
+      /* ---------- Main row: comparison · separator · sidebar ---------- */
+
+      #main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        grid-template-rows: minmax(0, 1fr);
+        min-block-size: 0;
+        min-inline-size: 0;
+      }
+
+      #stage-cell {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+        min-block-size: 0;
+        min-inline-size: 0;
+      }
+
+      #stage-cell > y11n-image-compare[hidden] {
+        display: none;
+      }
+
+      html[data-shell="flex"] #main {
+        display: flex;
+      }
+
+      html[data-shell="flex"] #stage-cell {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0;
+      }
+
+      html[data-shell="flex"] #stage-cell > y11n-image-compare {
+        flex: 1 1 0;
+      }
+
+      #splitter {
+        inline-size: 16px;
+        cursor: col-resize;
+        touch-action: none;
+        background: var(--bar-bg);
+        box-shadow:
+          inset 1px 0 0 var(--bar-line),
+          inset -1px 0 0 var(--bar-line);
+        display: grid;
+        place-items: center;
+      }
+
+      #splitter::after {
+        content: "";
+        inline-size: 4px;
+        block-size: 32px;
+        border-radius: 2px;
+        background: var(--bar-line);
+      }
+
+      #sidebar {
+        inline-size: var(--sidebar-w);
+        min-block-size: 0;
+      }
+
+      .stack {
+        display: flex;
+        flex-direction: column;
+      }
+
+      #sidebar .stack {
+        min-block-size: 100%;
+      }
+
+      /* The sheet is a column so its panel stack can fill it below the toggle and the hint */
+      #sheet {
+        display: flex;
+        flex-direction: column;
+      }
+
+      #sheet > * {
+        flex: none;
+      }
+
+      #sheet > .stack {
+        flex: 1 0 auto;
+      }
+
+      .stack > y11n-compare-panel + y11n-compare-panel[y11n-state~="attached"]:not([y11n-state~="empty"]) {
+        box-shadow: 0 -1px 0 var(--bar-line);
+      }
+
+      /* The last shown panel fills the rest of the sidebar (and of the expanded sheet) */
+      .stack > y11n-compare-panel[y11n-state~="attached"]:not([y11n-state~="empty"]):not(
+          :has(~ y11n-compare-panel[y11n-state~="attached"]:not([y11n-state~="empty"]))
+        ) {
+        flex: 1 0 auto;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .stack > y11n-compare-panel::part(base) {
+        flex: 1 0 auto;
+        background: var(--frame-bg);
+      }
+
+      /* Sidebar and separator collapse when no panel in the sidebar is shown */
+      #sidebar:not(:has(y11n-compare-panel[y11n-state~="attached"]:not([y11n-state~="empty"]))),
+      #main:not(:has(> #sidebar y11n-compare-panel[y11n-state~="attached"]:not([y11n-state~="empty"]))) > #splitter {
+        display: none;
+      }
+
+      /* The Wide footer and the Narrow sheet take no space when nothing in them is shown */
+      #ftr:not(:has(y11n-compare-panel[y11n-state~="attached"]:not([y11n-state~="empty"]))),
+      #sheet:not(:has(y11n-compare-panel[y11n-state~="attached"]:not([y11n-state~="empty"]))) {
+        display: none;
+      }
+
+      .fit-hint {
+        margin: 0;
+        padding: 4px 12px;
+        font-size: 0.875rem;
+      }
+
+      .fit-hint[hidden] {
+        display: none;
+      }
+
+      /* ---------- Wide: width ≥ 720 and height ≥ 320 ---------- */
+      @media (min-width: 720px) and (min-height: 320px) {
+        #hdr {
+          max-block-size: max(18dvh, calc(100dvh - var(--ftr-h) - 140px));
+        }
+
+        #ftr {
+          max-block-size: max(18dvh, calc(100dvh - var(--hdr-h) - 140px));
+        }
+
+        #sidebar {
+          overflow: auto;
+        }
+      }
+
+      /* ---------- Narrow: width < 720 and height ≥ 320 ---------- */
+      @media (max-width: 719.98px) and (min-height: 320px) {
+        #hdr {
+          max-block-size: max(18dvh, calc(82dvh - 205px));
+        }
+
+        #bottom {
+          max-block-size: max(18dvh, calc(82dvh - 205px));
+        }
+
+        #sheet {
+          max-block-size: 18dvh;
+          box-shadow: 0 -1px 0 var(--bar-line);
+        }
+
+        #sheet[data-expanded] {
+          max-block-size: max(18dvh, min(60dvh, calc(100dvh - var(--hdr-h) - 205px)));
+        }
+      }
+
+      /*
+       * Which containers show follows data-width, which the demo's matchMedia listener writes right
+       * after moving the regions (same task): a width media query here would hide the old
+       * container one style update before the move and drop focus from a control inside it.
+       */
+      html[data-width="narrow"] :is(#splitter, #sidebar, #ftr),
+      html[data-width="narrow"][data-toolbar="responsive"] #hdr,
+      html[data-width="narrow"]:not([data-toolbar="responsive"]) #bottom,
+      html:not([data-width="narrow"]) :is(#sheet, #bottom) {
+        display: none;
+      }
+
+      .sheet-head {
+        display: flex;
+        justify-content: flex-end;
+        padding: 4px;
+      }
+
+      #sheet-toggle {
+        padding-inline: 12px;
+      }
+
+      #sheet-toggle[hidden] {
+        display: none;
+      }
+
+      /* ---------- Reflow: height < 320 (e.g. 400% zoom) — a normal scrolling document ---------- */
+      @media (max-height: 319.98px) {
+        #app,
+        html[data-shell="flex"] #app {
+          display: block;
+          block-size: auto;
+        }
+
+        #main,
+        html[data-shell="flex"] #main {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: flex-start;
+        }
+
+        #stage-cell,
+        html[data-shell="flex"] #stage-cell {
+          display: grid;
+          flex: 1 1 0;
+          min-inline-size: min(100%, 400px);
+          block-size: max(200px, 70dvh);
+        }
+
+        .bar,
+        #sidebar {
+          overflow: visible;
+        }
+
+        #splitter {
+          display: none;
+        }
+
+        #sidebar {
+          inline-size: auto;
+          flex: 1 1 var(--sidebar-w);
+        }
+      }
+
+      /* ---------- Demo settings (disclosure) ---------- */
+
+      #settings {
+        position: fixed;
+        z-index: 10;
+        inset-block-start: 8px;
+        inset-inline-end: 8px;
+        inline-size: min(22rem, calc(100vw - 16px));
+        max-block-size: calc(100dvh - 16px);
+        overflow: auto;
+        padding: 12px 16px;
+        background: var(--frame-bg);
+        color: var(--page-fg);
+        border: 1px solid var(--bar-line);
+        border-radius: 10px;
+        box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+        font-size: 0.9375rem;
+      }
+
+      #settings[hidden] {
+        display: none;
+      }
+
+      #settings h2 {
+        margin: 0 0 8px;
+        font-size: 1rem;
+      }
+
+      #settings fieldset {
+        margin: 0 0 10px;
+        padding: 6px 10px 8px;
+        border: 1px solid var(--bar-line);
+        border-radius: 8px;
+      }
+
+      #settings legend {
+        padding-inline: 4px;
+        font-weight: 600;
+      }
+
+      #settings label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-block-size: 32px;
+      }
+
+      #settings select {
+        font: inherit;
+        min-block-size: 32px;
+        margin-inline-start: auto;
+      }
+
+      #settings input {
+        inline-size: 20px;
+        block-size: 20px;
+        margin: 0;
+      }
+
+      #settings .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-block-end: 6px;
+      }
+
+      #settings .actions {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+
+      #settings a {
+        color: var(--focus);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <header id="hdr" class="bar" aria-label="Toolbar and demo settings">
+        <div class="bar-row" id="hdr-row">
+          <y11n-compare-panel id="p-hdr-toolbar" for="cmp-a" region="toolbar" inactive></y11n-compare-panel>
+          <div id="settings-wrap">
+            <button
+              type="button"
+              id="settings-btn"
+              class="demo-btn"
+              aria-label="Demo settings"
+              aria-expanded="false"
+              aria-controls="settings"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M16 4v4M10 10v4M18 16v4"
+                />
+              </svg>
+            </button>
+            <div id="settings" role="group" aria-labelledby="settings-title" hidden>
+              <h2 id="settings-title">Demo settings</h2>
+              <fieldset>
+                <legend>View</legend>
+                <label><input type="radio" name="view" value="shell" checked />App shell (regions in panels)</label>
+                <label><input type="radio" name="view" value="inplace" />All regions in place</label>
+              </fieldset>
+              <div class="row">
+                <label for="set-compare">Comparison</label>
+                <select id="set-compare">
+                  <option value="cmp-a">Homepage redesign</option>
+                  <option value="cmp-b">Logo variants</option>
+                </select>
+              </div>
+              <div class="row">
+                <label for="set-images">Image set</label>
+                <select id="set-images">
+                  <option value="default">Default (2 images)</option>
+                  <option value="six">6 images</option>
+                  <option value="mismatch">Mismatched sizes</option>
+                  <option value="animated">Animated</option>
+                </select>
+              </div>
+              <div class="row">
+                <label for="set-theme">Theme</label>
+                <select id="set-theme">
+                  <option value="auto">Auto</option>
+                  <option value="light">Light</option>
+                  <option value="dark">Dark</option>
+                </select>
+              </div>
+              <div class="row">
+                <label for="set-placement">Inspector placement</label>
+                <select id="set-placement">
+                  <option value="auto">auto</option>
+                  <option value="end">end</option>
+                  <option value="start">start</option>
+                  <option value="bottom">bottom</option>
+                </select>
+              </div>
+              <fieldset>
+                <legend>Detach regions into panels</legend>
+                <label><input type="checkbox" data-detach="toolbar" checked />Toolbar</label>
+                <label><input type="checkbox" data-detach="controls" checked />Mode options</label>
+                <label><input type="checkbox" data-detach="inspector" checked />Transform &amp; Align</label>
+                <label><input type="checkbox" data-detach="status" checked />Status bar</label>
+              </fieldset>
+              <fieldset id="sidebar-width">
+                <legend>Sidebar width</legend>
+                <label><input type="radio" name="sidebar-w" value="240" />Narrow (240px)</label>
+                <label><input type="radio" name="sidebar-w" value="320" checked />Medium (320px)</label>
+                <label><input type="radio" name="sidebar-w" value="400" />Wide (400px)</label>
+              </fieldset>
+              <div class="actions">
+                <a href="./index.html">Main demo</a>
+                <button type="button" id="settings-close" class="demo-btn">Close</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main id="main">
+        <div id="stage-cell">
+          <y11n-image-compare id="cmp-a" label="Homepage redesign" layout="fill" mode="side-by-side"></y11n-image-compare>
+          <y11n-image-compare id="cmp-b" label="Logo variants" layout="fill" mode="side-by-side" hidden></y11n-image-compare>
+        </div>
+        <div
+          id="splitter"
+          role="separator"
+          tabindex="0"
+          aria-orientation="vertical"
+          aria-controls="sidebar"
+          aria-label="Resize sidebar"
+          aria-valuemin="240"
+          aria-valuemax="400"
+          aria-valuenow="320"
+          aria-valuetext="Sidebar 320 pixels wide"
+        ></div>
+        <aside id="sidebar" class="bar" aria-label="Mode options and Transform &amp; Align">
+          <div class="stack">
+            <y11n-compare-panel id="p-side-controls" for="cmp-a" region="controls" inactive></y11n-compare-panel>
+            <y11n-compare-panel id="p-side-inspector" for="cmp-a" region="inspector" inactive></y11n-compare-panel>
+          </div>
+        </aside>
+      </main>
+
+      <footer id="ftr" class="bar" aria-label="Status">
+        <p class="fit-hint" role="status" hidden></p>
+        <div class="stack">
+          <y11n-compare-panel id="p-ftr-status" for="cmp-a" region="status" inactive></y11n-compare-panel>
+          <y11n-compare-panel id="p-ftr-controls" for="cmp-a" region="controls" inactive></y11n-compare-panel>
+        </div>
+      </footer>
+
+      <div id="bottom" class="bar" role="region" aria-label="Toolbar and demo settings">
+        <div class="bar-row" id="bottom-row">
+          <y11n-compare-panel id="p-bottom-toolbar" for="cmp-a" region="toolbar" inactive></y11n-compare-panel>
+        </div>
+      </div>
+
+      <section id="sheet" class="bar" role="region" aria-label="Comparison details">
+        <div class="sheet-head">
+          <button type="button" id="sheet-toggle" class="demo-btn" aria-expanded="false" aria-controls="sheet">
+            Expand details
+          </button>
+        </div>
+        <p class="fit-hint" role="status" hidden></p>
+        <div class="stack">
+          <y11n-compare-panel id="p-sheet-status" for="cmp-a" region="status" inactive></y11n-compare-panel>
+          <y11n-compare-panel id="p-sheet-controls" for="cmp-a" region="controls" inactive></y11n-compare-panel>
+          <y11n-compare-panel id="p-sheet-inspector" for="cmp-a" region="inspector" inactive></y11n-compare-panel>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="/src/demo/layout.ts"></script>
+  </body>
+</html>
