@@ -1,4 +1,4 @@
-import { isElementNode, isHtmlButton } from '../core/dom-utils';
+import { isElementNode, isHtmlButton, isVisiblyUsable } from '../core/dom-utils';
 import {
   detectImageAnimationAsync,
   detectImageAnimationSync,
@@ -53,6 +53,7 @@ import {
   parseMode,
   parseModes,
   parseNumberClamped,
+  parseInspectorPlacement,
   parseLayout,
   parseTheme,
   parseWipe,
@@ -84,11 +85,14 @@ import {
   type Point2D,
   type Quad,
   type ResolvedImage,
+  type InspectorPlacement,
   type LayoutMode,
   type ThemeMode,
   type WarpCornerKey,
 } from '../types';
+import { REGION_HOST_KEY, type PanelRegion, type RegionsChangeDetail } from './panel-protocol';
 import { PointerController, ZOOM_FACTOR } from './pointer-controller';
+import { RegionHost } from './region-host';
 import { ShadowRoots } from './shadow-roots';
 import { resolvePairDiffDescription, StageRenderer } from './stage-renderer';
 import { attachComponentStyles } from './styles';
@@ -189,6 +193,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     'no-shortcuts',
     'no-crosshair',
     'layout',
+    'inspector-placement',
   ] as const;
 
   readonly #shadow: ShadowRoot;
@@ -215,6 +220,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
   /** `layout="fill"`: watches the page (content appended to it can make it scroll) */
   #pageResizeObserver: ResizeObserver | null = null;
   readonly #rootEl: HTMLElement;
+  /** Owns which `<y11n-compare-panel>` hosts which region */
+  readonly #regionHost: RegionHost;
+  readonly #regionEls: Record<PanelRegion, HTMLElement>;
+  readonly #stageShellEl: HTMLElement;
+  #inspectorPlacement: InspectorPlacement = 'auto';
   /** `layout="fill"`: `.root` got `tabindex="0"` from us because it overflows */
   #rootTabindexAdded = false;
   /** `layout="fill"`: whether something around the comparison can scroll (checked on its triggers) */
@@ -347,6 +357,35 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#diffStatusLive = this.#shadow.querySelector('[data-ref="diff-status-live"]')!;
     this.#datasetStatusLive = this.#shadow.querySelector('[data-ref="dataset-status-live"]')!;
     this.#rootEl = this.#shadow.querySelector('.root')!;
+    this.#stageShellEl = this.#shadow.querySelector('.stage-shell')!;
+    this.#regionEls = {
+      toolbar: this.#shadow.querySelector('.toolbar')!,
+      'mode-switcher': this.#shadow.querySelector('.mode-group')!,
+      'view-controls': this.#shadow.querySelector('.toolbar > .toolbar-section')!,
+      controls: this.#shadow.querySelector('[data-ref="mode-bar"]')!,
+      inspector: this.#shadow.querySelector('#y11n-inspector')!,
+      'status-bar': this.#shadow.querySelector('.status-bar')!,
+    };
+    this.#regionHost = new RegionHost(this, this.#shadow, {
+      getRegionElement: (region) => this.#regionEls[region],
+      getInspectorHome: () => ({
+        parent: this.#stageShellEl.parentNode!,
+        ref: this.#inspectorPlacement === 'start' ? this.#stageShellEl : null,
+      }),
+      onRegionsChanged: (detached) => this.#handleRegionsChanged(detached),
+      onInspectorReturning: (focusInside) => {
+        // Returns visible so the focused control keeps focus
+        if (focusInside) this.#state.inspectorOpen = true;
+      },
+      getActiveElement: () => this.#getActiveElement(),
+      focusFallback: (el) => this.#toolbar.focusFallback(el),
+      setRegionMoving: (moving) => this.#toolbar.setRegionMoving(moving),
+      attachStyles: (root) => attachComponentStyles(root, this),
+      addRoot: (root) => this.#roots.add(root),
+      removeRoot: (root) => this.#roots.remove(root),
+    });
+    // Panels recognise a comparison by this brand (never by tag name, so aliases work)
+    Object.defineProperty(this, REGION_HOST_KEY, { value: this.#regionHost });
     this.#shadow.addEventListener('focusin', this.#handleFocusInRevealFromStickyBar);
 
     this.#renderer = new StageRenderer(this.#shadow, {
@@ -835,9 +874,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#invalidateAndScheduleDiffMetrics(true);
       this.#render();
     }
+    this.#regionHost.connected();
   }
 
   public adoptedCallback(): void {
+    // Panels left in the old document give their regions back first
+    this.#regionHost.adopted();
     this.#warnIfForeignRealm();
     attachComponentStyles(this.#shadow, this);
     this.#render();
@@ -896,6 +938,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     for (const key of [...this.#deferredSliderTimers.keys()]) this.#cancelDeferredSlider(key);
     this.#cancelDeferredPan();
     this.#advanceWorkEpoch();
+    this.#regionHost.disconnected();
   }
 
   /**
@@ -1253,6 +1296,25 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#render();
   }
 
+  /**
+   * Where Transform & Align sits: `auto` (default) docks it at the inline end on wide containers;
+   * `end` / `start` dock it at that side from 520px; `bottom` always stacks it below the stage
+   */
+  public get inspectorPlacement(): InspectorPlacement {
+    return this.#inspectorPlacement;
+  }
+  public set inspectorPlacement(value: InspectorPlacement) {
+    const parsed = parseInspectorPlacement(value);
+    this.#reflectAttribute('inspector-placement', parsed);
+    this.#applyInspectorPlacement(parsed);
+    this.#render();
+  }
+
+  /** Regions currently hosted by a `<y11n-compare-panel>` */
+  public get detachedRegions(): PanelRegion[] {
+    return this.#regionHost.detachedRegions;
+  }
+
   public get accessibleLabel(): string {
     return this.#state.accessibleLabel;
   }
@@ -1535,6 +1597,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       'compareIndex',
       'theme',
       'layout',
+      'inspectorPlacement',
       'accessibleLabel',
       'diffDescription',
       'diffDescriptions',
@@ -1686,6 +1749,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       case 'layout':
         this.#applyLayout(parseLayout(value));
         break;
+      case 'inspector-placement':
+        this.#applyInspectorPlacement(parseInspectorPlacement(value));
+        break;
       case 'label':
         this.#state.accessibleLabel = value?.trim() || 'Image comparison';
         break;
@@ -1730,6 +1796,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       case 'nonce':
       case 'style-nonce':
         attachComponentStyles(this.#shadow, this);
+        for (const root of this.#roots.hosted) attachComponentStyles(root, this);
         break;
     }
   }
@@ -4246,6 +4313,27 @@ export class Y11nImageCompare extends BaseHTMLElement {
     return found;
   }
 
+  // ---------- Inspector placement and panels ----------
+
+  #applyInspectorPlacement(placement: InspectorPlacement): void {
+    if (placement === this.#inspectorPlacement) return;
+    this.#inspectorPlacement = placement;
+    // `start` puts the inspector before the stage in the DOM so Tab order follows the visual order
+    this.#regionHost.placeInspector();
+  }
+
+  #handleRegionsChanged(detached: PanelRegion[]): void {
+    this.#state.inspectorDetached = detached.includes('inspector');
+    this.#render();
+    this.#dispatch('y11n-regions-change', { detachedRegions: detached } satisfies RegionsChangeDetail);
+  }
+
+  /** Transform & Align can be reached: in place, or detached into a panel the user can see */
+  #inspectorVisiblyAvailable(): boolean {
+    if (!inspectorAvailable(this.#state)) return false;
+    return !this.#state.inspectorDetached || isVisiblyUsable(this.#regionEls.inspector, this.#shadow);
+  }
+
   // ---------- layout="fill" ----------
 
   #applyLayout(layout: LayoutMode): void {
@@ -4422,7 +4510,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     // visible handle stays focusable, matching the renderer's Tab-order rule.
     const tooHidden = (): boolean => {
       const o = obscured();
-      return inspectorAvailable(this.#state) ? o !== 'none' : o === 'full';
+      return this.#inspectorVisiblyAvailable() ? o !== 'none' : o === 'full';
     };
     const reveal = (): void => {
       if (this.#getActiveElement() !== handle || handle.hidden || !tooHidden()) return;
@@ -4446,7 +4534,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
    */
   #moveFocusOffUnreachableWarpHandle(corner: WarpCornerKey, announce: boolean): void {
     this.#state.selectedWarpCorner = corner;
-    if (inspectorAvailable(this.#state)) {
+    if (this.#inspectorVisiblyAvailable()) {
       this.#state.inspectorOpen = true;
       this.#render();
       this.#toolbar.focusWarpXInput();
@@ -5253,6 +5341,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#repairFocus(hadFocus);
     this.#checkDiffInputs();
     this.#ensureScrollerReachable(this.#rootEl, st.accessibleLabel);
+    this.#regionHost.syncAfterRender(st.theme === 'auto' ? null : st.theme);
   }
 
   #announce(message: string): void {
