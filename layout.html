@@ -403,14 +403,16 @@
       }
 
       /*
-       * Which containers show follows data-width, which the demo's matchMedia listener writes right
-       * after moving the regions (same task): a width media query here would hide the old
-       * container one style update before the move and drop focus from a control inside it.
+       * Which containers show follows data-width, which the demo's matchMedia listener writes in
+       * the same task as the region moves: "both" (incoming and outgoing shown) while the regions
+       * move, so the control that had focus is rendered in its new home and keeps focus; then the
+       * new width. A width media query here would hide the old container before the listener
+       * runs, and browsers drop focus from a control whose container stops rendering.
        */
       html[data-width="narrow"] :is(#splitter, #sidebar, #ftr),
       html[data-width="narrow"][data-toolbar="responsive"] #hdr,
-      html[data-width="narrow"]:not([data-toolbar="responsive"]) #bottom,
-      html:not([data-width="narrow"]) :is(#sheet, #bottom) {
+      html:not([data-toolbar="responsive"]) #bottom,
+      html:not([data-width="narrow"], [data-width="both"]) :is(#sheet, #bottom) {
         display: none;
       }
 

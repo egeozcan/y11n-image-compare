@@ -332,16 +332,23 @@ Opt-outs hide a region wherever it lives. A panel whose region has nothing visib
 
 The view controls group is hidden when all of its buttons are opted out. The mode options bar and Transform & Align are also hidden (panels `empty`) until two images have loaded, as in place.
 
-**Responsive apps.** To put a region in a different place per breakpoint, give each place its own panel and keep all but one `inactive`. A panel hidden with CSS (`display: none`) still holds its region, so use `inactive` (or `hidden`) instead. Set `inactive` first on the panel going away, then clear it on the one coming in: the region moves straight across and focus inside it is kept. Set `inactive` in the markup on panels that start hidden, to avoid a `PANEL_REGION_TAKEN` warning.
+**Responsive apps.** To put a region in a different place per breakpoint, give each place its own panel and keep all but one `inactive`. A panel hidden with CSS (`display: none`) still holds its region, so use `inactive` (or `hidden`) instead. Switch in one handler, in this order: show the incoming container, set `inactive` on the panel going away, clear it on the one coming in, then hide the outgoing container. The region then moves into a container that is already rendered, and a focused control in it keeps focus. Drive the containers' visibility from that handler, not from a CSS media query: the browser stops rendering a container hidden by a media query, and blurs the focused control in it, before your `change` handler runs, so focus would be lost. Set `inactive` in the markup on panels that start hidden, to avoid a `PANEL_REGION_TAKEN` warning.
+
+```html
+<aside id="sidebar"><y11n-compare-panel for="cmp" region="inspector"></y11n-compare-panel></aside>
+<section id="sheet" hidden><y11n-compare-panel for="cmp" region="inspector" inactive></y11n-compare-panel></section>
+```
 
 ```js
 const wide = matchMedia('(min-width: 720px)');
-const sidebar = document.querySelector('#sidebar-inspector');
-const sheet = document.querySelector('#sheet-inspector');
+const sidebar = document.querySelector('#sidebar');
+const sheet = document.querySelector('#sheet');
 const place = () => {
-  const [off, on] = wide.matches ? [sheet, sidebar] : [sidebar, sheet];
-  off.inactive = true;
-  on.inactive = false;
+  const [from, to] = wide.matches ? [sheet, sidebar] : [sidebar, sheet];
+  to.hidden = false; // 1. show the incoming container
+  from.querySelector('y11n-compare-panel').inactive = true; // 2. the region leaves…
+  to.querySelector('y11n-compare-panel').inactive = false; //    …and moves into the shown one
+  from.hidden = true; // 3. hide the outgoing container
 };
 wide.addEventListener('change', place);
 place();
@@ -366,7 +373,7 @@ A panel follows the comparison's `theme`, direction and language, wherever it si
 
 **Events and warnings.** The comparison fires `y11n-regions-change` (`{ detachedRegions }`) when a region attaches or returns, and `el.detachedRegions` lists the hosted regions by canonical name. Panel problems are reported as `y11n-panel-warning` (`{ code, message }`, bubbling and composed). `PANEL_REGION_TAKEN` is fired by the comparison, once per waiting panel; the others by the panel, which then waits: `INVALID_PANEL_REGION`, `INVALID_PANEL_TARGET` (not a comparison, in another document, a panel inside its comparison or the comparison inside its panel) and `PANEL_PROTOCOL_MISMATCH` (load matching versions of `y11n-image-compare` and `y11n-image-compare/panel`). Native DOM events from detached controls (`click`, `input`, `focusin`, …) bubble through the panel and its ancestors, not the comparison; the `y11n-*` events are still dispatched on the comparison. For styling, the panel carries `:state(attached)`, `:state(empty)` and `:state(waiting)` where supported, and an internal-but-stable `y11n-state` attribute with the same tokens. `defineY11nComparePanel(tagName)` registers it under another tag name.
 
-**Lifecycle.** Moving a panel or the comparison within the same task (a framework re-parenting it) moves nothing. A removed panel's region returns home; a removed comparison takes its regions home and its panels wait, re-attaching when it is added back (keep-alive tabs). Focus inside a detached region is then lost exactly as it is today when a comparison with focus inside is removed. `attached` and `detachedRegions` update a microtask after a removal. Hiding the comparison with `hidden` empties its panels, and `inert` makes them inert too; hiding or inerting an *ancestor* of the comparison is not seen, so set `inactive` on the panels (or hide them too) then. A comparison connecting in a document or shadow root with waiting panels dispatches a non-composed `y11n-compare-connected` event on that root; it is internal, so do not rely on it.
+**Lifecycle.** Moving a panel or the comparison within the same task (a framework re-parenting it) moves nothing. A removed panel's region returns home; a removed comparison takes its regions home and its panels wait, re-attaching when it is added back (keep-alive tabs). Focus inside a detached region is then lost exactly as it is today when a comparison with focus inside is removed. `attached` and `detachedRegions` update a microtask after a removal. Hiding the comparison with `hidden` empties its panels, and `inert` makes them inert too; hiding or inerting an *ancestor* of the comparison is not seen, so set `inactive` on the panels (or hide them too) then. A comparison connecting, or changing its `id`, in a document or shadow root with waiting panels dispatches a non-composed `y11n-compare-connected` event on that root; it is internal, so do not rely on it.
 
 **Accessibility.**
 

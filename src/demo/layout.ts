@@ -180,8 +180,14 @@ function moveKeepingFocus(node: Element, parent: Element): void {
   if (had && document.activeElement !== had) had.focus({ preventScroll: true });
 }
 
-/** Sets `inactive` on the panels going away, then clears it on those coming in (one task) */
+/**
+ * One task: shows the incoming containers, sets `inactive` on the panels going away, clears it on
+ * those coming in, then hides the outgoing containers. A region moves into a rendered container,
+ * so a focused control in it keeps focus.
+ */
 function applyPlacement(): void {
+  const width = wideQuery.matches ? 'wide' : 'narrow';
+  if (html.dataset['width'] !== width) html.dataset['width'] = 'both';
   const next = panels.map((p) => wantedActive(p.where, p.key));
   panels.forEach((p, i) => {
     if (!next[i]) p.el.inactive = true;
@@ -193,8 +199,8 @@ function applyPlacement(): void {
   const wrap = $('#settings-wrap');
   const row = !wideQuery.matches && responsiveToolbar ? $('#bottom-row') : $('#hdr-row');
   if (wrap.parentElement !== row) moveKeepingFocus(wrap, row);
-  // Containers show and hide only now, after the regions moved (CSS keys off data-width)
-  html.dataset['width'] = wideQuery.matches ? 'wide' : 'narrow';
+  // The outgoing containers hide only now, after the regions moved (CSS keys off data-width)
+  html.dataset['width'] = width;
   queueMicrotask(updateScrollers);
 }
 

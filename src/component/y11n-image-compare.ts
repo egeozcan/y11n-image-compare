@@ -195,6 +195,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
     'no-crosshair',
     'layout',
     'inspector-placement',
+    // Only for `<y11n-compare-panel for>`: panels waiting for this id re-resolve
+    'id',
   ] as const;
 
   readonly #shadow: ShadowRoot;
@@ -972,6 +974,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     oldVal: string | null,
     newVal: string | null,
   ): void {
+    if (name === 'id') {
+      if (oldVal !== newVal) this.#regionHost.idChanged();
+      return;
+    }
     if (this.#reflectingAttribute) return;
     // An author write of the same `wipe` value still supersedes a queued gesture value or rollback
     if (oldVal === newVal && name !== 'wipe') return;

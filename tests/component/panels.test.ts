@@ -340,10 +340,13 @@ describe('ownership', () => {
     const second = panel('controls');
     expect(node.parentElement).toBe(frame(first));
     expect(tokens(second)).toEqual(['waiting']);
+    // Fired once the releases deferred in this task have run (the second still waits then)
+    await microtasks();
     expect(warnings.map((w) => w.code)).toEqual(['PANEL_REGION_TAKEN']);
     // Re-resolving (an attribute change) does not warn again
     second.setAttribute('data-x', '1');
     second.htmlFor = 'cmp';
+    await microtasks();
     expect(warnings.length).toBe(1);
 
     const moves: MutationRecord[] = [];

@@ -83,11 +83,26 @@ export function moveRegion(
     }
     if (!moved) parent.insertBefore(node, ref);
     if (active && io.getActiveElement() !== active) {
-      if (active.isConnected && isVisiblyUsable(active, mainRoot)) {
-        active.focus({ preventScroll: true, focusVisible } as FocusOptions);
+      const refocus = (): boolean => {
+        if (active.isConnected && isVisiblyUsable(active, mainRoot)) {
+          active.focus({ preventScroll: true, focusVisible } as FocusOptions);
+        }
+        return io.getActiveElement() === active;
+      };
+      if (!refocus()) {
+        // Into a panel whose container is not rendered yet (an app showing it right after the
+        // move, in the same task): try again at the next frame before giving up on the control
+        if (node.getRootNode() !== mainRoot && typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            const doc = node.ownerDocument;
+            if (io.getActiveElement() !== null || (doc.activeElement !== null && doc.activeElement !== doc.body)) return;
+            if (!refocus()) io.focusFallback(node);
+          });
+        } else {
+          // Nowhere to put it back (the destination is hidden): the first usable control
+          io.focusFallback(node);
+        }
       }
-      // Nowhere to put it back (the destination is hidden): the first usable control
-      if (io.getActiveElement() !== active) io.focusFallback(node);
     }
   } finally {
     io.setRegionMoving(false);
@@ -119,12 +134,9 @@ export class RegionHost implements RegionHostProtocol {
   #label = 'Image comparison';
   /** Original `aria-label` of each region while it is detached (restored on release) */
   readonly #names = new Map<PanelRegion, string | null>();
-  /**
-   * Watches the comparison's `id` (while `for` panels claim a region) and, while a region is
-   * detached, its `hidden` / `inert` and `dir` / `lang` in its tree scope
-   */
+  /** While a region is detached: the comparison's `hidden` / `inert`, and `dir` / `lang` in its tree scope */
   #observer: MutationObserver | null = null;
-  #observing: Node | boolean = false;
+  #observing: Node | null = null;
   #recheckQueued = false;
 
   constructor(el: HTMLElement, mainRoot: ShadowRoot, cb: RegionHostCallbacks) {
@@ -146,10 +158,18 @@ export class RegionHost implements RegionHostProtocol {
     }
     if (this.#holders.has(client.region)) {
       client.update({ attached: false, empty: false, theme: null });
-      this.#warn({
-        code: 'PANEL_REGION_TAKEN',
-        message: `The "${client.region}" region is already hosted by another panel; this panel waits until it is released.`,
-      });
+      // After the releases deferred in this task (a framework replacing the holding panel with an
+      // identical one, in either order): warn only if this panel still waits then
+      queueMicrotask(() =>
+        queueMicrotask(() => {
+          const queue = this.#queues.get(client.region);
+          if (!queue?.includes(client) || this.#holders.get(client.region) === client) return;
+          this.#warn({
+            code: 'PANEL_REGION_TAKEN',
+            message: `The "${client.region}" region is already hosted by another panel; this panel waits until it is released.`,
+          });
+        }),
+      );
       return;
     }
     this.#attach(client);
@@ -224,6 +244,19 @@ export class RegionHost implements RegionHostProtocol {
     this.#mirror();
     // `for` panels may resolve elsewhere now (the comparison may have moved to another scope)
     this.#queueRecheck(true);
+    this.#notifyScope();
+  }
+
+  /**
+   * The comparison's `id` changed: panels waiting for that id (or resolved through `for` to the old
+   * one) re-resolve
+   */
+  idChanged(): void {
+    if (this.#el.isConnected) this.#notifyScope();
+  }
+
+  /** Tells the panels waiting or resolved through `for` in this tree scope to re-resolve */
+  #notifyScope(): void {
     const scope = this.#el.getRootNode() as Node & { [PANEL_SCOPE_COUNT_KEY]?: number };
     if ((scope[PANEL_SCOPE_COUNT_KEY] ?? 0) > 0) {
       scope.dispatchEvent(new Event('y11n-compare-connected'));
@@ -388,7 +421,7 @@ export class RegionHost implements RegionHostProtocol {
     this.#el.dispatchEvent(new CustomEvent('y11n-panel-warning', { detail, bubbles: true, composed: true }));
   }
 
-  /** `for` panels re-resolve (after a reconnect, or when the comparison's `id` changes) */
+  /** `for` panels re-resolve (after a reconnect: the comparison may be in another scope now) */
   #queueRecheck(onlyViaFor: boolean): void {
     if (this.#recheckQueued) return;
     if (![...this.#queues.values()].some((q) => q.some((c) => !onlyViaFor || c.viaFor))) return;
@@ -402,12 +435,11 @@ export class RegionHost implements RegionHostProtocol {
   }
 
   /**
-   * One observer, only while needed: the comparison's `id` while `for` panels claim a region; its
-   * `hidden` / `inert`, and `dir` / `lang` anywhere in its tree scope, while a region is detached
+   * One observer, only while a region is detached: the comparison's `hidden` / `inert`, and `dir` /
+   * `lang` anywhere in its tree scope (its `id` comes through `idChanged`)
    */
   #syncObserver(): void {
-    const viaFor = [...this.#queues.values()].some((q) => q.some((c) => c.viaFor));
-    const want: Node | boolean = this.#holders.size > 0 ? this.#el.getRootNode() : viaFor;
+    const want: Node | null = this.#holders.size > 0 ? this.#el.getRootNode() : null;
     if (want === this.#observing) return;
     this.#observer?.disconnect();
     this.#observer = null;
@@ -415,11 +447,10 @@ export class RegionHost implements RegionHostProtocol {
     if (!want || typeof MutationObserver === 'undefined') return;
     this.#observer = new MutationObserver((records) => {
       const names = new Set(records.map((r) => r.attributeName));
-      if (names.has('id')) this.#queueRecheck(true);
       if (names.has('dir') || names.has('lang')) this.#mirror();
       if (names.has('hidden') || names.has('inert')) this.#push();
     });
-    this.#observer.observe(this.#el, { attributeFilter: ['id', 'hidden', 'inert'] });
-    if (want !== true) this.#observer.observe(want, { subtree: true, attributeFilter: ['dir', 'lang'] });
+    this.#observer.observe(this.#el, { attributeFilter: ['hidden', 'inert'] });
+    this.#observer.observe(want, { subtree: true, attributeFilter: ['dir', 'lang'] });
   }
 }

@@ -11,6 +11,7 @@ const CROSS_ENGINE_SPECS = [
   '**/panels.spec.ts',
   '**/panels-commit.spec.ts',
   '**/engine-probe.spec.ts',
+  '**/layout-breakpoint-focus.spec.ts',
 ];
 const SMOKE_SPECS = ['**/component.spec.ts', '**/features.spec.ts'];
 
