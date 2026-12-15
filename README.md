@@ -14,6 +14,7 @@ A zero-runtime-dependency, framework-agnostic, accessibility-first Web Component
   - **Difference** (`difference`): Independently black-matted CSS `mix-blend-mode: difference` with `1×–10×` Gain amplification, Invert toggle, and an automatic pixel-difference + 3×3 spatial breakdown text alternative (including 4-corner warps) for same-origin or CORS-enabled (`crossorigin="anonymous"`) images. For cross-origin images without CORS headers (where browser security blocks pixel readback), supply a `diff-description` attribute or pair-specific `diffDescriptions` map so assistive-tech users receive a WCAG 1.1.1 text equivalent (otherwise Difference shows an accessible notice with a one-click switch to Side-by-Side rather than rendering an undescribed map).
 - **Flip**: In every pair view, the Swap button exchanges Base and Compare in place and keeps the alignment, so the picture stays the same apart from which image is Base.
 - **Measuring the difference** (`measure-diff`): Opt in to receive Difference's settled measurement as a `y11n-diff-change` event and a `diffSummary` property. See [Measuring the difference](#measuring-the-difference).
+- **Flexible layouts and panels**: `layout="fill"` makes the comparison fill the box its container gives it, `inspector-placement` docks Transform & Align where you want it, and `<y11n-compare-panel>` puts the toolbar, mode options, Transform & Align or status bar anywhere in your app. See [Layouts and panels](#layouts-and-panels).
 - **Zoom & Pan**: World-space synchronized zoom (`Fit` + `10%`–`1600%`), `Ctrl/Cmd + wheel` cursor-anchored zoom (plus opt-in plain-wheel toggle), 2-finger touch pinch, pointer drag, keyboard arrow panning, and WCAG 2.5.7 single-pointer Pan Pad.
 - **Aligning & Anchoring**: 9-point anchor grid (`top-left` through `bottom-right`), selectable reference bounds (`base`, `largest`, `smallest`), and per-image fine pixel offsets (`ΔX`, `ΔY`).
 - **Stretching & Warping**: `none` (Actual), `contain`, `cover`, `stretch` (non-uniform edge-to-edge fit), and `warp` (interactive 4-corner projective homography via CSS `matrix3d` with convex quad validation, unscaled screen-space handles, and keyboard/stepper control).
@@ -109,6 +110,8 @@ In **Difference** mode animations are always frozen so the map and its text alte
 | `theme` | `theme` | `auto` \| `light` \| `dark` | `auto` |
 | `label` | `accessibleLabel` | Accessible region name | `Image comparison` |
 | `measure-diff` | `measureDiff` | Boolean; publish Difference's settled measurement (see [Measuring the difference](#measuring-the-difference)) | off |
+| `layout` | `layout` | `auto` \| `fill` (see [Layouts and panels](#layouts-and-panels)) | `auto` |
+| `inspector-placement` | `inspectorPlacement` | `auto` \| `end` \| `start` \| `bottom` (see [Inspector placement](#inspector-placement)) | `auto` |
 | `flash-guard` | `flashGuard` | Boolean; opt-in flash heuristic for the user's own rapid input (see [Known Issues](#known-issues)). It is not a WCAG 2.3.1 limiter | off |
 
 ### Turning features off
@@ -227,15 +230,165 @@ Results are delivered only when settled: during a drag (pan, pinch, warp handle)
 - `y11n-transform-change` (`{ fit, fitReference, anchor, offsets, warps }`)
 - `y11n-images-change` (`{ count, clamped, images }`)
 - `y11n-warning` (`{ code, message, ... }`) — codes include `MAX_IMAGES_EXCEEDED`, `INVALID_WARP_QUAD`, `IMAGE_LOAD_ERROR`, `INVALID_IMAGE_INPUT`, `INVALID_MODES`, `CROSS_REALM_ADOPTION`
+- `y11n-regions-change` (`{ detachedRegions }`) and `y11n-panel-warning` (`{ code, message }`): see [Panels](#panels-y11n-compare-panel)
 - Moving an element into a document from another window (e.g. into or out of an `<iframe>`) is not supported: listeners and timers belong to the window that created it and stop when that window's document goes away. A `CROSS_REALM_ADOPTION` warning is fired; create a new element in the destination window instead.
 
 ### Layout
 
 The element is `display: block` and fills its container's width in normal flow. As a flex or grid item without an explicit size it falls back to a 640px intrinsic width (shrinking when space is tight); give it `flex: 1` (or a width) to fill the remaining space next to a sidebar.
 
+### Layouts and panels
+
+By default (`layout="auto"`) the comparison sizes to its content, with the stage at least 420px tall. For an app shell, a split pane or a dashboard cell, three opt-ins let it follow your layout instead. The **[app-shell demo](https://egeozcan.github.io/y11n-image-compare/layout.html)** (`layout.html`) uses all of them: the toolbar in a header, mode options and Transform & Align in a resizable sidebar, the status bar in a footer, and the stage filling the rest, from 320px tall up to wide screens. Below 720px wide the sidebar's regions move into a bottom sheet.
+
+#### `layout="fill"`
+
+The comparison fills the box its container gives it. The bars keep their height and the stage takes the rest. Give the element a definite size, for example a `minmax(0, 1fr)` grid track or a `flex: 1 1 0` item in a column:
+
+```css
+/* CSS grid */
+.app { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; block-size: 100dvh; }
+
+/* or a flex column */
+.app { display: flex; flex-direction: column; block-size: 100dvh; }
+.app > y11n-image-compare { flex: 1 1 0; }
+```
+
+- The element sets `min-block-size: 0; min-inline-size: 0` on itself in fill, so as a grid or flex item it shrinks with its track instead of growing to its content. It stays `display: block`.
+- The stage is at least `--y11n-stage-min-height` tall (default `120px` in fill, `420px` in `auto`). If the host has no definite height, the stage gets exactly that minimum.
+- When the box is smaller than the bars plus the stage minimum, the comparison scrolls inside its own box rather than overflowing onto the page. While it overflows, its frame is a Tab stop named after the comparison (`label`), so keyboard users can scroll it.
+- **Side-by-Side** picks its pane grid from the stage's own size (not the element's width), so a short wide stage gets one row and a tall narrow one gets one column. Pane headers stay one line tall. `--y11n-pane-min-height` (default `48px`) is the preferred image height per pane. Below that, panes shrink to a hard minimum (the header plus a 12px image strip), which never overflows but is degenerate. In practice 6 images side by side are not usable below about 480px of height (about 640px at 320px wide). Suggest Toggle there.
+- Transform & Align docked beside the stage takes the stage's height and scrolls. Stacked below it, it is at most `--y11n-inspector-max-block-size` (default `16rem`) tall and scrolls.
+- The sticky **Fit (Unlock Scroll)** bar is not shown while zoomed if the toolbar and zoom are on and nothing around the comparison can scroll: the Fit/100% button and the `0` key do the same. In a page that scrolls, or under `no-toolbar`, it shows as in `auto`, and it sticks to the bottom of the comparison's own box.
+
+#### Inspector placement
+
+`inspector-placement` sets where Transform & Align sits:
+
+| Value | Placement |
+| :--- | :--- |
+| `auto` | As before: stacked below the stage, docked beside it from 860px container width |
+| `end` / `start` | Docked at the inline end / start (follows `dir`) from 520px, stacked below that. `start` also comes first in the Tab order |
+| `bottom` | Always stacked below the stage |
+
+`--y11n-inspector-width` (default `304px`) sets the docked width for `end` and `start`. Invalid `layout` or `inspector-placement` values fall back to `auto`.
+
+#### Panels: `<y11n-compare-panel>`
+
+A panel hosts one region of a comparison anywhere in the page. The comparison moves its own region into the panel, so controls, state, events, `no-*` opt-outs and `modes` work exactly as in place. The panel module is a separate entry; pages that never use it don't load it.
+
+```js
+import 'y11n-image-compare';
+import 'y11n-image-compare/panel'; // registers <y11n-compare-panel>
+```
+
+```html
+<header><y11n-compare-panel for="cmp" region="toolbar"></y11n-compare-panel></header>
+<main>
+  <y11n-image-compare id="cmp" label="Homepage redesign" layout="fill">…</y11n-image-compare>
+  <aside><y11n-compare-panel for="cmp" region="inspector"></y11n-compare-panel></aside>
+</main>
+<footer>
+  <y11n-compare-panel for="cmp" region="controls"></y11n-compare-panel>
+  <y11n-compare-panel for="cmp" region="status"></y11n-compare-panel>
+</footer>
+```
+
+| Attribute | Property | Meaning |
+| :--- | :--- | :--- |
+| `for` | `htmlFor` | The comparison's `id`, looked up in the panel's own document or shadow root |
+| | `target` | An element reference to the comparison; wins over `for` and works across shadow roots and with framework refs. `null` goes back to `for` |
+| `region` | `region` | Which region to host (below). `status` is accepted for `status-bar`; the property reads the canonical name and the attribute is never rewritten |
+| `inactive` | `inactive` | Releases (or never claims) the region and shows nothing. The panel's own `hidden` attribute does the same |
+| | `attached`, `empty` | Read-only: the panel holds its region; it does, but nothing in it is visible |
+
+| `region` | Hosts |
+| :--- | :--- |
+| `toolbar` | The toolbar: mode switcher and view controls |
+| `mode-switcher` | Only the mode buttons |
+| `view-controls` | Zoom, Reset, Play Animation, Labels, Transform & Align and Help |
+| `controls` | The mode options bar |
+| `inspector` | Transform & Align |
+| `status-bar` (or `status`) | The status bar |
+
+The stage, its live regions and the Help dialog always stay in the comparison. One panel hosts a region at a time: a second claimant waits (with a `PANEL_REGION_TAKEN` warning) and takes over when the first releases. The sub-regions nest inside a detached toolbar instead of conflicting, in any claim order:
+
+| Panels | Result |
+| :--- | :--- |
+| `toolbar` | The whole toolbar in the panel |
+| `mode-switcher` (or `view-controls`) | That group in its panel; the rest of the toolbar stays in place |
+| `toolbar` + `mode-switcher` | The view controls in the toolbar panel, the mode buttons in their own panel |
+| `toolbar` + `mode-switcher` + `view-controls` | Each group in its own panel; the toolbar panel is empty and hidden |
+
+Opt-outs hide a region wherever it lives. A panel whose region has nothing visible is `empty` and takes no space (`display: none`):
+
+| Attribute | Hides |
+| :--- | :--- |
+| `no-toolbar` | The toolbar, and a detached mode switcher and view controls too (as in place). **Not** a detached inspector: in place the inspector goes with the toolbar only because its button lives there, and a detached one needs no button. Use `no-inspector` to remove it |
+| `no-mode-switcher` | The mode switcher (also when `modes` lists one mode) |
+| `no-controls` | The mode options bar |
+| `no-inspector` | Transform & Align and its button |
+| `no-status-bar` | The status bar |
+
+The view controls group is hidden when all of its buttons are opted out. The mode options bar and Transform & Align are also hidden (panels `empty`) until two images have loaded, as in place.
+
+**Responsive apps.** To put a region in a different place per breakpoint, give each place its own panel and keep all but one `inactive`. A panel hidden with CSS (`display: none`) still holds its region, so use `inactive` (or `hidden`) instead. Set `inactive` first on the panel going away, then clear it on the one coming in: the region moves straight across and focus inside it is kept. Set `inactive` in the markup on panels that start hidden, to avoid a `PANEL_REGION_TAKEN` warning.
+
+```js
+const wide = matchMedia('(min-width: 720px)');
+const sidebar = document.querySelector('#sidebar-inspector');
+const sheet = document.querySelector('#sheet-inspector');
+const place = () => {
+  const [off, on] = wide.matches ? [sheet, sidebar] : [sidebar, sheet];
+  off.inactive = true;
+  on.inactive = false;
+};
+wide.addEventListener('change', place);
+place();
+```
+
+**Sizing.** A panel fills its container's width (`inline-size: 100%`) and never sets a height. It needs a definite inline size from its container: block flow, a flex row or a sized grid track. In shrink-to-fit contexts (`inline-block`, an unsized `popover` or absolutely positioned box) set `--y11n-panel-fallback-inline-size` (e.g. `20rem`) on the panel, or it collapses to 0. In a flex row next to a logo, use `flex: 1 1 0` on the panel so the logo keeps its width. Your app's container does any scrolling.
+
+**Frame.** The region sits in a frame with the comparison's border, radius and background, so a detached bar looks like the same component. Reset it to let your own bar draw the edges:
+
+```css
+y11n-compare-panel::part(base) { border: 0; border-radius: 0; background: none; }
+```
+
+**Theming.** Set custom properties on an ancestor that contains both the comparison and its panels (e.g. `<html>` or your app shell): they inherit into every panel and stay live with nothing else to do. Values set on the comparison itself (or between it and that common ancestor) are copied into its panels:
+
+- A value set on the panel element wins: `y11n-compare-panel { --y11n-accent: … }` restyles one panel.
+- A copied value beats one a panel inherits from its own ancestors (e.g. your header).
+- Copies follow the comparison's `theme`, `style` and `class` attributes, `class` / `style` / `data-*` changes on `<html>` and `<body>`, and colour-scheme and contrast preferences. Other changes are not tracked: rules on the comparison that depend on media or container queries, `:hover` / `:focus-within`, a theme class on a wrapper that contains the comparison but not the panel, or a stylesheet added later. Call `el.refreshPanelStyles()` after those, or set the properties on a common ancestor.
+- `::part()` rules written against `y11n-image-compare` do not reach a detached region. List both hosts: `y11n-image-compare::part(button), y11n-compare-panel::part(button) { … }`.
+
+A panel follows the comparison's `theme`, direction and language, wherever it sits. A panel's own `nonce` covers its small boot stylesheet in runtimes without `adoptedStyleSheets`; the component stylesheet comes from the comparison (`nonce` / `style-href`).
+
+**Events and warnings.** The comparison fires `y11n-regions-change` (`{ detachedRegions }`) when a region attaches or returns, and `el.detachedRegions` lists the hosted regions by canonical name. Panel problems are reported as `y11n-panel-warning` (`{ code, message }`, bubbling and composed). `PANEL_REGION_TAKEN` is fired by the comparison, once per waiting panel; the others by the panel, which then waits: `INVALID_PANEL_REGION`, `INVALID_PANEL_TARGET` (not a comparison, in another document, a panel inside its comparison or the comparison inside its panel) and `PANEL_PROTOCOL_MISMATCH` (load matching versions of `y11n-image-compare` and `y11n-image-compare/panel`). Native DOM events from detached controls (`click`, `input`, `focusin`, …) bubble through the panel and its ancestors, not the comparison; the `y11n-*` events are still dispatched on the comparison. For styling, the panel carries `:state(attached)`, `:state(empty)` and `:state(waiting)` where supported, and an internal-but-stable `y11n-state` attribute with the same tokens. `defineY11nComparePanel(tagName)` registers it under another tag name.
+
+**Lifecycle.** Moving a panel or the comparison within the same task (a framework re-parenting it) moves nothing. A removed panel's region returns home; a removed comparison takes its regions home and its panels wait, re-attaching when it is added back (keep-alive tabs). Focus inside a detached region is then lost exactly as it is today when a comparison with focus inside is removed. `attached` and `detachedRegions` update a microtask after a removal. Hiding the comparison with `hidden` empties its panels, and `inert` makes them inert too; hiding or inerting an *ancestor* of the comparison is not seen, so set `inactive` on the panels (or hide them too) then. A comparison connecting in a document or shadow root with waiting panels dispatches a non-composed `y11n-compare-connected` event on that root; it is internal, so do not rely on it.
+
+**Accessibility.**
+
+- Tab order follows your DOM order: place panels in a sensible reading order (WCAG 2.4.3), e.g. the toolbar in a header before the comparison and a sidebar after it.
+- A detached region's name is prefixed with the comparison's `label` ("Homepage redesign: Transform and alignment settings"); a detached status bar becomes a group named "…: Status". No landmarks are added. Give each comparison its own `label` when several share a page.
+- Single-character shortcuts work when the stage is focused, not inside panels.
+- Announcements still come from the comparison. When Transform & Align is opened from a button in another panel, it is announced ("Transform and Align opened below the image" / "beside the image") and focus stays on the button. When the mode options are in another panel than the mode buttons, a mode change says where ("Mode switched to fade. Options in Homepage redesign: Mode options."). Moving a region keeps focus on the focused control, and its draft text in a number field.
+- A detached Transform & Align is always shown and its button is hidden. A line at its top (`::part(inspector-summary)`) says whether transforms are applied, replacing the button's change dot.
+- Hide a detached Transform & Align with `inactive` or `hidden`, not CSS: then it returns in place with its button and the Pan Pad (the single-pointer alternative to dragging, WCAG 2.5.7). If you hide its container with CSS, the comparison cannot tell, and keeping the Pan Pad reachable is up to you (or add `no-pan`).
+- Help opened from a detached toolbar is still modal and returns focus to that Help button.
+- If your app caps a container that holds panels (a header or sidebar with `overflow: auto`), make it a Tab stop with a name while it overflows (`tabindex="0"` and `aria-label`, or a labelled landmark), so static text after its last control can be scrolled to by keyboard. The demo does this for its header, sidebar, footer and sheet.
+
+#### Upgrading to 0.5.0
+
+- `CompareState` gained an optional `inspectorDetached` field, marked `@internal` (not public API). Existing state literals keep compiling.
+- Panel warnings use the new `y11n-panel-warning` event, so `CompareWarningDetail` (the `y11n-warning` detail) is unchanged and exhaustive switches over its codes keep compiling.
+- If you serve the stylesheet through `style-href`, regenerate your CSS file from the exported `COMPONENT_CSS`: the panel and fill rules are new.
+- Nothing changes without the new attributes or panels: `auto` layout, its CSS and existing Tab sequences are as in 0.4.1.
+
 ### Theming
 
-Customize via inherited CSS custom properties (`--y11n-bg`, `--y11n-surface`, `--y11n-surface-elevated`, `--y11n-border`, `--y11n-text`, `--y11n-text-muted`, `--y11n-accent`, `--y11n-accent-text`, `--y11n-focus-ring`, `--y11n-radius`, `--y11n-stage-min-height`), `::part()` hooks (below) and `:state()` hooks (`zoomed`, `dragging`, `warping`, `empty`, `loading`).
+Customize via inherited CSS custom properties (`--y11n-bg`, `--y11n-surface`, `--y11n-surface-elevated`, `--y11n-border`, `--y11n-border-subtle`, `--y11n-text`, `--y11n-text-muted`, `--y11n-accent`, `--y11n-accent-hover`, `--y11n-accent-text`, `--y11n-focus-ring`, `--y11n-danger`, `--y11n-danger-bg`, `--y11n-checker-a`, `--y11n-checker-b`, `--y11n-radius`, `--y11n-stage-min-height`, and for [layouts and panels](#layouts-and-panels) `--y11n-pane-min-height`, `--y11n-inspector-max-block-size`, `--y11n-inspector-width`, `--y11n-panel-fallback-inline-size`), `::part()` hooks (below) and `:state()` hooks (`zoomed`, `dragging`, `warping`, `empty`, `loading`).
 
 #### CSS Shadow Parts
 
@@ -248,7 +401,7 @@ Elements can carry several part names, from generic to specific. For example, a 
 | Mode options bar | `image-chips`, `chip`, `index-badge` (number on chips and pane headers), `pair-pickers`, `flip-group`, `flip-button`, `flip-readout`, `blink-group`, `blink-button`, `blink-rate`, `slider-label`, `slider-value`, `tint-badge`, `onion-layers`, `diff-metrics`, `diff-details`, `diff-legend`, `measure-again-button` |
 | Stage | `pane`, `pane-header`, `pane-title`, `pane-dimensions`, `pane-viewport`, `set-base-button` (Side-by-Side), `image-label` (overlay badge and Wipe's side labels, also `wipe-label`), `wipe-divider`, `wipe-handle`, `diff-legend` (on the stage under `no-controls`), `crosshair` / `crosshair-x` / `crosshair-y`, `empty-state`, `error`, `retry-button`, `unlock-button` |
 | Warp | `warp-overlay`, `warp-quad`, `warp-handle`, `warp-corner-grid`, `warp-corner-button` |
-| Inspector | `inspector-section`, `inspector-legend`, `fit-button`, `anchor-grid`, `anchor-button`, `pan-pad`, `pan-button` |
+| Inspector | `inspector-summary` (detached only), `inspector-section`, `inspector-legend`, `fit-button`, `anchor-grid`, `anchor-button`, `pan-pad`, `pan-button` |
 | Form controls | `button` (every button), `icon`, `slider`, `select`, `number-input`, `checkbox` |
 | Status | `status-warning` |
 | Help dialog | `dialog`, `dialog-header`, `shortcuts-table` |
@@ -308,8 +461,16 @@ pnpm dev          # Start interactive Vite playground
 pnpm typecheck    # Strict TypeScript check
 pnpm test         # Run Vitest unit & component suite (non-watch)
 pnpm test:e2e     # Run Playwright Chromium E2E + axe-core WCAG 2.2 AA audit
-pnpm build        # Build ESM library + TypeScript declarations
+pnpm build        # Build ESM library (index.js + panel.js) + TypeScript declarations
+pnpm check        # typecheck, unit tests, build, then check the published typings and bundle sizes
+pnpm check:full   # check, then every E2E run below
+pnpm test:e2e:cross  # Panel, layout keyboard/axe/budget and engine-probe specs in Firefox and WebKit
+pnpm test:e2e:smoke  # Non-blocking Firefox/WebKit smoke of the component and feature specs (fails only on new failures)
+pnpm test:e2e:leak   # Panel leak check (Chromium with gc exposed)
+pnpm test:e2e:dist   # Build, then check the comparison and panel bundles from dist/ work together
 ```
+
+The Firefox and WebKit runs need those browsers once: `pnpm exec playwright install firefox webkit`.
 
 ## License
 
