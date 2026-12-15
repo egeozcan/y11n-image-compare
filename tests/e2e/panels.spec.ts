@@ -150,6 +150,8 @@ test.describe('regions in panels drive the comparison', () => {
 
 for (const noMoveBefore of [false, true]) {
   test.describe(`focus across a retarget (${noMoveBefore ? 'insertBefore + re-focus' : 'moveBefore'})`, () => {
+    // WebKit has no moveBefore: it always takes the insertBefore path (the other describe)
+    if (!noMoveBefore) test.skip(({ browserName }) => browserName === 'webkit', 'WebKit has no moveBefore');
     test('a keyboard-focused control keeps focus and :focus-visible when its region moves to another panel', async ({ page }) => {
       const errors = collectErrors(page);
       await open(page, { noMoveBefore });
@@ -238,7 +240,8 @@ test.describe('lifecycle in a real browser', () => {
     await expect(page.locator('#cmp')).toHaveJSProperty('detachedRegions', ['status-bar']);
   });
 
-  test('a holding panel moved with moveBefore keeps its region and focus', async ({ page }) => {
+  test('a holding panel moved with moveBefore keeps its region and focus', async ({ page, browserName }) => {
+    test.skip(browserName === 'webkit', 'WebKit has no moveBefore');
     await open(page);
     await addPanel(page, 'header', 'mode-switcher', 'mover');
     await addPanel(page, 'footer', 'mode-switcher', 'waiter');

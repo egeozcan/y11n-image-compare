@@ -82,7 +82,11 @@ async function measureStatus(page: Page): Promise<number> {
 
 for (const pointer of ['fine', 'coarse'] as const) {
   test.describe(`layout budget (${pointer} pointer)`, () => {
-    if (pointer === 'coarse') test.use({ hasTouch: true, isMobile: true });
+    if (pointer === 'coarse') {
+      // Playwright cannot emulate a mobile (coarse-pointer) context in Firefox
+      test.skip(({ browserName }) => browserName === 'firefox', 'isMobile is not supported in Firefox');
+      test.use({ hasTouch: true, isMobile: true });
+    }
 
     test('measured bars and pane headers meet the plan inequalities', async ({ page }) => {
       test.setTimeout(60_000);
