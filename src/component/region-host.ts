@@ -118,7 +118,7 @@ export class RegionHost implements RegionHostProtocol {
   readonly #names = new Map<PanelRegion, string | null>();
   /**
    * Watches the comparison's `id` (while `for` panels claim a region) and, while a region is
-   * detached, `dir` / `lang` in its tree scope
+   * detached, its `hidden` / `inert` and `dir` / `lang` in its tree scope
    */
   #observer: MutationObserver | null = null;
   #observing: Node | boolean = false;
@@ -291,6 +291,7 @@ export class RegionHost implements RegionHostProtocol {
     this.#cb.addRoot(client.root);
     this.#name(region, true);
     this.#mirror();
+    client.frame.toggleAttribute('inert', this.#el.hasAttribute('inert'));
     // Emptiness is known before the panel shows: never momentarily attached-but-empty and visible
     client.update({ attached: true, empty: this.#isEmpty(region), theme: this.#theme });
     if (region !== 'inspector' && !this.#placeholders.has(region) && node.parentNode) {
@@ -322,12 +323,15 @@ export class RegionHost implements RegionHostProtocol {
     moveRegion(node, parent, ref, this.#cb, this.#main);
   }
 
+  /** A hidden comparison empties every panel: no controls drive an invisible comparison */
   #isEmpty(region: PanelRegion): boolean {
-    return this.#cb.getRegionElement(region).hidden;
+    return this.#el.hasAttribute('hidden') || this.#cb.getRegionElement(region).hidden;
   }
 
   #push(): void {
+    const inert = this.#el.hasAttribute('inert');
     for (const [region, client] of this.#holders) {
+      client.frame.toggleAttribute('inert', inert);
       client.update({ attached: true, empty: this.#isEmpty(region), theme: this.#theme });
     }
   }
@@ -391,8 +395,8 @@ export class RegionHost implements RegionHostProtocol {
   }
 
   /**
-   * One observer, only while needed: the comparison's `id` while `for` panels claim a region;
-   * `dir` / `lang` anywhere in its tree scope while a region is detached
+   * One observer, only while needed: the comparison's `id` while `for` panels claim a region; its
+   * `hidden` / `inert`, and `dir` / `lang` anywhere in its tree scope, while a region is detached
    */
   #syncObserver(): void {
     const viaFor = [...this.#queues.values()].some((q) => q.some((c) => c.viaFor));
@@ -406,8 +410,9 @@ export class RegionHost implements RegionHostProtocol {
       const names = new Set(records.map((r) => r.attributeName));
       if (names.has('id')) this.#queueRecheck(true);
       if (names.has('dir') || names.has('lang')) this.#mirror();
+      if (names.has('hidden') || names.has('inert')) this.#push();
     });
-    this.#observer.observe(this.#el, { attributeFilter: ['id'] });
+    this.#observer.observe(this.#el, { attributeFilter: ['id', 'hidden', 'inert'] });
     if (want !== true) this.#observer.observe(want, { subtree: true, attributeFilter: ['dir', 'lang'] });
   }
 }

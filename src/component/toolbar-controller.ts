@@ -485,6 +485,19 @@ export class ToolbarController {
     // must neither commit nor validate the unsubmitted draft
     const inspectorGone = (): boolean => !inspectorAvailable(this.cb.getState());
 
+    // A field in a detached region may be going away with its panel (the app removed it; Chromium
+    // blurs, and may fire change, while the field still reports connected): commit or reject a
+    // microtask later, and not at all if the field left its root (or, leaving it: has focus
+    // again). In place the timing is exactly as before.
+    const settle = (input: HTMLInputElement, fn: () => void, leaving = false): void => {
+      const root = input.getRootNode();
+      if (root === this.shadow) return fn();
+      queueMicrotask(() => {
+        if (!input.isConnected || input.getRootNode() !== root) return;
+        if (!leaving || this.cb.getActiveElement() !== input) fn();
+      });
+    };
+
     this.offsetXInput.addEventListener('focus', captureOffsetSession, { signal });
     this.offsetYInput.addEventListener('focus', captureOffsetSession, { signal });
     this.warpXInput.addEventListener('focus', captureWarpSession, { signal });
@@ -494,20 +507,22 @@ export class ToolbarController {
       'change',
       () => {
         if (this.regionMoving) return;
-        if (inspectorGone() || !isOffsetSessionCurrent()) {
-          this.offsetEditSession = null;
+        settle(this.offsetXInput, () => {
+          if (inspectorGone() || !isOffsetSessionCurrent()) {
+            this.offsetEditSession = null;
+            const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
+            this.offsetXInput.value = String(Math.round(applied.x));
+            return;
+          }
+          const val = parseStrictNumericInput(this.offsetXInput);
+          if (val === null) {
+            this.cb.onOffsetInvalidInput('x');
+          } else {
+            this.cb.onOffsetSet('x', val);
+          }
           const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
           this.offsetXInput.value = String(Math.round(applied.x));
-          return;
-        }
-        const val = parseStrictNumericInput(this.offsetXInput);
-        if (val === null) {
-          this.cb.onOffsetInvalidInput('x');
-        } else {
-          this.cb.onOffsetSet('x', val);
-        }
-        const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
-        this.offsetXInput.value = String(Math.round(applied.x));
+        });
       },
       { signal },
     );
@@ -515,20 +530,22 @@ export class ToolbarController {
       'change',
       () => {
         if (this.regionMoving) return;
-        if (inspectorGone() || !isOffsetSessionCurrent()) {
-          this.offsetEditSession = null;
+        settle(this.offsetYInput, () => {
+          if (inspectorGone() || !isOffsetSessionCurrent()) {
+            this.offsetEditSession = null;
+            const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
+            this.offsetYInput.value = String(Math.round(applied.y));
+            return;
+          }
+          const val = parseStrictNumericInput(this.offsetYInput);
+          if (val === null) {
+            this.cb.onOffsetInvalidInput('y');
+          } else {
+            this.cb.onOffsetSet('y', val);
+          }
           const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
           this.offsetYInput.value = String(Math.round(applied.y));
-          return;
-        }
-        const val = parseStrictNumericInput(this.offsetYInput);
-        if (val === null) {
-          this.cb.onOffsetInvalidInput('y');
-        } else {
-          this.cb.onOffsetSet('y', val);
-        }
-        const applied = getImageOffset(this.cb.getState(), this.cb.getState().offsetTargetIndex);
-        this.offsetYInput.value = String(Math.round(applied.y));
+        });
       },
       { signal },
     );
@@ -545,18 +562,20 @@ export class ToolbarController {
       'change',
       () => {
         if (this.regionMoving) return;
-        if (inspectorGone() || !isWarpSessionCurrent()) {
-          this.warpEditSession = null;
+        settle(this.warpXInput, () => {
+          if (inspectorGone() || !isWarpSessionCurrent()) {
+            this.warpEditSession = null;
+            this.syncWarpNumericInputs(this.cb.getState(), true);
+            return;
+          }
+          const val = parseStrictNumericInput(this.warpXInput);
+          if (val === null) {
+            this.cb.onWarpInvalidInput('x');
+          } else {
+            this.cb.onWarpCoordSet('x', val);
+          }
           this.syncWarpNumericInputs(this.cb.getState(), true);
-          return;
-        }
-        const val = parseStrictNumericInput(this.warpXInput);
-        if (val === null) {
-          this.cb.onWarpInvalidInput('x');
-        } else {
-          this.cb.onWarpCoordSet('x', val);
-        }
-        this.syncWarpNumericInputs(this.cb.getState(), true);
+        });
       },
       { signal },
     );
@@ -564,18 +583,20 @@ export class ToolbarController {
       'change',
       () => {
         if (this.regionMoving) return;
-        if (inspectorGone() || !isWarpSessionCurrent()) {
-          this.warpEditSession = null;
+        settle(this.warpYInput, () => {
+          if (inspectorGone() || !isWarpSessionCurrent()) {
+            this.warpEditSession = null;
+            this.syncWarpNumericInputs(this.cb.getState(), true);
+            return;
+          }
+          const val = parseStrictNumericInput(this.warpYInput);
+          if (val === null) {
+            this.cb.onWarpInvalidInput('y');
+          } else {
+            this.cb.onWarpCoordSet('y', val);
+          }
           this.syncWarpNumericInputs(this.cb.getState(), true);
-          return;
-        }
-        const val = parseStrictNumericInput(this.warpYInput);
-        if (val === null) {
-          this.cb.onWarpInvalidInput('y');
-        } else {
-          this.cb.onWarpCoordSet('y', val);
-        }
-        this.syncWarpNumericInputs(this.cb.getState(), true);
+        });
       },
       { signal },
     );
@@ -591,11 +612,13 @@ export class ToolbarController {
       if (kind === 'offset') this.offsetEditSession = null;
       else this.warpEditSession = null;
       if (sessionOk && (input.validity?.badInput || input.value.trim() === '')) {
-        if (kind === 'offset') {
-          this.cb.onOffsetInvalidInput(axis);
-        } else {
-          this.cb.onWarpInvalidInput(axis);
-        }
+        settle(input, () => {
+          if (kind === 'offset') {
+            this.cb.onOffsetInvalidInput(axis);
+          } else {
+            this.cb.onWarpInvalidInput(axis);
+          }
+        }, true);
       }
       this.sync(this.cb.getState());
     };
