@@ -1,4 +1,33 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig, devices, type Project } from '@playwright/test';
+
+// `pnpm test:e2e:cross` (Y11N_CROSS_ENGINE=1): Firefox and WebKit run the panel, keyboard, axe and
+// budget specs (never the Chromium-only layout sweeps). `pnpm test:e2e:smoke` (Y11N_SMOKE_ENGINES=1):
+// a non-blocking smoke of the existing component and feature specs, compared against the failure
+// list recorded on the base commit by scripts/smoke-diff.mjs. Plain `pnpm test:e2e` is Chromium only.
+const CROSS_ENGINE_SPECS = [
+  '**/layout-keyboard.spec.ts',
+  '**/layout-axe.spec.ts',
+  '**/layout-budget.spec.ts',
+  '**/panels.spec.ts',
+  '**/panels-focus.spec.ts',
+  '**/engine-probe.spec.ts',
+];
+const SMOKE_SPECS = ['**/component.spec.ts', '**/features.spec.ts'];
+
+const extraProjects: Project[] = [
+  ...(process.env['Y11N_CROSS_ENGINE'] === '1'
+    ? [
+        { name: 'firefox', testMatch: CROSS_ENGINE_SPECS, use: { ...devices['Desktop Firefox'] } },
+        { name: 'webkit', testMatch: CROSS_ENGINE_SPECS, use: { ...devices['Desktop Safari'] } },
+      ]
+    : []),
+  ...(process.env['Y11N_SMOKE_ENGINES'] === '1'
+    ? [
+        { name: 'smoke-firefox', testMatch: SMOKE_SPECS, use: { ...devices['Desktop Firefox'] } },
+        { name: 'smoke-webkit', testMatch: SMOKE_SPECS, use: { ...devices['Desktop Safari'] } },
+      ]
+    : []),
+];
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -18,6 +47,7 @@ export default defineConfig({
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
     },
+    ...extraProjects,
   ],
   webServer: {
     command: 'pnpm vite --port 4173 --host 127.0.0.1',

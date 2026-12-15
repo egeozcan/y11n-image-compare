@@ -1,0 +1,9 @@
+{
+  "smoke-firefox": [
+    "component.spec.ts > <y11n-image-compare> E2E & WCAG 2.2 AA Accessibility > computes Difference % changed metrics, supports Fade Sequence & Toggle Pair A↔B, and auto-pans focused off-screen warp handle"
+  ],
+  "smoke-webkit": [
+    "component.spec.ts > <y11n-image-compare> E2E & WCAG 2.2 AA Accessibility > preserves styles when adopted into a same-origin iframe and preserves Difference black matte & dual focus bands in forced colors",
+    "component.spec.ts > <y11n-image-compare> E2E & WCAG 2.2 AA Accessibility > detects single-pixel Difference (<0.01%), wraps long diffDescription at 320px, renders dual-band Forced Colors crosshair, unlocks mobile scroll when zoomed, and recognizes cross-realm iframe <img> children"
+  ]
+}

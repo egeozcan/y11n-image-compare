@@ -27,7 +27,8 @@
     "vite.lib-shared.ts",
     "vitest.config.ts",
     "playwright.config.ts",
-    "playwright.leak.config.ts"
+    "playwright.leak.config.ts",
+    "playwright.dist.config.ts"
   ],
   "exclude": ["tests/types-consumer"]
 }
