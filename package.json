@@ -1,6 +1,6 @@
 {
   "name": "y11n-image-compare",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Accessible, zero-dependency Web Component for comparing 2 to 6 images with side-by-side, toggle with blink, fade, wipe, onion-skin, difference with a published measurement, flip, zoom, anchor alignment, stretch, and 4-corner warp.",
   "type": "module",
   "license": "MIT",
@@ -30,10 +30,21 @@
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "panel": [
+        "./dist/panel.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./panel": {
+      "types": "./dist/panel.d.ts",
+      "import": "./dist/panel.js"
     }
   },
   "files": [
@@ -43,16 +54,23 @@
   ],
   "sideEffects": [
     "./dist/index.js",
-    "./src/index.ts"
+    "./dist/panel.js",
+    "./src/index.ts",
+    "./src/panel.ts"
   ],
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && vite build --config vite.panel.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "check": "pnpm typecheck && pnpm test && pnpm build",
+    "test:e2e:leak": "playwright test -c playwright.leak.config.ts",
+    "test:e2e:cross": "Y11N_CROSS_ENGINE=1 playwright test --project=firefox --project=webkit",
+    "test:e2e:smoke": "node scripts/smoke-diff.mjs",
+    "test:e2e:dist": "pnpm build && playwright test -c playwright.dist.config.ts",
+    "check": "pnpm typecheck && pnpm test && pnpm build && node scripts/check-dist.mjs && node scripts/check-size.mjs",
+    "check:full": "pnpm check && pnpm test:e2e && pnpm test:e2e:cross && pnpm test:e2e:leak && pnpm test:e2e:dist",
     "build:site": "vite build --config vite.site.config.ts",
     "prepublishOnly": "pnpm check"
   },

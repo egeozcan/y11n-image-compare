@@ -2,6 +2,7 @@ import { addPart } from '../core/dom-utils';
 import { diffLegendText } from '../core/diff-metrics';
 import { createDefaultQuad } from '../core/homography';
 import {
+  chooseSbsGrid,
   computeFadePairOpacities,
   computeFadeSequence,
   computeFitScale,
@@ -83,6 +84,10 @@ export interface StageRendererCallbacks {
   onSetBaseImage: (index: number) => void;
   onPreserveFocus: (exitingContainer: Element) => void;
   onSwitchToSideBySide: () => void;
+  /** `layout="fill"`: a Side-by-Side arrangement change was held to the next frame; render again */
+  onRequestRender: () => void;
+  /** The focused element in the component's main shadow root or in a root hosting one of its regions */
+  getActiveElement: () => Element | null;
 }
 
 interface PaneRecord {
@@ -121,7 +126,6 @@ interface OverlayLayerRecord {
 }
 
 export class StageRenderer {
-  private readonly shadow: ShadowRoot;
   private readonly callbacks: StageRendererCallbacks;
 
   private readonly stageShell: HTMLDivElement;
@@ -167,13 +171,19 @@ export class StageRenderer {
   private overlayCorsNotice: HTMLDivElement | null = null;
   private lastOverlayErrorSig = '';
   private contributingFailedIndices: number[] = [];
+  /** `layout="fill"`: the Fit bar is not shown (the view controls offer Fit and nothing around scrolls) */
+  private fitBarSuppressed = false;
+  /** `layout="fill"`: Side-by-Side arrangement written inline, or null when the stylesheet decides */
+  private sbsArrangement: { cols: number; rows: number } | null = null;
+  /** An arrangement was written this frame (at most one write per frame while it does not fit) */
+  private sbsWriteLocked = false;
+  private sbsRecheckQueued = false;
 
   public getContributingFailedIndices(): readonly number[] {
     return this.contributingFailedIndices;
   }
 
   constructor(shadow: ShadowRoot, callbacks: StageRendererCallbacks) {
-    this.shadow = shadow;
     this.callbacks = callbacks;
 
     this.stageShell = shadow.querySelector('.stage-shell')!;
@@ -245,6 +255,10 @@ export class StageRenderer {
 
   public getStageViewport(): HTMLDivElement {
     return this.stageViewport;
+  }
+
+  public setFitBarSuppressed(suppressed: boolean): void {
+    this.fitBarSuppressed = suppressed;
   }
 
   /** Flip in Side-by-Side: the two panes trade positions, the others keep theirs */
@@ -564,7 +578,7 @@ export class StageRenderer {
 
   private hideSafely(el: HTMLElement): void {
     if (!el.hidden) {
-      const active = this.shadow.activeElement;
+      const active = this.callbacks.getActiveElement();
       if (active && (active === el || el.contains(active))) {
         this.callbacks.onPreserveFocus(el);
       }
@@ -612,7 +626,7 @@ export class StageRenderer {
     } else if (active) {
       // Only when the stage *leaves* the Tab order; a stage clicked while out of it keeps focus
       if (
-        this.shadow.activeElement === this.stageViewport &&
+        this.callbacks.getActiveElement() === this.stageViewport &&
         this.stageViewport.getAttribute('tabindex') === '0'
       ) {
         this.callbacks.onPreserveFocus(this.stageViewport);
@@ -622,12 +636,12 @@ export class StageRenderer {
       this.stageViewport.removeAttribute('aria-roledescription');
       this.stageViewport.removeAttribute('aria-describedby');
     } else {
-      if (this.shadow.activeElement === this.stageViewport) {
+      if (this.callbacks.getActiveElement() === this.stageViewport) {
         this.callbacks.onPreserveFocus(this.stageViewport);
       }
       // Empty stage: not a Tab stop. If nothing else could take focus (e.g. `barebones` while the
       // app swaps datasets), keep holding it programmatically so it isn't dropped to <body>.
-      if (this.shadow.activeElement === this.stageViewport) {
+      if (this.callbacks.getActiveElement() === this.stageViewport) {
         this.stageViewport.setAttribute('tabindex', '-1');
       } else {
         this.stageViewport.removeAttribute('tabindex');
@@ -651,10 +665,8 @@ export class StageRenderer {
     }
 
     if (!this.emptyState.hidden) {
-      const hadEmptyFocus =
-        this.shadow.activeElement !== null &&
-        (this.shadow.activeElement === this.emptyState ||
-          this.emptyState.contains(this.shadow.activeElement));
+      const active = this.callbacks.getActiveElement();
+      const hadEmptyFocus = active !== null && (active === this.emptyState || this.emptyState.contains(active));
       this.emptyState.hidden = true;
       if (hadEmptyFocus) {
         this.stageViewport.focus();
@@ -665,7 +677,7 @@ export class StageRenderer {
     const reservesTouch = isFeatureOn(state, 'pan');
     unlockBtn.textContent = reservesTouch ? 'Fit (Unlock Scroll)' : 'Fit';
     unlockBtn.title = reservesTouch ? 'Reset zoom to Fit and unlock page scrolling' : 'Reset zoom to Fit';
-    if (state.isFit || !isFeatureOn(state, 'zoom')) {
+    if (state.isFit || !isFeatureOn(state, 'zoom') || this.fitBarSuppressed) {
       this.hideSafely(this.stageFloatingControls);
     } else {
       this.stageFloatingControls.hidden = false;
@@ -805,7 +817,8 @@ export class StageRenderer {
       return;
     }
     this.emptyState.dataset['renderKey'] = key;
-    if (this.shadow.activeElement && this.emptyState.contains(this.shadow.activeElement)) {
+    const active = this.callbacks.getActiveElement();
+    if (active && this.emptyState.contains(active)) {
       this.callbacks.onPreserveFocus(this.emptyState);
     }
     this.emptyState.replaceChildren();
@@ -909,12 +922,12 @@ export class StageRenderer {
     const roots = this.paneOrder.map((i) => this.sbsPanes[i]!.root);
     const current = [...this.sbsGrid.children].filter((c) => roots.includes(c as HTMLDivElement));
     if (current.length === roots.length && current.every((c, i) => c === roots[i])) return;
-    const active = this.shadow.activeElement as HTMLElement | null;
+    const active = this.callbacks.getActiveElement() as HTMLElement | null;
     const restore = active && roots.some((r) => r.contains(active)) ? active : null;
     for (const root of roots) this.sbsGrid.append(root);
     // Retired panes (beyond `count`) stay after the visible ones
     for (let i = count; i < this.sbsPanes.length; i++) this.sbsGrid.append(this.sbsPanes[i]!.root);
-    if (restore && this.shadow.activeElement !== restore) restore.focus({ preventScroll: true });
+    if (restore && this.callbacks.getActiveElement() !== restore) restore.focus({ preventScroll: true });
   }
 
   private ensureSideBySidePanes(count: number): void {
@@ -932,6 +945,88 @@ export class StageRenderer {
         pane.root.hidden = false;
       }
     }
+  }
+
+  /**
+   * `layout="fill"`: picks the pane grid from the stage's own size (`chooseSbsGrid`) and writes it
+   * inline; any other layout removes it so the container queries apply again.
+   */
+  private arrangeSideBySideForFill(state: CompareState, count: number, ref: Dimensions): void {
+    const grid = this.sbsGrid;
+    if (state.layout !== 'fill') {
+      if (this.sbsArrangement !== null || grid.hasAttribute('data-fits')) {
+        grid.style.removeProperty('grid-template-columns');
+        grid.style.removeProperty('grid-template-rows');
+        grid.removeAttribute('data-fits');
+        this.sbsArrangement = null;
+      }
+      return;
+    }
+    const { height: headerH, minWidth: headerMinW } = this.measurePaneHeader(count);
+    const bar = this.stageFloatingControls;
+    const barH = bar.hidden ? 0 : bar.getBoundingClientRect().height;
+    const stageW = this.stageViewport.clientWidth;
+    const stageH = Math.max(0, this.stageShell.clientHeight - barH);
+    const prefExtra = parseFloat(getComputedStyle(grid).getPropertyValue('--y11n-pane-min-height'));
+    const choice = chooseSbsGrid(
+      count,
+      stageW,
+      stageH,
+      { preferred: Math.max(140, headerMinW), hard: Math.max(120, headerMinW) },
+      { preferred: headerH + (Number.isFinite(prefExtra) ? prefExtra : 48), hard: headerH + 12 },
+      {
+        headerHeight: headerH,
+        aspect: ref.height > 0 ? ref.width / ref.height : 1,
+        current: this.sbsArrangement,
+      },
+    );
+    grid.dataset['fits'] = String(choice.fits);
+    const cur = this.sbsArrangement;
+    if (cur && cur.cols === choice.cols && cur.rows === choice.rows) return;
+    // Not fitting, the rows' minimum can resize the stage and notify the ResizeObserver again: at
+    // most one arrangement change per frame, the next one is re-checked after it
+    if (!choice.fits && this.sbsWriteLocked) {
+      if (!this.sbsRecheckQueued) {
+        this.sbsRecheckQueued = true;
+        requestAnimationFrame(() => {
+          this.sbsRecheckQueued = false;
+          this.callbacks.onRequestRender();
+        });
+      }
+      return;
+    }
+    grid.style.gridTemplateColumns = `repeat(${choice.cols}, minmax(0, 1fr))`;
+    grid.style.gridTemplateRows = `repeat(${choice.rows}, minmax(0, 1fr))`;
+    this.sbsArrangement = { cols: choice.cols, rows: choice.rows };
+    this.sbsWriteLocked = true;
+    requestAnimationFrame(() => {
+      this.sbsWriteLocked = false;
+    });
+  }
+
+  /**
+   * Height of a pane header (one line in fill, the same for every pane) and its minimum width:
+   * index chip + gaps + widest pane button + padding (the name ellipsizes, the dimensions hide).
+   */
+  private measurePaneHeader(count: number): { height: number; minWidth: number } {
+    const panes = this.sbsPanes.slice(0, count).filter((p) => !p.header.hidden && !p.root.hidden);
+    const first = panes[0];
+    if (!first) return { height: 0, minWidth: 0 };
+    const px = (v: string) => parseFloat(v) || 0;
+    const header = getComputedStyle(first.header);
+    const title = getComputedStyle(first.headerIndex.parentElement!);
+    let button = 0;
+    for (const p of panes) button = Math.max(button, p.setBaseBtn.getBoundingClientRect().width);
+    const minWidth =
+      px(header.paddingLeft) +
+      px(header.paddingRight) +
+      px(header.borderLeftWidth) +
+      px(header.borderRightWidth) +
+      px(header.columnGap) +
+      first.headerIndex.getBoundingClientRect().width +
+      px(title.columnGap) +
+      button;
+    return { height: first.header.getBoundingClientRect().height, minWidth: Math.ceil(minWidth) };
   }
 
   private createPaneRecord(index: number): PaneRecord {
@@ -1043,7 +1138,7 @@ export class StageRenderer {
     record.retryBtn.textContent = 'Retry';
     record.retryBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (this.shadow.activeElement === record.retryBtn) {
+      if (this.callbacks.getActiveElement() === record.retryBtn) {
         this.stageViewport.focus();
       }
       this.callbacks.onRetryImage(index);
@@ -1115,6 +1210,8 @@ export class StageRenderer {
         pane.layer.hidden = false;
       }
     }
+
+    this.arrangeSideBySideForFill(state, count, ref);
 
     const sharedScale = state.isFit ? this.getFitScale(state, ref) : state.zoom;
 
@@ -1577,7 +1674,7 @@ export class StageRenderer {
     const displaced = this.wipeFocusDisplacedTo;
     if (displaced && (failed || !unready)) {
       this.wipeFocusDisplacedTo = null;
-      if (this.shadow.activeElement === displaced) {
+      if (this.callbacks.getActiveElement() === displaced) {
         if (failed) focusRetry();
         else {
           this.wipeRange.disabled = false;
@@ -1585,12 +1682,12 @@ export class StageRenderer {
         }
       }
     }
-    if (failed && !this.wipeRange.disabled && this.shadow.activeElement === this.wipeRange) {
+    if (failed && !this.wipeRange.disabled && this.callbacks.getActiveElement() === this.wipeRange) {
       focusRetry();
     }
-    if (unready && !failed && !this.wipeRange.disabled && this.shadow.activeElement === this.wipeRange) {
+    if (unready && !failed && !this.wipeRange.disabled && this.callbacks.getActiveElement() === this.wipeRange) {
       this.callbacks.onPreserveFocus(this.wipeRange);
-      this.wipeFocusDisplacedTo = this.shadow.activeElement;
+      this.wipeFocusDisplacedTo = this.callbacks.getActiveElement();
     }
     this.wipeRange.disabled = unready;
     if (failed) {
@@ -1636,7 +1733,8 @@ export class StageRenderer {
     if (sig === this.lastOverlayErrorSig) return;
     this.lastOverlayErrorSig = sig;
 
-    if (this.shadow.activeElement && container.contains(this.shadow.activeElement)) {
+    const active = this.callbacks.getActiveElement();
+    if (active && container.contains(active)) {
       this.stageViewport.focus();
     }
     container.replaceChildren();
@@ -1656,7 +1754,7 @@ export class StageRenderer {
       btn.setAttribute('aria-label', `Retry ${img.label}`);
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (this.shadow.activeElement === btn) {
+        if (this.callbacks.getActiveElement() === btn) {
           this.stageViewport.focus();
         }
         this.callbacks.onRetryImage(idx);

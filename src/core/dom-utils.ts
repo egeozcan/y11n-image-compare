@@ -15,14 +15,33 @@ export function isShadowElement(shadow: ShadowRoot, node: unknown): node is HTML
   return isElementNode(node) && node.getRootNode() === shadow;
 }
 
+/**
+ * `target.closest(selector)`, accepted only inside the given shadow root(s): the main root and any
+ * root hosting one of the component's regions.
+ */
 export function closestInShadow<T extends Element = HTMLElement>(
-  shadow: ShadowRoot,
+  roots: ShadowRoot | readonly ShadowRoot[],
   target: EventTarget | null,
   selector: string,
 ): T | null {
   if (!isElementNode(target)) return null;
   const matched = target.closest<T>(selector);
-  return matched && matched.getRootNode() === shadow ? matched : null;
+  if (!matched) return null;
+  const root = matched.getRootNode();
+  const accepted = Array.isArray(roots) ? (roots as readonly Node[]).includes(root) : root === roots;
+  return accepted ? matched : null;
+}
+
+/**
+ * Whether a programmatic focus target can be seen and used. In the main shadow root this is the
+ * in-place rule (no `[hidden]` ancestor); a region hosted in another root can also be hidden by
+ * the app's own CSS, which the component cannot see, so there the element must be rendered too.
+ */
+export function isVisiblyUsable(el: Element, mainRoot: ShadowRoot): boolean {
+  if (el.closest('[hidden]') !== null) return false;
+  if (el.getRootNode() === mainRoot) return true;
+  if (typeof el.checkVisibility === 'function') return el.checkVisibility();
+  return el.getClientRects().length > 0;
 }
 
 function readParts(el: Element): string[] {

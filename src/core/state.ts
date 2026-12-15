@@ -6,6 +6,8 @@ import {
   VALID_ANCHORS,
   VALID_FITS,
   VALID_FIT_REFERENCES,
+  VALID_INSPECTOR_PLACEMENTS,
+  VALID_LAYOUTS,
   VALID_MODES,
   VALID_THEMES,
   type AnchorPoint,
@@ -15,6 +17,8 @@ import {
   type CompareState,
   type FitMode,
   type FitReference,
+  type InspectorPlacement,
+  type LayoutMode,
   type Quad,
   type ResolvedImage,
   type ThemeMode,
@@ -123,6 +127,14 @@ export function parseTheme(value: string | null): ThemeMode {
   return VALID_THEMES.includes(value as ThemeMode) ? (value as ThemeMode) : 'auto';
 }
 
+export function parseLayout(value: string | null): LayoutMode {
+  return VALID_LAYOUTS.includes(value as LayoutMode) ? (value as LayoutMode) : 'auto';
+}
+
+export function parseInspectorPlacement(value: string | null): InspectorPlacement {
+  return VALID_INSPECTOR_PLACEMENTS.includes(value as InspectorPlacement) ? (value as InspectorPlacement) : 'auto';
+}
+
 export function parseZoom(value: string | number | null): { zoom: number; isFit: boolean } {
   if (value === null || value === '' || value === 'fit') {
     return { zoom: 0, isFit: true };
@@ -157,6 +169,7 @@ export function createInitialState(): CompareState {
     fitReference: 'base',
     anchor: 'center',
     theme: 'auto',
+    layout: 'auto',
     accessibleLabel: 'Image comparison',
     diffDescription: '',
     diffDescriptions: {},
@@ -197,6 +210,7 @@ export function createInitialState(): CompareState {
     wheelToZoom: false,
     shortcutsEnabled: true,
     inspectorOpen: false,
+    inspectorDetached: false,
     animationsPlaying: false,
     hasAnimatedImages: false,
 
@@ -405,9 +419,26 @@ export function reachableModes(state: CompareState): readonly CompareMode[] {
     : [state.mode];
 }
 
-/** The Transform & Align panel can only be opened from the toolbar, so it needs both */
+/**
+ * In place, the Transform & Align panel can only be opened from the toolbar, so it needs both; a
+ * detached inspector (hosted by a panel) needs no button, so only `no-inspector` removes it
+ */
 export function inspectorAvailable(state: CompareState): boolean {
-  return isFeatureOn(state, 'inspector') && isFeatureOn(state, 'toolbar');
+  return isFeatureOn(state, 'inspector') && (isFeatureOn(state, 'toolbar') || state.inspectorDetached === true);
+}
+
+/**
+ * Whether a toolbar group (mode switcher or view controls) is hidden by the author's opt-outs. In
+ * place, `no-toolbar` hides it through its `.toolbar` parent; a detached group needs the clause
+ * itself, so there is one writer per node wherever it lives.
+ */
+export function toolbarGroupHidden(opts: {
+  /** The group's own feature (`mode-switcher`) and extra conditions (a single allowed mode) */
+  groupOff: boolean;
+  toolbarOn: boolean;
+  detached: boolean;
+}): boolean {
+  return opts.groupOff || (!opts.toolbarOn && opts.detached);
 }
 
 /**

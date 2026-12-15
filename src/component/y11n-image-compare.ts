@@ -1,4 +1,4 @@
-import { isElementNode, isHtmlButton } from '../core/dom-utils';
+import { isElementNode, isHtmlButton, isVisiblyUsable } from '../core/dom-utils';
 import {
   detectImageAnimationAsync,
   detectImageAnimationSync,
@@ -45,6 +45,7 @@ import {
   isPairView,
   getImageOffset,
   getImageWarp,
+  hasActiveTransforms,
   isValidImageInput,
   nextImageGeneration,
   parseAnchor,
@@ -53,6 +54,8 @@ import {
   parseMode,
   parseModes,
   parseNumberClamped,
+  parseInspectorPlacement,
+  parseLayout,
   parseTheme,
   parseWipe,
   parseZoom,
@@ -83,10 +86,15 @@ import {
   type Point2D,
   type Quad,
   type ResolvedImage,
+  type InspectorPlacement,
+  type LayoutMode,
   type ThemeMode,
   type WarpCornerKey,
 } from '../types';
+import { REGION_HOST_KEY, type PanelRegion, type RegionsChangeDetail } from './panel-protocol';
 import { PointerController, ZOOM_FACTOR } from './pointer-controller';
+import { RegionHost } from './region-host';
+import { ShadowRoots } from './shadow-roots';
 import { resolvePairDiffDescription, StageRenderer } from './stage-renderer';
 import { attachComponentStyles } from './styles';
 import { getComponentTemplate } from './template';
@@ -185,9 +193,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
     'no-pan',
     'no-shortcuts',
     'no-crosshair',
+    'layout',
+    'inspector-placement',
+    // Only for `<y11n-compare-panel for>`: panels waiting for this id re-resolve
+    'id',
   ] as const;
 
   readonly #shadow: ShadowRoot;
+  /** The main shadow root plus any root hosting one of the regions (none until panels exist) */
+  readonly #roots: ShadowRoots;
   readonly #internals: ElementInternals | null;
   readonly #state: CompareState;
   readonly #renderer: StageRenderer;
@@ -206,7 +220,25 @@ export class Y11nImageCompare extends BaseHTMLElement {
   readonly #slotRetryOverrides = new WeakMap<HTMLImageElement, SlotRetryOverride>();
   #mutationObserver: MutationObserver | null = null;
   #resizeObserver: ResizeObserver | null = null;
+  /** `layout="fill"`: watches the page (content appended to it can make it scroll) */
+  #pageResizeObserver: ResizeObserver | null = null;
+  readonly #rootEl: HTMLElement;
+  /** Owns which `<y11n-compare-panel>` hosts which region */
+  readonly #regionHost: RegionHost;
+  readonly #regionEls: Record<PanelRegion, HTMLElement>;
+  readonly #stageShellEl: HTMLElement;
+  #inspectorPlacement: InspectorPlacement = 'auto';
+  /** `layout="fill"`: `.root` got `tabindex="0"` from us because it overflows */
+  #rootTabindexAdded = false;
+  /** `layout="fill"`: whether something around the comparison can scroll (checked on its triggers) */
+  #ancestorCanScroll = false;
+  /** `isFit` at the last render, to notice zoom leaving Fit */
+  #renderedFit = true;
   #announceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Appended to the next announcement (a transform flip in a detached inspector) */
+  #announceExtra = '';
+  /** Whether transforms applied at the last render */
+  #transformed = false;
   #announceSetTimer: ReturnType<typeof setTimeout> | null = null;
   #diffTimer: ReturnType<typeof setTimeout> | null = null;
   #requestedActiveIndex: number | undefined = undefined;
@@ -316,6 +348,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     super();
 
     this.#shadow = this.attachShadow({ mode: 'open' });
+    this.#roots = new ShadowRoots(this.#shadow, {
+      onAdd: (root) => this.#toolbar.delegateClicks(root),
+      onRemove: (root) => this.#toolbar.stopDelegatingClicks(root),
+    });
     this.#internals =
       typeof this.attachInternals === 'function' ? this.attachInternals() : null;
 
@@ -327,6 +363,36 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#liveAnnouncer = this.#shadow.querySelector('[data-ref="live-announcer"]')!;
     this.#diffStatusLive = this.#shadow.querySelector('[data-ref="diff-status-live"]')!;
     this.#datasetStatusLive = this.#shadow.querySelector('[data-ref="dataset-status-live"]')!;
+    this.#rootEl = this.#shadow.querySelector('.root')!;
+    this.#stageShellEl = this.#shadow.querySelector('.stage-shell')!;
+    this.#regionEls = {
+      toolbar: this.#shadow.querySelector('.toolbar')!,
+      'mode-switcher': this.#shadow.querySelector('.mode-group')!,
+      'view-controls': this.#shadow.querySelector('.toolbar > .toolbar-section')!,
+      controls: this.#shadow.querySelector('[data-ref="mode-bar"]')!,
+      inspector: this.#shadow.querySelector('#y11n-inspector')!,
+      'status-bar': this.#shadow.querySelector('.status-bar')!,
+    };
+    this.#regionHost = new RegionHost(this, this.#shadow, {
+      getRegionElement: (region) => this.#regionEls[region],
+      getInspectorHome: () => ({
+        parent: this.#stageShellEl.parentNode!,
+        ref: this.#inspectorPlacement === 'start' ? this.#stageShellEl : null,
+      }),
+      onRegionsChanged: (detached) => this.#handleRegionsChanged(detached),
+      onInspectorReturning: (focusInside) => {
+        // Returns visible so the focused control keeps focus
+        if (focusInside) this.#state.inspectorOpen = true;
+      },
+      getActiveElement: () => this.#getActiveElement(),
+      focusFallback: (el) => this.#toolbar.focusFallback(el),
+      setRegionMoving: (moving) => this.#toolbar.setRegionMoving(moving),
+      attachStyles: (root) => attachComponentStyles(root, this),
+      addRoot: (root) => this.#roots.add(root),
+      removeRoot: (root) => this.#roots.remove(root),
+    });
+    // Panels recognise a comparison by this brand (never by tag name, so aliases work)
+    Object.defineProperty(this, REGION_HOST_KEY, { value: this.#regionHost });
     this.#shadow.addEventListener('focusin', this.#handleFocusInRevealFromStickyBar);
 
     this.#renderer = new StageRenderer(this.#shadow, {
@@ -337,10 +403,20 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onSetBaseImage: (index) => this.#setBaseFromUser(index),
       onPreserveFocus: (el) => this.#toolbar.focusFallback(el),
       onSwitchToSideBySide: () => this.#setModeFromUser('side-by-side'),
+      onRequestRender: () => {
+        if (!this.isConnected || this.#disposed) return;
+        this.#reclampPan();
+        this.#render();
+      },
+      getActiveElement: () => this.#getActiveElement(),
     });
+    // Before panning starts: a page that became scrollable since zoom began gets the Fit bar back
+    this.#renderer.getStageViewport().addEventListener('pointerdown', this.#handleFillStagePointerDown, true);
 
     this.#toolbar = new ToolbarController(this.#shadow, {
       getState: () => this.#state,
+      getActiveElement: () => this.#getActiveElement(),
+      getHostedRoots: () => this.#roots.hosted,
       getEffectiveScale: () => this.#renderer.getEffectiveScale(this.#state),
       onModeChange: (mode) => this.#setModeFromUser(mode),
       onZoomStep: (dir) => this.#zoomStepFromUser(dir),
@@ -577,6 +653,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
     this.#pointer = new PointerController(this.#shadow, this.#renderer, {
       getState: () => this.#state,
+      getActiveElement: () => this.#getActiveElement(),
       onPan: (panX, panY) => {
         this.#state.panX = panX;
         this.#state.panY = panY;
@@ -804,9 +881,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#invalidateAndScheduleDiffMetrics(true);
       this.#render();
     }
+    this.#regionHost.connected();
   }
 
   public adoptedCallback(): void {
+    // Panels left in the old document give their regions back first
+    this.#regionHost.adopted();
     this.#warnIfForeignRealm();
     attachComponentStyles(this.#shadow, this);
     this.#render();
@@ -840,8 +920,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#mutationObserver = null;
     this.#resizeObserver?.disconnect();
     this.#resizeObserver = null;
+    this.#pageResizeObserver?.disconnect();
+    this.#pageResizeObserver = null;
     this.#pointer.resetInteractionState();
-    this.#toolbar.closeShortcutsDialog(false);
+    this.#toolbar.closeShortcutsDialogOnDisconnect();
     if (this.#announceTimer !== null) {
       clearTimeout(this.#announceTimer);
       this.#announceTimer = null;
@@ -863,6 +945,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     for (const key of [...this.#deferredSliderTimers.keys()]) this.#cancelDeferredSlider(key);
     this.#cancelDeferredPan();
     this.#advanceWorkEpoch();
+    this.#regionHost.disconnected();
   }
 
   /**
@@ -891,6 +974,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     oldVal: string | null,
     newVal: string | null,
   ): void {
+    if (name === 'id') {
+      if (oldVal !== newVal) this.#regionHost.idChanged();
+      return;
+    }
     if (this.#reflectingAttribute) return;
     // An author write of the same `wipe` value still supersedes a queued gesture value or rollback
     if (oldVal === newVal && name !== 'wipe') return;
@@ -910,10 +997,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
     for (const detail of pending) this.#dispatch('y11n-warning', detail);
   }
 
+  /** The focused element in the main shadow root or in a root hosting one of the regions */
+  #getActiveElement(): Element | null {
+    return this.#roots.getActiveElement();
+  }
+
   /** Focus snapshot before a state change: whether focus is inside, and whether the stage is a Tab stop */
   #hasFocusInside(): { inside: boolean; stageTabStop: boolean } {
     return {
-      inside: this.isConnected && this.#shadow.activeElement !== null,
+      inside: this.isConnected && this.#getActiveElement() !== null,
       stageTabStop: this.#renderer.getStageViewport().getAttribute('tabindex') === '0',
     };
   }
@@ -925,7 +1017,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
    */
   #repairFocus(before: { inside: boolean; stageTabStop: boolean }): void {
     if (!before.inside || !this.isConnected) return;
-    const active = this.#shadow.activeElement;
+    const active = this.#getActiveElement();
     if (active === null || active.closest('[hidden], dialog:not([open])') !== null) {
       this.#toolbar.focusFallback(active ?? undefined);
       return;
@@ -1202,6 +1294,45 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#state.theme = parsed;
     this.#reflectAttribute('theme', parsed);
     this.#render();
+  }
+
+  /** `auto` (default) sizes to content; `fill` fills the box its container gives it */
+  public get layout(): LayoutMode {
+    return this.#state.layout ?? 'auto';
+  }
+  public set layout(value: LayoutMode) {
+    const parsed = parseLayout(value);
+    this.#reflectAttribute('layout', parsed);
+    this.#applyLayout(parsed);
+    this.#render();
+  }
+
+  /**
+   * Where Transform & Align sits: `auto` (default) docks it at the inline end on wide containers;
+   * `end` / `start` dock it at that side from 520px; `bottom` always stacks it below the stage
+   */
+  public get inspectorPlacement(): InspectorPlacement {
+    return this.#inspectorPlacement;
+  }
+  public set inspectorPlacement(value: InspectorPlacement) {
+    const parsed = parseInspectorPlacement(value);
+    this.#reflectAttribute('inspector-placement', parsed);
+    this.#applyInspectorPlacement(parsed);
+    this.#render();
+  }
+
+  /** Regions currently hosted by a `<y11n-compare-panel>` */
+  public get detachedRegions(): PanelRegion[] {
+    return this.#regionHost.detachedRegions;
+  }
+
+  /**
+   * Panels carry over the `--y11n-*` values set on this element (or between it and their common
+   * ancestor). Changes on the element itself, `<html>` / `<body>` and colour-scheme / contrast
+   * preferences are followed automatically; call this after any other change that restyles it.
+   */
+  public refreshPanelStyles(): void {
+    this.#regionHost.refreshStyles();
   }
 
   public get accessibleLabel(): string {
@@ -1485,6 +1616,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       'activeIndex',
       'compareIndex',
       'theme',
+      'layout',
+      'inspectorPlacement',
       'accessibleLabel',
       'diffDescription',
       'diffDescriptions',
@@ -1633,6 +1766,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
       case 'theme':
         this.#state.theme = parseTheme(value);
         break;
+      case 'layout':
+        this.#applyLayout(parseLayout(value));
+        break;
+      case 'inspector-placement':
+        this.#applyInspectorPlacement(parseInspectorPlacement(value));
+        break;
       case 'label':
         this.#state.accessibleLabel = value?.trim() || 'Image comparison';
         break;
@@ -1677,6 +1816,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       case 'nonce':
       case 'style-nonce':
         attachComponentStyles(this.#shadow, this);
+        for (const root of this.#roots.hosted) attachComponentStyles(root, this);
         break;
     }
   }
@@ -1823,11 +1963,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
     if (typeof ResizeObserver !== 'undefined' && !this.#resizeObserver) {
       this.#resizeObserver = new ResizeObserver(() => {
+        // A host resize is one of the Fit bar's scroll-check triggers in fill
+        if (this.#state.layout === 'fill') this.#ancestorCanScroll = this.#computeAncestorCanScroll();
         this.#reclampPan();
         this.#render();
       });
       this.#resizeObserver.observe(this.#renderer.getStageShell());
     }
+    this.#syncLayoutObservers();
   }
 
   readonly #handleSlotChange = (): void => {
@@ -2925,7 +3068,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (this.#state.mode !== mode) return;
     this.#dispatch('y11n-mode-change', { mode });
     if (selectionChanged) this.#emitSelectionChange();
-    this.#announce(`Mode switched to ${mode.replace('-', ' ')}`);
+    this.#announce(`Mode switched to ${mode.replace('-', ' ')}${this.#optionsElsewhere()}`);
   }
 
   #setBaseFromUser(index: number): void {
@@ -3833,7 +3976,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   /** While Blink runs, editing an image that is not shown is locked: move focus off locked controls */
   #repairFocusForBlinkLock(): void {
-    const active = this.#shadow.activeElement;
+    const active = this.#getActiveElement();
     if (!active) return;
     if (active.closest('[data-blink-lock]') || active.classList.contains('warp-handle') || active.matches('[data-ref="quick-stretch-btn"]')) {
       this.#toolbar.focusBlinkButton();
@@ -3858,6 +4001,26 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #toggleInspector(): void {
     this.#state.inspectorOpen = !this.#state.inspectorOpen;
     this.#render();
+    // Opened from a button in another shadow root (toolbar detached): no `aria-controls` can point
+    // at it, so say where it is
+    const inspector = this.#regionEls.inspector;
+    if (
+      this.#state.inspectorOpen &&
+      !this.#state.inspectorDetached &&
+      !inspector.hidden &&
+      this.#regionEls['view-controls'].getRootNode() !== this.#shadow
+    ) {
+      const beside = inspector.getBoundingClientRect().top < this.#stageShellEl.getBoundingClientRect().bottom - 1;
+      this.#announce(`Transform and Align opened ${beside ? 'beside' : 'below'} the image`);
+    }
+  }
+
+  /** Mode options detached into another root than the mode buttons: where to find them */
+  #optionsElsewhere(): string {
+    const bar = this.#regionEls.controls;
+    if (!this.#regionHost.isDetached('controls') || bar.hidden) return '';
+    if (bar.getRootNode() === this.#regionEls['mode-switcher'].getRootNode()) return '';
+    return `. Options in ${bar.getAttribute('aria-label') ?? 'Mode options'}.`;
   }
 
   #selectWarpTargetFromUser(idx: number): void {
@@ -3982,7 +4145,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #guardFocusedWarpHandle(): void {
     if (this.#guardingWarpFocus || this.#pointer.isDraggingWarp()) return;
     if (this.#state.fit !== 'warp' || !canCompare(this.#state)) return;
-    const active = this.#shadow.activeElement;
+    const active = this.#getActiveElement();
     if (!isHtmlButton(active) || !active.classList.contains('warp-handle')) {
       return;
     }
@@ -4156,6 +4319,19 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   /** Nearest ancestor (across shadow boundaries) that scrolls vertically, or null for the viewport. */
   #findScrollContainer(): HTMLElement | null {
+    return this.#scrollContainers(false)[0] ?? null;
+  }
+
+  /**
+   * Boxes that scroll vertically around the stage, nearest first (the viewport not included): in
+   * fill an overflowing `.root` first, then ancestors across shadow boundaries (`all`: every one).
+   */
+  #scrollContainers(all: boolean): HTMLElement[] {
+    const found: HTMLElement[] = [];
+    if (this.#state.layout === 'fill' && this.#rootEl.scrollHeight > this.#rootEl.clientHeight) {
+      found.push(this.#rootEl);
+      if (!all) return found;
+    }
     const doc = this.ownerDocument;
     const win = doc.defaultView;
     let node: Node | null = this.parentNode;
@@ -4166,15 +4342,163 @@ export class Y11nImageCompare extends BaseHTMLElement {
       }
       if (node.nodeType !== 1) break;
       const el = node as HTMLElement;
-      if (el === doc.body || el === doc.documentElement) return null;
+      if (el === doc.body || el === doc.documentElement) break;
       const oy = win?.getComputedStyle(el).overflowY ?? '';
       if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight) {
-        return el;
+        found.push(el);
+        if (!all) break;
       }
       node = el.parentNode;
     }
-    return null;
+    return found;
   }
+
+  // ---------- Inspector placement and panels ----------
+
+  #applyInspectorPlacement(placement: InspectorPlacement): void {
+    if (placement === this.#inspectorPlacement) return;
+    this.#inspectorPlacement = placement;
+    // `start` puts the inspector before the stage in the DOM so Tab order follows the visual order
+    this.#regionHost.placeInspector();
+  }
+
+  #handleRegionsChanged(detached: PanelRegion[]): void {
+    this.#state.inspectorDetached = detached.includes('inspector');
+    this.#render();
+    this.#dispatch('y11n-regions-change', { detachedRegions: detached } satisfies RegionsChangeDetail);
+  }
+
+  /** Transform & Align can be reached: in place, or detached into a panel the user can see */
+  #inspectorVisiblyAvailable(): boolean {
+    if (!inspectorAvailable(this.#state)) return false;
+    return !this.#state.inspectorDetached || isVisiblyUsable(this.#regionEls.inspector, this.#shadow);
+  }
+
+  // ---------- layout="fill" ----------
+
+  #applyLayout(layout: LayoutMode): void {
+    if (layout === (this.#state.layout ?? 'auto')) return;
+    this.#state.layout = layout;
+    this.#ancestorCanScroll = layout === 'fill' && this.isConnected && this.#computeAncestorCanScroll();
+    this.#syncLayoutObservers();
+    this.#reclampPan();
+  }
+
+  /** In fill the ResizeObserver also watches the host and `.root`, and a second one the page */
+  #syncLayoutObservers(): void {
+    const fill = this.#state.layout === 'fill';
+    const ro = this.#resizeObserver;
+    if (ro) {
+      if (fill) {
+        ro.observe(this);
+        ro.observe(this.#rootEl);
+      } else {
+        ro.unobserve(this);
+        ro.unobserve(this.#rootEl);
+      }
+    }
+    if (fill && this.isConnected && typeof ResizeObserver !== 'undefined') {
+      if (!this.#pageResizeObserver) {
+        this.#pageResizeObserver = new ResizeObserver(() => this.#recheckFitBar());
+        this.#pageResizeObserver.observe(this.ownerDocument.documentElement);
+      }
+    } else {
+      this.#pageResizeObserver?.disconnect();
+      this.#pageResizeObserver = null;
+    }
+  }
+
+  /**
+   * The sticky Fit (Unlock Scroll) bar lets zoomed touch users get page scrolling back. A fill
+   * comparison hides it while the view controls offer the same Fit action and nothing around it
+   * can scroll; in a scrolling page it stays.
+   */
+  #fitBarSuppressed(): boolean {
+    const st = this.#state;
+    return st.layout === 'fill' && isFeatureOn(st, 'toolbar') && isFeatureOn(st, 'zoom') && !this.#ancestorCanScroll;
+  }
+
+  #recheckFitBar(): void {
+    if (this.#state.layout !== 'fill' || !this.isConnected) return;
+    const before = this.#ancestorCanScroll;
+    this.#ancestorCanScroll = this.#computeAncestorCanScroll();
+    if (before !== this.#ancestorCanScroll && !this.#state.isFit) this.#render();
+  }
+
+  readonly #handleFillStagePointerDown = (): void => {
+    if (this.#state.layout === 'fill' && !this.#state.isFit) this.#recheckFitBar();
+  };
+
+  /** Whether any ancestor (across shadow boundaries) or the page has scrollable overflow, either axis */
+  #computeAncestorCanScroll(): boolean {
+    const doc = this.ownerDocument;
+    const win = doc.defaultView;
+    if (!win) return false;
+    const scrolls = (v: string) => v === 'auto' || v === 'scroll' || v === 'overlay';
+    let node: Node | null = this.parentNode;
+    while (node) {
+      if (node.nodeType === 11) {
+        node = (node as ShadowRoot).host ?? null;
+        continue;
+      }
+      if (node.nodeType !== 1) break;
+      const el = node as Element;
+      if (el === doc.body || el === doc.documentElement) break;
+      const cs = win.getComputedStyle(el);
+      if (
+        (scrolls(cs.overflowY) && el.scrollHeight > el.clientHeight) ||
+        (scrolls(cs.overflowX) && el.scrollWidth > el.clientWidth)
+      ) {
+        return true;
+      }
+      node = el.parentNode;
+    }
+    // The viewport scrolls unless <html> (or <body>, propagated from a visible <html>) blocks it
+    const page = doc.scrollingElement ?? doc.documentElement;
+    const html = win.getComputedStyle(doc.documentElement);
+    const body = doc.body ? win.getComputedStyle(doc.body) : null;
+    const blocked = (axis: 'overflowX' | 'overflowY') => {
+      const h = html[axis];
+      if (h === 'hidden' || h === 'clip') return true;
+      const b = body?.[axis] ?? 'visible';
+      return h === 'visible' && (b === 'hidden' || b === 'clip');
+    };
+    return (
+      (!blocked('overflowY') && page.scrollHeight > page.clientHeight) ||
+      (!blocked('overflowX') && page.scrollWidth > page.clientWidth)
+    );
+  }
+
+  /**
+   * In fill, an overflowing `.root` is a scroller the stage's arrow keys do not scroll: make it a
+   * Tab stop (WCAG 2.1.1) while it overflows. The tab stop stays while it has focus (removing it
+   * would drop focus to <body>) and goes at its blur. Nothing changes in `auto`.
+   */
+  #ensureScrollerReachable(el: HTMLElement, label: string): void {
+    const overflows =
+      this.#state.layout === 'fill' &&
+      this.isConnected &&
+      (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth);
+    if (overflows) {
+      if (!el.hasAttribute('tabindex')) {
+        el.setAttribute('tabindex', '0');
+        this.#rootTabindexAdded = true;
+      }
+      if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby')) el.setAttribute('aria-label', label);
+      return;
+    }
+    if (!this.#rootTabindexAdded) return;
+    if (this.#getActiveElement() === el) {
+      el.addEventListener('blur', this.#handleRootBlur, { once: true });
+      return;
+    }
+    el.removeAttribute('tabindex');
+    this.#rootTabindexAdded = false;
+  }
+
+  readonly #handleRootBlur = (): void => {
+    this.#ensureScrollerReachable(this.#rootEl, this.#state.accessibleLabel);
+  };
 
   /**
    * After any camera re-centering, verify the focused handle's FINAL rectangle against the
@@ -4183,11 +4507,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
    */
   #revealFocusedWarpHandleInPage(corner: WarpCornerKey): void {
     const handle = this.#shadow.querySelector<HTMLElement>(`.warp-handle[data-corner="${corner}"]`);
-    if (!handle || this.#shadow.activeElement !== handle || handle.hidden) return;
+    if (!handle || this.#getActiveElement() !== handle || handle.hidden) return;
     const win = this.ownerDocument.defaultView;
     if (!win) return;
     const bar = this.#shadow.querySelector<HTMLElement>('[data-ref="stage-floating-controls"]');
-    const scroller = this.#findScrollContainer();
+    // In fill the handle is clipped by every scroller around it (`.root`, then each ancestor)
+    const scrollers = this.#state.layout === 'fill' ? this.#scrollContainers(true) : this.#scrollContainers(false);
     /**
      * 'partial': clipped or partly covered; 'full': less than a quarter of the handle shows (a
      * sliver beside the sticky bar or a scroll container's edge cannot be seen or aimed at)
@@ -4202,7 +4527,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       let bottom = Math.min(r.bottom, vh);
       let left = Math.max(r.left, 0);
       let right = Math.min(r.right, vw);
-      if (scroller) {
+      for (const scroller of scrollers) {
         const c = scroller.getBoundingClientRect();
         top = Math.max(top, c.top);
         bottom = Math.min(bottom, c.bottom);
@@ -4225,10 +4550,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     // visible handle stays focusable, matching the renderer's Tab-order rule.
     const tooHidden = (): boolean => {
       const o = obscured();
-      return inspectorAvailable(this.#state) ? o !== 'none' : o === 'full';
+      return this.#inspectorVisiblyAvailable() ? o !== 'none' : o === 'full';
     };
     const reveal = (): void => {
-      if (this.#shadow.activeElement !== handle || handle.hidden || !tooHidden()) return;
+      if (this.#getActiveElement() !== handle || handle.hidden || !tooHidden()) return;
       try {
         handle.scrollIntoView({ block: 'center', inline: 'center' });
       } catch {
@@ -4249,7 +4574,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
    */
   #moveFocusOffUnreachableWarpHandle(corner: WarpCornerKey, announce: boolean): void {
     this.#state.selectedWarpCorner = corner;
-    if (inspectorAvailable(this.#state)) {
+    if (this.#inspectorVisiblyAvailable()) {
       this.#state.inspectorOpen = true;
       this.#render();
       this.#toolbar.focusWarpXInput();
@@ -5037,6 +5362,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
     }
     const hadFocus = this.#hasFocusInside();
     this.#toolbar.syncLayoutPanels(this.#state);
+    // Zoom leaving Fit re-checks whether anything around a fill comparison can scroll
+    if (st.layout === 'fill' && !st.isFit && this.#renderedFit) {
+      this.#ancestorCanScroll = this.#computeAncestorCanScroll();
+    }
+    this.#renderedFit = st.isFit;
+    this.#renderer.setFitBarSuppressed(this.#fitBarSuppressed());
     this.#renderer.render(this.#state);
     // After layout: any change that affects the measured raster (e.g. zoom/resize changing the
     // display scale of a vector pair) must invalidate a settled Difference result (WCAG 1.1.1)
@@ -5049,6 +5380,19 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#guardFocusedWarpHandle();
     this.#repairFocus(hadFocus);
     this.#checkDiffInputs();
+    this.#ensureScrollerReachable(this.#rootEl, st.accessibleLabel);
+    this.#regionHost.syncAfterRender(st.theme === 'auto' ? null : st.theme, st.accessibleLabel);
+    // A detached inspector has no toolbar dot: a user action there that flips whether transforms
+    // apply is announced (the inspector-summary line shows it), never per edit
+    const transformed = hasActiveTransforms(st);
+    if (transformed !== this.#transformed) {
+      this.#transformed = transformed;
+      const active = this.#getActiveElement();
+      if (st.inspectorDetached && active && active.getRootNode() !== this.#shadow) {
+        this.#announceExtra = transformed ? 'Transforms applied' : 'No transforms applied';
+        if (this.#announceTimer === null) this.#announce('');
+      }
+    }
   }
 
   #announce(message: string): void {
@@ -5064,7 +5408,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#liveAnnouncer.textContent = '';
       this.#announceSetTimer = setTimeout(() => {
         this.#announceSetTimer = null;
-        this.#liveAnnouncer.textContent = message;
+        this.#liveAnnouncer.textContent = this.#announceExtra ? [message, this.#announceExtra].filter(Boolean).join('. ') : message;
+        this.#announceExtra = '';
       }, 30);
     }, ANNOUNCE_DEBOUNCE_MS);
   }

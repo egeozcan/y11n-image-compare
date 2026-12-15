@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>dist protocol fixture</title>
+    <!--
+      The built entries loaded as two separate module scripts (no shared chunk): the panel finds
+      its comparison only through the Symbol.for protocol. Used by dist-protocol.spec.ts after a build.
+    -->
+  </head>
+  <body>
+    <header id="header"><y11n-compare-panel for="cmp" region="toolbar"></y11n-compare-panel></header>
+    <y11n-image-compare id="cmp" label="Dist comparison"></y11n-image-compare>
+    <footer id="footer"><y11n-compare-panel for="cmp" region="status"></y11n-compare-panel></footer>
+    <script type="module" src="/dist/index.js"></script>
+    <script type="module" src="/dist/panel.js"></script>
+  </body>
+</html>

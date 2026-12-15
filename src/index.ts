@@ -45,10 +45,15 @@ export type {
   ImageLoadStatus,
   ImageOffset,
   ImagePlacement,
+  InspectorPlacement,
+  LayoutMode,
   OffsetFieldError,
   OnionScope,
+  PanelRegion,
+  PanelWarningDetail,
   Point2D,
   Quad,
+  RegionsChangeDetail,
   ResolvedImage,
   SelectionChangeDetail,
   ThemeMode,
@@ -92,5 +97,7 @@ declare global {
   interface HTMLElementEventMap {
     'y11n-diff-change': CustomEvent<import('./types').DiffChangeDetail>;
     'y11n-selection-change': CustomEvent<import('./types').SelectionChangeDetail>;
+    'y11n-regions-change': CustomEvent<import('./types').RegionsChangeDetail>;
+    'y11n-panel-warning': CustomEvent<import('./types').PanelWarningDetail>;
   }
 }

@@ -1,0 +1,7 @@
+{
+  "//": "Classic Node resolution (no `exports`): `y11n-image-compare/panel` resolves through `typesVersions`. check-dist links the package into node_modules here for it.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "moduleResolution": "node10"
+  }
+}

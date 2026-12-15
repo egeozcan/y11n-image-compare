@@ -23,6 +23,18 @@ export type AnchorPoint =
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 
+/** `layout` attribute: `auto` sizes to content, `fill` fills the box the container gives it */
+export type LayoutMode = 'auto' | 'fill';
+
+/**
+ * `inspector-placement` attribute: `auto` docks Transform & Align at the inline end on wide
+ * containers (≥ 860px) and stacks it below the stage otherwise; `end` / `start` dock it at that side
+ * from 520px; `bottom` always stacks it
+ */
+export type InspectorPlacement = 'auto' | 'end' | 'start' | 'bottom';
+
+export type { PanelRegion, PanelWarningDetail, RegionsChangeDetail } from './component/panel-protocol';
+
 /**
  * Optional features an author can turn off with a `no-<feature>` attribute (or all at once with
  * `barebones`). Turning a feature off removes its UI and its pointer/keyboard input; the matching
@@ -185,6 +197,8 @@ export interface CompareState {
   fitReference: FitReference;
   anchor: AnchorPoint;
   theme: ThemeMode;
+  /** `layout` attribute (optional so existing state literals keep compiling; absent = `auto`) */
+  layout?: LayoutMode;
   accessibleLabel: string;
   diffDescription: string;
   diffDescriptions: Record<string, string>;
@@ -237,6 +251,11 @@ export interface CompareState {
   wheelToZoom: boolean;
   shortcutsEnabled: boolean;
   inspectorOpen: boolean;
+  /**
+   * @internal Not part of the public API: Transform & Align is hosted by a `<y11n-compare-panel>`.
+   * Optional so existing state literals keep compiling; absent reads as `false`.
+   */
+  inspectorDetached?: boolean;
   animationsPlaying: boolean;
   hasAnimatedImages: boolean;
 
@@ -351,3 +370,7 @@ export const FEATURES: readonly CompareFeature[] = [
 ];
 
 export const VALID_THEMES: readonly ThemeMode[] = ['auto', 'light', 'dark'];
+
+export const VALID_LAYOUTS: readonly LayoutMode[] = ['auto', 'fill'];
+
+export const VALID_INSPECTOR_PLACEMENTS: readonly InspectorPlacement[] = ['auto', 'end', 'start', 'bottom'];

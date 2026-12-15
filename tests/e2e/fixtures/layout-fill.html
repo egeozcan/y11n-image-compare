@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>layout="fill" test shells</title>
+    <!--
+      E2E fixture for layout="fill". ?shell=grid (default): the comparison in a CSS grid cell
+      (minmax(0, 1fr)); ?shell=flex: in a flex column with flex: 1; ?shell=page: in a 60vh card on a
+      page that scrolls. The shell's size comes from --shell-w / --shell-h (set by the tests).
+    -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+      }
+      #shell {
+        inline-size: var(--shell-w, 800px);
+        block-size: var(--shell-h, 600px);
+      }
+      #shell[data-shell='grid'] {
+        display: grid;
+        grid-template-rows: minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
+      }
+      #shell[data-shell='flex'] {
+        display: flex;
+        flex-direction: column;
+      }
+      #shell[data-shell='flex'] > y11n-image-compare {
+        flex: 1;
+      }
+      #shell[data-shell='page'] {
+        block-size: auto;
+      }
+      #shell[data-shell='page'] > y11n-image-compare {
+        block-size: 60vh;
+      }
+      #spacer {
+        block-size: 2000px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="shell" data-shell="grid">
+      <y11n-image-compare id="cmp" layout="fill" label="Fill comparison"></y11n-image-compare>
+    </div>
+    <script type="module">
+      import '/src/index.ts';
+      const shell = new URLSearchParams(location.search).get('shell') ?? 'grid';
+      document.getElementById('shell').dataset.shell = shell;
+      if (shell === 'page') {
+        const spacer = document.createElement('div');
+        spacer.id = 'spacer';
+        document.body.append(spacer);
+      }
+    </script>
+  </body>
+</html>
