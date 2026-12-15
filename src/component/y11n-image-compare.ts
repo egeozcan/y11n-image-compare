@@ -45,6 +45,7 @@ import {
   isPairView,
   getImageOffset,
   getImageWarp,
+  hasActiveTransforms,
   isValidImageInput,
   nextImageGeneration,
   parseAnchor,
@@ -232,6 +233,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
   /** `isFit` at the last render, to notice zoom leaving Fit */
   #renderedFit = true;
   #announceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Appended to the next announcement (a transform flip in a detached inspector) */
+  #announceExtra = '';
+  /** Whether transforms applied at the last render */
+  #transformed = false;
   #announceSetTimer: ReturnType<typeof setTimeout> | null = null;
   #diffTimer: ReturnType<typeof setTimeout> | null = null;
   #requestedActiveIndex: number | undefined = undefined;
@@ -916,7 +921,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#pageResizeObserver?.disconnect();
     this.#pageResizeObserver = null;
     this.#pointer.resetInteractionState();
-    this.#toolbar.closeShortcutsDialog(false);
+    this.#toolbar.closeShortcutsDialogOnDisconnect();
     if (this.#announceTimer !== null) {
       clearTimeout(this.#announceTimer);
       this.#announceTimer = null;
@@ -3048,7 +3053,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (this.#state.mode !== mode) return;
     this.#dispatch('y11n-mode-change', { mode });
     if (selectionChanged) this.#emitSelectionChange();
-    this.#announce(`Mode switched to ${mode.replace('-', ' ')}`);
+    this.#announce(`Mode switched to ${mode.replace('-', ' ')}${this.#optionsElsewhere()}`);
   }
 
   #setBaseFromUser(index: number): void {
@@ -3981,6 +3986,26 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #toggleInspector(): void {
     this.#state.inspectorOpen = !this.#state.inspectorOpen;
     this.#render();
+    // Opened from a button in another shadow root (toolbar detached): no `aria-controls` can point
+    // at it, so say where it is
+    const inspector = this.#regionEls.inspector;
+    if (
+      this.#state.inspectorOpen &&
+      !this.#state.inspectorDetached &&
+      !inspector.hidden &&
+      this.#regionEls['view-controls'].getRootNode() !== this.#shadow
+    ) {
+      const beside = inspector.getBoundingClientRect().top < this.#stageShellEl.getBoundingClientRect().bottom - 1;
+      this.#announce(`Transform and Align opened ${beside ? 'beside' : 'below'} the image`);
+    }
+  }
+
+  /** Mode options detached into another root than the mode buttons: where to find them */
+  #optionsElsewhere(): string {
+    const bar = this.#regionEls.controls;
+    if (!this.#regionHost.isDetached('controls') || bar.hidden) return '';
+    if (bar.getRootNode() === this.#regionEls['mode-switcher'].getRootNode()) return '';
+    return `. Options in ${bar.getAttribute('aria-label') ?? 'Mode options'}.`;
   }
 
   #selectWarpTargetFromUser(idx: number): void {
@@ -5341,7 +5366,18 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#repairFocus(hadFocus);
     this.#checkDiffInputs();
     this.#ensureScrollerReachable(this.#rootEl, st.accessibleLabel);
-    this.#regionHost.syncAfterRender(st.theme === 'auto' ? null : st.theme);
+    this.#regionHost.syncAfterRender(st.theme === 'auto' ? null : st.theme, st.accessibleLabel);
+    // A detached inspector has no toolbar dot: a user action there that flips whether transforms
+    // apply is announced (the inspector-summary line shows it), never per edit
+    const transformed = hasActiveTransforms(st);
+    if (transformed !== this.#transformed) {
+      this.#transformed = transformed;
+      const active = this.#getActiveElement();
+      if (st.inspectorDetached && active && active.getRootNode() !== this.#shadow) {
+        this.#announceExtra = transformed ? 'Transforms applied' : 'No transforms applied';
+        if (this.#announceTimer === null) this.#announce('');
+      }
+    }
   }
 
   #announce(message: string): void {
@@ -5357,7 +5393,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#liveAnnouncer.textContent = '';
       this.#announceSetTimer = setTimeout(() => {
         this.#announceSetTimer = null;
-        this.#liveAnnouncer.textContent = message;
+        this.#liveAnnouncer.textContent = this.#announceExtra ? [message, this.#announceExtra].filter(Boolean).join('. ') : message;
+        this.#announceExtra = '';
       }, 30);
     }, ANNOUNCE_DEBOUNCE_MS);
   }

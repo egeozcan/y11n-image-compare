@@ -142,6 +142,8 @@ export class ToolbarController {
   private readonly inspectorBtn: HTMLButtonElement;
   private readonly helpBtn: HTMLButtonElement;
   private readonly transformDot: HTMLSpanElement;
+  /** One-line transform status at the top of a detached inspector (the dot goes with the toolbar) */
+  private readonly inspectorSummary: HTMLElement;
   private readonly inspectorEl: HTMLElement;
 
   private readonly modeBarEl: HTMLDivElement;
@@ -271,6 +273,7 @@ export class ToolbarController {
     this.inspectorBtn = shadow.querySelector('[data-action="toggle-inspector"]')!;
     this.helpBtn = shadow.querySelector('[data-action="open-help"]')!;
     this.transformDot = shadow.querySelector('[data-ref="transform-dot"]')!;
+    this.inspectorSummary = shadow.querySelector('[data-ref="inspector-summary"]')!;
     this.inspectorEl = shadow.querySelector('#y11n-inspector')!;
 
     this.modeBarEl = shadow.querySelector('[data-ref="mode-bar"]')!;
@@ -1024,6 +1027,20 @@ export class ToolbarController {
     }
   }
 
+  /**
+   * The comparison is leaving the document (or being moved by a framework) with Help open: Help
+   * closes without restoring focus, as in place, unless it was opened from a detached region whose
+   * panel is still on screen, where the user was
+   */
+  public closeShortcutsDialogOnDisconnect(): void {
+    const open = this.shortcutsDialog.hasAttribute('open') || this.fallbackModalCleanup !== null;
+    const invoker = open ? this.dialogInvoker : null;
+    this.closeShortcutsDialog(false);
+    if (invoker && invoker.getRootNode() !== this.shadow && invoker.isConnected && this.isVisiblyUsable(invoker)) {
+      invoker.focus();
+    }
+  }
+
   public closeShortcutsDialog(restoreFocus = true): void {
     if (!restoreFocus) {
       this.suppressDialogRestore = true;
@@ -1050,7 +1067,7 @@ export class ToolbarController {
       }
     } else {
       this.shortcutsDialog.removeAttribute('open');
-      if (restoreFocus && this.helpBtn.isConnected) {
+      if (restoreFocus && this.helpBtn.isConnected && this.isVisiblyUsable(this.helpBtn)) {
         this.helpBtn.focus();
       }
     }
@@ -1205,7 +1222,7 @@ export class ToolbarController {
         this.cb.onResetAllWarps();
         break;
       case 'quick-stretch':
-        if (this.cb.getActiveElement() === this.quickStretchBtn) {
+        if (this.cb.getActiveElement() === this.quickStretchBtn && this.isVisiblyUsable(this.inspectorBtn)) {
           this.inspectorBtn.focus();
         }
         this.cb.onFitChange('stretch');
@@ -1361,6 +1378,10 @@ export class ToolbarController {
     this.labelsBtn.setAttribute('aria-pressed', String(state.showLabels));
     this.inspectorBtn.setAttribute('aria-expanded', String(enabled && state.inspectorOpen));
     this.transformDot.hidden = !enabled || !hasActiveTransforms(state);
+    const detached = state.inspectorDetached === true;
+    if (this.inspectorSummary.hidden === detached) this.inspectorSummary.hidden = !detached;
+    const summary = hasActiveTransforms(state) ? 'Transforms applied' : 'No transforms applied';
+    if (detached && this.inspectorSummary.textContent !== summary) this.inspectorSummary.textContent = summary;
 
     this.syncLayoutPanels(state);
     this.syncSelectOptions(state);

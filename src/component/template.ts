@@ -541,6 +541,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
   ]);
 
   const inspector = h(doc, 'div', { id: 'y11n-inspector', class: 'inspector', part: 'inspector', role: 'region', 'aria-label': 'Transform and alignment settings', hidden: true }, [
+    // Only while detached: the toolbar's transform dot does not travel with the inspector
+    h(doc, 'p', { class: 'inspector-summary', part: 'inspector-summary', 'data-ref': 'inspector-summary', hidden: true }),
     fitFieldset,
     anchorFieldset,
     panFieldset,

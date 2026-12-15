@@ -2159,6 +2159,13 @@ ${FORCED_COLOR_TOKENS}  }
   border-bottom: 0;
 }
 
+:host([y11n-panel]) .inspector-summary {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--_text-muted);
+}
+
 :host([y11n-panel]) .inspector {
   width: auto;
   max-height: none;

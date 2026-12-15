@@ -39,6 +39,13 @@ export interface RegionHostCallbacks {
 
 type MovableParent = Node & { moveBefore?: (node: Node, child: Node | null) => void };
 
+/** Sets an attribute (`null` removes it), writing only when the value changes */
+function setAttr(el: Element, name: string, value: string | null): void {
+  if (el.getAttribute(name) === value) return;
+  if (value === null) el.removeAttribute(name);
+  else el.setAttribute(name, value);
+}
+
 /**
  * Moves a region node without losing focus or edits: `moveBefore` keeps focus (and fires no
  * events) where supported; elsewhere `insertBefore` drops it and the focused control is focused
@@ -105,7 +112,16 @@ export class RegionHost implements RegionHostProtocol {
   /** The target is connected (a disconnect counts only once it outlasts the current task) */
   #live = false;
   #theme: 'light' | 'dark' | null = null;
-  #idObserver: MutationObserver | null = null;
+  /** The comparison's accessible name, the prefix of detached regions' names */
+  #label = 'Image comparison';
+  /** Original `aria-label` of each region while it is detached (restored on release) */
+  readonly #names = new Map<PanelRegion, string | null>();
+  /**
+   * Watches the comparison's `id` (while `for` panels claim a region) and, while a region is
+   * detached, `dir` / `lang` in its tree scope
+   */
+  #observer: MutationObserver | null = null;
+  #observing: Node | boolean = false;
   #recheckQueued = false;
 
   constructor(el: HTMLElement, mainRoot: ShadowRoot, cb: RegionHostCallbacks) {
@@ -120,7 +136,7 @@ export class RegionHost implements RegionHostProtocol {
     const queue = this.#queue(client.region);
     if (queue.includes(client)) return;
     queue.push(client);
-    this.#syncIdObserver();
+    this.#syncObserver();
     if (!this.#live || client.element.ownerDocument !== this.#el.ownerDocument) {
       client.update({ attached: false, empty: false, theme: null });
       return;
@@ -142,7 +158,7 @@ export class RegionHost implements RegionHostProtocol {
     const i = queue ? queue.indexOf(client) : -1;
     if (!queue || i < 0) return;
     queue.splice(i, 1);
-    this.#syncIdObserver();
+    this.#syncObserver();
     if (this.#holders.get(client.region) !== client) return;
     this.#holders.delete(client.region);
     const next = this.#live ? queue.find((c) => c.element.ownerDocument === this.#el.ownerDocument) : undefined;
@@ -171,13 +187,19 @@ export class RegionHost implements RegionHostProtocol {
     return this.#holders.has(region);
   }
 
-  /** End of every render: pushes emptiness and theme to the panels holding a region */
-  syncAfterRender(theme: 'light' | 'dark' | null): void {
+  /**
+   * End of every render: pushes emptiness and theme to the panels holding a region. Region names
+   * are rewritten only when the label changed (never on ordinary renders: no re-announcement).
+   */
+  syncAfterRender(theme: 'light' | 'dark' | null, label: string): void {
     this.#theme = theme;
-    for (const [region, client] of this.#holders) {
-      client.update({ attached: true, empty: this.#isEmpty(region), theme });
+    if (label !== this.#label) {
+      this.#label = label;
+      for (const region of this.#holders.keys()) this.#name(region, true);
     }
+    this.#push();
   }
+
 
   connected(): void {
     this.#live = true;
@@ -190,6 +212,9 @@ export class RegionHost implements RegionHostProtocol {
       changed = true;
     }
     if (changed) this.#changed();
+    // Moved within the task with regions kept: the tree scope (and so dir / lang) may differ
+    this.#syncObserver();
+    this.#mirror();
     // `for` panels may resolve elsewhere now (the comparison may have moved to another scope)
     this.#queueRecheck(true);
     const scope = this.#el.getRootNode() as Node & { [PANEL_SCOPE_COUNT_KEY]?: number };
@@ -233,7 +258,7 @@ export class RegionHost implements RegionHostProtocol {
         client.update({ attached: false, empty: false, theme: null });
       }
     }
-    this.#syncIdObserver();
+    this.#syncObserver();
     if (changed) this.#changed();
     for (const client of stale) client.recheck();
   }
@@ -264,6 +289,8 @@ export class RegionHost implements RegionHostProtocol {
     this.#holders.set(region, client);
     this.#cb.attachStyles(client.root);
     this.#cb.addRoot(client.root);
+    this.#name(region, true);
+    this.#mirror();
     // Emptiness is known before the panel shows: never momentarily attached-but-empty and visible
     client.update({ attached: true, empty: this.#isEmpty(region), theme: this.#theme });
     if (region !== 'inspector' && !this.#placeholders.has(region) && node.parentNode) {
@@ -276,6 +303,7 @@ export class RegionHost implements RegionHostProtocol {
 
   #sendHome(region: PanelRegion): void {
     const node = this.#cb.getRegionElement(region);
+    this.#name(region, false);
     if (region === 'inspector') {
       const active = this.#cb.getActiveElement();
       this.#cb.onInspectorReturning(active !== null && node.contains(active));
@@ -298,7 +326,50 @@ export class RegionHost implements RegionHostProtocol {
     return this.#cb.getRegionElement(region).hidden;
   }
 
+  #push(): void {
+    for (const [region, client] of this.#holders) {
+      client.update({ attached: true, empty: this.#isEmpty(region), theme: this.#theme });
+    }
+  }
+
+  /**
+   * Only the outermost detached element is named after its comparison
+   * ("Homepage redesign: Mode options"); the status bar, unnamed in place, becomes a named group
+   */
+  #name(region: PanelRegion, detached: boolean): void {
+    const node = this.#cb.getRegionElement(region);
+    const status = region === 'status-bar';
+    if (detached) {
+      if (!this.#names.has(region)) this.#names.set(region, node.getAttribute('aria-label'));
+      setAttr(node, 'aria-label', `${this.#label}: ${this.#names.get(region) ?? 'Status'}`);
+      if (status) setAttr(node, 'role', 'group');
+    } else if (this.#names.has(region)) {
+      setAttr(node, 'aria-label', this.#names.get(region)!);
+      this.#names.delete(region);
+      if (status) node.removeAttribute('role');
+    }
+  }
+
+  /** Panel frames take the comparison's direction and language, not those of where they sit */
+  #mirror(): void {
+    if (this.#holders.size === 0) return;
+    const dir = this.#el.ownerDocument.defaultView?.getComputedStyle(this.#el).direction || null;
+    let lang: string | null = null;
+    for (let n: Node | null = this.#el; n && lang === null; n = n.parentNode ?? (n as ShadowRoot).host ?? null) {
+      if (n.nodeType === 1) lang = (n as Element).getAttribute('lang');
+    }
+    for (const client of this.#holders.values()) {
+      setAttr(client.frame, 'dir', dir);
+      setAttr(client.frame, 'lang', lang);
+    }
+  }
+
   #changed(): void {
+    // IDREFs cannot cross shadow roots: Transform & Align controls the inspector only in one root
+    const button = this.#cb.getRegionElement('view-controls').querySelector('[data-action="toggle-inspector"]');
+    const together = !this.#holders.has('inspector') && !this.#holders.has('toolbar') && !this.#holders.has('view-controls');
+    if (button) setAttr(button, 'aria-controls', together ? 'y11n-inspector' : null);
+    this.#syncObserver();
     this.#cb.onRegionsChanged(this.detachedRegions);
   }
 
@@ -319,15 +390,24 @@ export class RegionHost implements RegionHostProtocol {
     });
   }
 
-  /** Watches the comparison's `id` only while `for`-resolved panels claim a region */
-  #syncIdObserver(): void {
-    const needed = [...this.#queues.values()].some((q) => q.some((c) => c.viaFor));
-    if (needed && !this.#idObserver && typeof MutationObserver !== 'undefined') {
-      this.#idObserver = new MutationObserver(() => this.#queueRecheck(true));
-      this.#idObserver.observe(this.#el, { attributes: true, attributeFilter: ['id'] });
-    } else if (!needed && this.#idObserver) {
-      this.#idObserver.disconnect();
-      this.#idObserver = null;
-    }
+  /**
+   * One observer, only while needed: the comparison's `id` while `for` panels claim a region;
+   * `dir` / `lang` anywhere in its tree scope while a region is detached
+   */
+  #syncObserver(): void {
+    const viaFor = [...this.#queues.values()].some((q) => q.some((c) => c.viaFor));
+    const want: Node | boolean = this.#holders.size > 0 ? this.#el.getRootNode() : viaFor;
+    if (want === this.#observing) return;
+    this.#observer?.disconnect();
+    this.#observer = null;
+    this.#observing = want;
+    if (!want || typeof MutationObserver === 'undefined') return;
+    this.#observer = new MutationObserver((records) => {
+      const names = new Set(records.map((r) => r.attributeName));
+      if (names.has('id')) this.#queueRecheck(true);
+      if (names.has('dir') || names.has('lang')) this.#mirror();
+    });
+    this.#observer.observe(this.#el, { attributeFilter: ['id'] });
+    if (want !== true) this.#observer.observe(want, { subtree: true, attributeFilter: ['dir', 'lang'] });
   }
 }
