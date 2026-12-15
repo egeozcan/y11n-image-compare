@@ -19,5 +19,14 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["src", "tests", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"]
+  "include": [
+    "src",
+    "tests",
+    "vite.config.ts",
+    "vite.panel.config.ts",
+    "vite.lib-shared.ts",
+    "vitest.config.ts",
+    "playwright.config.ts"
+  ],
+  "exclude": ["tests/types-consumer"]
 }

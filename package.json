@@ -34,6 +34,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./panel": {
+      "types": "./dist/panel.d.ts",
+      "import": "./dist/panel.js"
     }
   },
   "files": [
@@ -43,16 +47,18 @@
   ],
   "sideEffects": [
     "./dist/index.js",
-    "./src/index.ts"
+    "./dist/panel.js",
+    "./src/index.ts",
+    "./src/panel.ts"
   ],
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && vite build --config vite.panel.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "check": "pnpm typecheck && pnpm test && pnpm build",
+    "check": "pnpm typecheck && pnpm test && pnpm build && node scripts/check-dist.mjs && node scripts/check-size.mjs",
     "build:site": "vite build --config vite.site.config.ts",
     "prepublishOnly": "pnpm check"
   },
