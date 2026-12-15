@@ -58,6 +58,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:leak": "playwright test -c playwright.leak.config.ts",
     "check": "pnpm typecheck && pnpm test && pnpm build && node scripts/check-dist.mjs && node scripts/check-size.mjs",
     "build:site": "vite build --config vite.site.config.ts",
     "prepublishOnly": "pnpm check"

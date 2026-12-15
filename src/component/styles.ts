@@ -2159,6 +2159,15 @@ ${FORCED_COLOR_TOKENS}  }
   border-bottom: 0;
 }
 
+/*
+ * A region in a panel contains its own absolutely positioned descendants (visually hidden label
+ * text): Chromium's moveBefore() crashed the renderer moving a subtree whose absolute descendants
+ * had their containing block outside it (a panel before its comparison, region returning home).
+ */
+:host([y11n-panel]) .root.panel > * {
+  position: relative;
+}
+
 :host([y11n-panel]) .inspector-summary {
   grid-column: 1 / -1;
   margin: 0;
