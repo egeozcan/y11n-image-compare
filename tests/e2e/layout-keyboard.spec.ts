@@ -48,7 +48,7 @@ for (const [w, h, layout] of [
     await tabUntil(page, is('p-hdr-toolbar', 'Fade'));
     await page.keyboard.press('Enter');
     await expect.poll(() => prop(page, 'mode')).toBe('fade');
-    expect(await announced(page)).toContain('Mode switched to fade. Options in Homepage redesign: Mode options.');
+    expect(await announced(page)).toContain('Mode switched to Fade. Options in Homepage redesign: Mode options.');
 
     // Mode options (sidebar / sheet): the pickers, then the Fade slider
     const pickers = await tabUntil(page, (s) => s.zone === controls && s.id === 'y11n-fade-slider');
@@ -76,6 +76,10 @@ for (const [w, h, layout] of [
 
     // Transform & Align (detached: reached by Tab in DOM order, no toolbar button)
     await expect(page.locator('#p-hdr-toolbar [data-action="toggle-inspector"]')).toBeHidden();
+    // Anchor only applies outside Stretch/Warp, so switch Sizing back to Contain first
+    await tabUntil(page, is(inspector, 'Contain'));
+    await page.keyboard.press('Enter');
+    await expect.poll(() => prop(page, 'fit')).toBe('contain');
     await tabUntil(page, is(inspector, 'Align top left'));
     await page.keyboard.press('Enter');
     await expect.poll(() => prop(page, 'anchor')).toBe('top-left');

@@ -89,7 +89,7 @@ export const PRESET_TWO_IMAGES: CompareImageInput[] = [
       title: 'Design Revision B',
       subtitle: 'Shifted target circle and wider progress bar',
       bgA: '#1e293b',
-      bgB: '#1e1b4b',
+      bgB: '#0f172a',
       accent: '#f472b6',
       circleX: 600,
       circleY: 345,

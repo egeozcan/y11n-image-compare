@@ -134,6 +134,7 @@ export class StageRenderer {
   private readonly emptyState: HTMLDivElement;
   private readonly sbsGrid: HTMLDivElement;
   private readonly overlayCanvas: HTMLDivElement;
+  private readonly stageLoading: HTMLDivElement;
   private readonly stageBadge: HTMLDivElement;
   private readonly stageFloatingControls: HTMLDivElement;
   private readonly warpOverlay: HTMLDivElement;
@@ -192,6 +193,7 @@ export class StageRenderer {
     this.emptyState = shadow.querySelector('[data-ref="empty-state"]')!;
     this.sbsGrid = shadow.querySelector('[data-ref="sbs-grid"]')!;
     this.overlayCanvas = shadow.querySelector('[data-ref="overlay-canvas"]')!;
+    this.stageLoading = shadow.querySelector('[data-ref="stage-loading"]')!;
     this.stageBadge = shadow.querySelector('[data-ref="stage-badge"]')!;
     this.stageFloatingControls = shadow.querySelector('[data-ref="stage-floating-controls"]')!;
     this.warpOverlay = shadow.querySelector('[data-ref="warp-overlay"]')!;
@@ -237,7 +239,7 @@ export class StageRenderer {
     this.corsNoticeText = corsMsg;
     corsMsg.style.margin = '0';
     corsMsg.textContent =
-      'Difference mode is unavailable for cross-origin images without CORS or an author-provided diffDescription / diffDescriptions text alternative.';
+      'Difference view is unavailable for cross-origin images without CORS access or a text description (diffDescription).';
     const sbsBtn = document.createElement('button');
     this.corsSwitchBtn = sbsBtn;
     sbsBtn.type = 'button';
@@ -277,6 +279,10 @@ export class StageRenderer {
 
   public getWipeRange(): HTMLInputElement {
     return this.wipeRange;
+  }
+
+  public getWipeDivider(): HTMLDivElement {
+    return this.wipeDivider;
   }
 
   public getWipeHandle(): HTMLDivElement {
@@ -656,6 +662,7 @@ export class StageRenderer {
       this.renderEmptyState(state);
       this.hideSafely(this.sbsGrid);
       this.hideSafely(this.overlayCanvas);
+      this.stageLoading.hidden = true;
       this.stageBadge.hidden = true;
       this.hideSafely(this.warpOverlay);
       this.hideWipeUi();
@@ -688,6 +695,7 @@ export class StageRenderer {
     if (state.mode === 'side-by-side') {
       this.sbsGrid.hidden = false;
       this.hideSafely(this.overlayCanvas);
+      this.stageLoading.hidden = true;
       this.stageBadge.hidden = true;
       this.hideWipeUi();
       this.diffStageLegend.hidden = true;
@@ -1183,14 +1191,17 @@ export class StageRenderer {
 
       pane.headerName.textContent = image.label;
       pane.headerName.title = image.label;
+      const animPausedSuffix = image.animated === true && isAnimationFrozen(image, state) ? ' · Paused' : '';
       pane.headerDims.textContent =
         image.status === 'loaded'
-          ? `${image.naturalWidth}×${image.naturalHeight}`
+          ? `${image.naturalWidth}×${image.naturalHeight}${animPausedSuffix}`
           : image.status === 'error'
             ? 'Error'
             : 'Loading…';
 
       const isBase = i === state.activeIndex;
+      pane.root.classList.toggle('is-base-pane', isBase);
+      pane.root.classList.toggle('is-warp-target', state.fit === 'warp' && i === state.warpTargetIndex);
       const btnText = isBase ? 'Base (A)' : 'Set Base';
       pane.setBaseBtn.textContent = btnText;
       pane.setBaseBtn.setAttribute('aria-pressed', String(isBase));
@@ -1339,10 +1350,10 @@ export class StageRenderer {
         // Terminal failure text belongs on the stage too (no-controls removes the options bar)
         this.corsNoticeText.textContent =
           state.diffReadbackState === 'failed'
-            ? `Difference could not read this pair's pixels in this browser.${
-                isFeatureOn(state, 'controls') ? ' Use Measure again to retry,' : ''
-              } Provide a diffDescription text alternative to show the map without measuring.`
-            : 'Difference mode is unavailable for cross-origin images without CORS or an author-provided diffDescription / diffDescriptions text alternative.';
+            ? `Difference view could not read this pair's pixels in this browser.${
+                isFeatureOn(state, 'controls') ? ' Try Measure again, or switch to another view.' : ''
+              }`
+            : 'Difference view is unavailable for cross-origin images without CORS access or a text description (diffDescription).';
         // Offer the way out only when the user may switch modes and `modes` allows Side-by-Side
         const canSwitch =
           state.allowedModes.includes('side-by-side') &&
@@ -1396,6 +1407,7 @@ export class StageRenderer {
         diffCompare?: boolean;
         tintBase?: boolean;
         tintCompare?: boolean;
+        tintLayerOrder?: number;
         fadeLayer?: boolean;
         onionAdditive?: boolean;
       }
@@ -1459,10 +1471,11 @@ export class StageRenderer {
             onionAdditive: true,
           });
           validOverlays.forEach((imgIdx, orderIdx) => {
+            const overlaySlot = imgIdx < state.activeIndex ? imgIdx : imgIdx - 1;
             opacities.set(imgIdx, weights.overlayOpacities[imgIdx] ?? 0);
             zOrders.set(imgIdx, orderIdx + 2);
             classes.set(imgIdx, {
-              tintCompare: state.onionTint,
+              tintLayerOrder: state.onionTint ? overlaySlot % 5 : undefined,
               onionAdditive: true,
             });
           });
@@ -1474,10 +1487,11 @@ export class StageRenderer {
           }
           const normalized = computeOnionAllLayerOpacities(validOverlays, state.onionOpacity);
           validOverlays.forEach((imgIdx, orderIdx) => {
+            const overlaySlot = imgIdx < state.activeIndex ? imgIdx : imgIdx - 1;
             opacities.set(imgIdx, normalized[imgIdx] ?? 0);
             zOrders.set(imgIdx, orderIdx + 2);
             if (state.onionTint) {
-              classes.set(imgIdx, { tintCompare: true });
+              classes.set(imgIdx, { tintLayerOrder: overlaySlot % 5 });
             }
           });
         }
@@ -1503,6 +1517,7 @@ export class StageRenderer {
 
     const failedVisibleIndices: number[] = [...failedCheckedOnionIndices];
     let validVisibleCount = 0;
+    let anyLoadingVisible = false;
     // Wipe: complementary clips in viewport space, so transparent Compare pixels never reveal Base.
     // The divider is converted into reference-frame coordinates on every render (camera changes
     // move the images under a divider that stays put).
@@ -1532,6 +1547,7 @@ export class StageRenderer {
             failedVisibleIndices.push(i);
           }
         } else {
+          if (image.status === 'loading') anyLoadingVisible = true;
           validVisibleCount++;
         }
       }
@@ -1582,11 +1598,21 @@ export class StageRenderer {
       rec.layer.style.opacity = String(opacity);
       rec.layer.style.zIndex = isDiff ? '1' : String(zOrders.get(i) ?? 1);
 
-      rec.layer.classList.remove('is-diff-compare');
+      rec.layer.classList.remove(
+        'is-diff-compare',
+        'is-tint-layer-0',
+        'is-tint-layer-1',
+        'is-tint-layer-2',
+        'is-tint-layer-3',
+        'is-tint-layer-4',
+      );
       rec.layer.classList.toggle('is-fade-layer', Boolean(cls?.fadeLayer));
       rec.layer.classList.toggle('is-onion-additive', Boolean(cls?.onionAdditive));
       rec.layer.classList.toggle('is-tint-base', Boolean(cls?.tintBase));
       rec.layer.classList.toggle('is-tint-compare', Boolean(cls?.tintCompare));
+      if (cls?.tintLayerOrder !== undefined) {
+        rec.layer.classList.add(`is-tint-layer-${cls.tintLayerOrder}`);
+      }
 
       const imgW = image.naturalWidth || ref.width;
       const imgH = image.naturalHeight || ref.height;
@@ -1607,9 +1633,10 @@ export class StageRenderer {
 
     // Render non-blocking per-image error banner for contributing failures only
     this.contributingFailedIndices = failedVisibleIndices;
+    this.stageLoading.hidden = !anyLoadingVisible || diffVis.showCorsNotice;
     this.renderOverlayErrors(state, failedVisibleIndices, validVisibleCount);
     this.renderStageBadge(state);
-    this.renderWipeUi(state);
+    this.renderWipeUi(state, failedVisibleIndices.length > 0 && validVisibleCount === 0, origin.y);
     this.renderDiffStageLegend(state, diffVis.hideCameraVisual);
   }
 
@@ -1631,7 +1658,7 @@ export class StageRenderer {
     this.hideSafely(this.wipeUi);
   }
 
-  private renderWipeUi(state: CompareState): void {
+  private renderWipeUi(state: CompareState, allFailed = false, imageTopY = 0): void {
     if (state.mode !== 'wipe') {
       this.hideWipeUi();
       return;
@@ -1690,6 +1717,7 @@ export class StageRenderer {
       this.wipeFocusDisplacedTo = this.callbacks.getActiveElement();
     }
     this.wipeRange.disabled = unready;
+    this.wipeUi.classList.toggle('is-wipe-disabled', unready);
     if (failed) {
       const names = [base, compare].filter((img) => img?.status === 'error').map((img) => img!.label);
       this.wipeRange.setAttribute('aria-description', `Unavailable: failed to load ${names.join(' and ')}.`);
@@ -1697,14 +1725,29 @@ export class StageRenderer {
       this.wipeRange.setAttribute('aria-description', 'Unavailable while the images load.');
     }
 
-    const showLabels = state.showLabels && isFeatureOn(state, 'labels');
+    const showLabels = state.showLabels && isFeatureOn(state, 'labels') && !allFailed;
     const leftWidth = x;
     const rightWidth = vp.width - x;
-    // Hidden when its side is narrower than about one character (plus padding)
-    this.wipeLabelBase.hidden = !showLabels || !base || leftWidth < 32;
-    this.wipeLabelCompare.hidden = !showLabels || !compare || rightWidth < 32;
-    this.wipeLabelBase.textContent = base ? `Base: ${base.label}` : '';
-    this.wipeLabelCompare.textContent = compare ? `Compare: ${compare.label}` : '';
+    const labelTop = Math.max(8, Math.min(Math.max(8, vp.height - 40), Math.round(imageTopY) + 8));
+    // Hidden when its side is too narrow for a clean single-letter badge without ellipsis
+    this.wipeLabelBase.hidden = !showLabels || !base || leftWidth < 48;
+    this.wipeLabelCompare.hidden = !showLabels || !compare || rightWidth < 48;
+    this.wipeLabelBase.textContent = base
+      ? leftWidth < 72
+        ? 'A'
+        : leftWidth < 110
+          ? base.label
+          : `Base: ${base.label}`
+      : '';
+    this.wipeLabelCompare.textContent = compare
+      ? rightWidth < 72
+        ? 'B'
+        : rightWidth < 110
+          ? compare.label
+          : `Compare: ${compare.label}`
+      : '';
+    this.wipeLabelBase.style.top = `${labelTop}px`;
+    this.wipeLabelCompare.style.top = `${labelTop}px`;
     this.wipeLabelBase.style.setProperty('--_side-width', `${leftWidth}px`);
     this.wipeLabelCompare.style.setProperty('--_side-width', `${rightWidth}px`);
   }
@@ -1792,13 +1835,26 @@ export class StageRenderer {
           : 'Blinking all images';
     } else if (state.mode === 'toggle') {
       const dims = base.status === 'loaded' ? ` · ${base.naturalWidth}×${base.naturalHeight}` : '';
-      this.stageBadge.textContent = `${state.activeIndex + 1}/${state.images.length} · ${base.label}${dims}`;
+      const paused = base.animated === true && isAnimationFrozen(base, state) ? ' · Paused' : '';
+      const roleTag =
+        state.toggleScope === 'pair' && state.images.length > 2
+          ? state.activeIndex === state.referenceIndex
+            ? 'Base (A) · '
+            : 'Compare (B) · '
+          : '';
+      this.stageBadge.textContent = `${roleTag}${state.activeIndex + 1}/${state.images.length} · ${base.label}${dims}${paused}`;
     } else if (state.mode === 'fade') {
       if (state.fadeScope === 'sequence' && state.images.length > 2) {
         const seq = computeFadeSequence(state.fade, state.images.length);
         const low = state.images[seq.lowerIndex]!;
         const high = state.images[seq.upperIndex]!;
-        this.stageBadge.textContent = `${low.label} → ${high.label} (${Math.round(state.fade)}%)`;
+        if (seq.upperOpacity === 0) {
+          this.stageBadge.textContent = `${seq.lowerIndex + 1}/${state.images.length} · ${low.label} (${Math.round(state.fade)}%)`;
+        } else if (seq.lowerOpacity === 0) {
+          this.stageBadge.textContent = `${seq.upperIndex + 1}/${state.images.length} · ${high.label} (${Math.round(state.fade)}%)`;
+        } else {
+          this.stageBadge.textContent = `${low.label} → ${high.label} (${Math.round(state.fade)}%)`;
+        }
       } else {
         this.stageBadge.textContent = `${base.label} ↔ ${compare?.label ?? ''} (${Math.round(state.fade)}%)`;
       }

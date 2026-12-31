@@ -243,25 +243,25 @@ describe('announcements across roots (§3.8)', () => {
     const wipeIn = (root: ParentNode) => root.querySelector<HTMLButtonElement>('[data-mode="wipe"]')!;
     fadeIn(cmp.shadowRoot!).click();
     flushAnnouncements();
-    expect(announcer(cmp).textContent).toBe('Mode switched to fade');
+    expect(announcer(cmp).textContent).toBe('Mode switched to Fade');
 
     // Controls detached, mode buttons in place: suffix with the real prefixed name
     const controls = panel('controls');
     wipeIn(cmp.shadowRoot!).click();
     flushAnnouncements();
-    expect(announcer(cmp).textContent).toBe('Mode switched to wipe. Options in Homepage redesign: Mode options.');
+    expect(announcer(cmp).textContent).toBe('Mode switched to Wipe. Options in Homepage redesign: Mode options.');
 
     // Mode buttons and the mode bar in different panels: still elsewhere
     const modes = panel('mode-switcher');
     fadeIn(modes.shadowRoot!).click();
     flushAnnouncements();
-    expect(announcer(cmp).textContent).toBe('Mode switched to fade. Options in Homepage redesign: Mode options.');
+    expect(announcer(cmp).textContent).toBe('Mode switched to Fade. Options in Homepage redesign: Mode options.');
 
     // Mode buttons detached, mode bar in place: the controls region is not detached, no suffix
     controls.inactive = true;
     wipeIn(modes.shadowRoot!).click();
     flushAnnouncements();
-    expect(announcer(cmp).textContent).toBe('Mode switched to wipe');
+    expect(announcer(cmp).textContent).toBe('Mode switched to Wipe');
   });
 
   it('the inspector summary shows only while detached; a flip from a user action there is announced, edits are not', () => {

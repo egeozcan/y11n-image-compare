@@ -73,7 +73,7 @@ for (const moveBefore of [true, false]) {
         wide.addEventListener('change', place);
         place();
       });
-      const button = page.locator('#wide-box y11n-compare-panel button').first();
+      const button = page.locator('#wide-box y11n-compare-panel button:visible').first();
       await expect(button).toBeVisible();
       await button.focus();
       const marked = await page.evaluate(() => {

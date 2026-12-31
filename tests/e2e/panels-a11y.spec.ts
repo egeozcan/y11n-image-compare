@@ -128,11 +128,11 @@ test.describe('announcements across roots', () => {
     await page.evaluate(() => document.getElementById('cmp')!.setAttribute('label', 'Homepage redesign'));
     await spyAnnouncer(page);
     await cmp(page).getByRole('button', { name: 'Fade' }).click();
-    expect(await announced(page)).toEqual(['Mode switched to fade']);
+    expect(await announced(page)).toEqual(['Mode switched to Fade']);
     await addPanel(page, 'sidebar', 'controls');
     await spyAnnouncer(page);
     await cmp(page).getByRole('button', { name: 'Wipe' }).click();
-    expect(await announced(page)).toEqual(['Mode switched to wipe. Options in Homepage redesign: Mode options.']);
+    expect(await announced(page)).toEqual(['Mode switched to Wipe. Options in Homepage redesign: Mode options.']);
     await expect(panel(page, 'controls').getByRole('group', { name: 'Homepage redesign: Mode options' })).toBeVisible();
   });
 });

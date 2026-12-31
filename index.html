@@ -14,6 +14,7 @@
         --page-border: #64748b;
         --page-surface: #ffffff;
         --page-focus-ring: #1d4ed8;
+        --page-accent-fg: #ffffff;
       }
 
       @media (prefers-color-scheme: dark) {
@@ -24,6 +25,7 @@
           --page-border: #82828c;
           --page-surface: #18181b;
           --page-focus-ring: #93c5fd;
+          --page-accent-fg: #09090b;
         }
       }
 
@@ -35,6 +37,7 @@
           --page-border: light-dark(#64748b, #82828c);
           --page-surface: light-dark(#ffffff, #18181b);
           --page-focus-ring: light-dark(#1d4ed8, #93c5fd);
+          --page-accent-fg: light-dark(#ffffff, #09090b);
         }
       }
 
@@ -46,6 +49,7 @@
           --page-border: ButtonBorder;
           --page-surface: Canvas;
           --page-focus-ring: Highlight;
+          --page-accent-fg: HighlightText;
         }
       }
 
@@ -108,6 +112,31 @@
         cursor: pointer;
       }
 
+      .demo-controls button:hover,
+      .demo-controls select:hover {
+        background: var(--page-bg);
+      }
+
+      .demo-controls button[aria-pressed="true"] {
+        background: var(--page-focus-ring);
+        color: var(--page-accent-fg);
+        border-color: var(--page-focus-ring);
+      }
+
+      @media (forced-colors: active) {
+        .demo-controls button[aria-pressed="true"] {
+          forced-color-adjust: none;
+          background: Highlight;
+          color: HighlightText;
+          border-color: Highlight;
+        }
+      }
+
+      .demo-controls.is-drag-over {
+        border-color: var(--page-focus-ring);
+        box-shadow: 0 0 0 2px var(--page-focus-ring);
+      }
+
       .demo-controls button:focus-visible,
       .demo-controls select:focus-visible,
       .demo-controls input:focus-visible {
@@ -124,8 +153,23 @@
         font-size: 0.875rem;
       }
 
+      .demo-config-grid {
+        display: grid;
+        gap: 0.75rem;
+        margin-top: 1rem;
+      }
+
+      @media (min-width: 760px) {
+        .demo-config-grid {
+          grid-template-columns: 1fr 1fr;
+        }
+        .demo-config-grid > .demo-features:first-child {
+          grid-column: 1 / -1;
+        }
+      }
+
       .demo-features {
-        margin: 0 0 1rem;
+        margin: 0;
         padding: 0.5rem 0.75rem 0.75rem;
         background: var(--page-surface);
         border: 1px solid var(--page-border);
@@ -253,20 +297,20 @@
     <header>
       <h1><code>&lt;y11n-image-compare&gt;</code> Playground</h1>
       <p class="subtitle">
-        Compare 2 to 6 images with Side-by-Side, Click-to-Toggle, Fade, Onion Skin, Difference,
-        synchronized zoom &amp; pan, 9-point anchoring, stretch, and 4-corner projective warp.
+        Compare 2 to 6 images with Side-by-Side, Click-to-Toggle (with Blink), Fade, Wipe, Onion Skin,
+        Difference, Swap, synchronized zoom &amp; pan, 9-point anchoring, stretch, and 4-corner projective warp.
       </p>
     </header>
 
     <main>
-      <section class="demo-controls" aria-label="Demo datasets and settings">
-        <button type="button" data-preset="two">2 Images</button>
-        <button type="button" data-preset="mismatched">3 Mismatched Sizes</button>
-        <button type="button" data-preset="six">6 Images</button>
-        <button type="button" data-preset="eight">8 Images (Clamped to 6)</button>
-        <button type="button" data-preset="broken">With Broken URL</button>
-        <button type="button" data-preset="one">1 Image (Min Notice)</button>
-        <button type="button" data-preset="empty">0 Images</button>
+      <section class="demo-controls" id="demo-controls" aria-label="Demo datasets and settings">
+        <button type="button" data-preset="two" aria-pressed="true">2 Images</button>
+        <button type="button" data-preset="mismatched" aria-pressed="false">3 Mismatched Sizes</button>
+        <button type="button" data-preset="six" aria-pressed="false">6 Images</button>
+        <button type="button" data-preset="eight" aria-pressed="false">8 Images (Clamped to 6)</button>
+        <button type="button" data-preset="broken" aria-pressed="false">With Broken URL</button>
+        <button type="button" data-preset="one" aria-pressed="false">1 Image (Min Notice)</button>
+        <button type="button" data-preset="empty" aria-pressed="false">0 Images</button>
 
         <span class="demo-field">
           <label for="demo-theme">Theme</label>
@@ -278,40 +322,10 @@
         </span>
 
         <span class="demo-field">
-          <label for="demo-file-upload">Upload 2–6 images</label>
+          <label for="demo-file-upload">Upload or drop 2–6 images</label>
           <input id="demo-file-upload" type="file" accept="image/*" multiple />
         </span>
       </section>
-
-      <fieldset class="demo-features">
-        <legend>Turn features off</legend>
-        <div class="demo-features-list">
-          <label><input type="checkbox" data-feature-attr="barebones" /><code>barebones</code></label>
-          <label><input type="checkbox" data-feature-attr="no-toolbar" /><code>no-toolbar</code></label>
-          <label><input type="checkbox" data-feature-attr="no-mode-switcher" /><code>no-mode-switcher</code></label>
-          <label><input type="checkbox" data-feature-attr="no-controls" /><code>no-controls</code></label>
-          <label><input type="checkbox" data-feature-attr="no-inspector" /><code>no-inspector</code></label>
-          <label><input type="checkbox" data-feature-attr="no-status-bar" /><code>no-status-bar</code></label>
-          <label><input type="checkbox" data-feature-attr="no-labels" /><code>no-labels</code></label>
-          <label><input type="checkbox" data-feature-attr="no-help" /><code>no-help</code></label>
-          <label><input type="checkbox" data-feature-attr="no-zoom" /><code>no-zoom</code></label>
-          <label><input type="checkbox" data-feature-attr="no-pan" /><code>no-pan</code></label>
-          <label><input type="checkbox" data-feature-attr="no-shortcuts" /><code>no-shortcuts</code></label>
-          <label><input type="checkbox" data-feature-attr="no-crosshair" /><code>no-crosshair</code></label>
-        </div>
-      </fieldset>
-
-      <fieldset class="demo-features">
-        <legend>Allowed modes (<code>modes</code>)</legend>
-        <div class="demo-features-list">
-          <label><input type="checkbox" data-allowed-mode="side-by-side" checked />Side-by-Side</label>
-          <label><input type="checkbox" data-allowed-mode="toggle" checked />Toggle</label>
-          <label><input type="checkbox" data-allowed-mode="fade" checked />Fade</label>
-          <label><input type="checkbox" data-allowed-mode="wipe" checked />Wipe</label>
-          <label><input type="checkbox" data-allowed-mode="onion-skin" checked />Onion Skin</label>
-          <label><input type="checkbox" data-allowed-mode="difference" checked />Difference</label>
-        </div>
-      </fieldset>
 
       <y11n-image-compare
         id="demo-compare"
@@ -329,13 +343,45 @@
         <span id="demo-diff-summary">null</span>
       </div>
 
-      <fieldset class="demo-features">
-        <legend>Options</legend>
-        <div class="demo-features-list">
-          <label><input type="checkbox" data-feature-attr="measure-diff" /><code>measure-diff</code> (publish Difference's measurement)</label>
-          <label><input type="checkbox" data-feature-attr="flash-guard" /><code>flash-guard</code> (opt-in flash heuristic for rapid input)</label>
-        </div>
-      </fieldset>
+      <div class="demo-config-grid">
+        <fieldset class="demo-features">
+          <legend>Turn features off</legend>
+          <div class="demo-features-list">
+            <label><input type="checkbox" data-feature-attr="barebones" /><code>barebones</code></label>
+            <label><input type="checkbox" data-feature-attr="no-toolbar" /><code>no-toolbar</code></label>
+            <label><input type="checkbox" data-feature-attr="no-mode-switcher" /><code>no-mode-switcher</code></label>
+            <label><input type="checkbox" data-feature-attr="no-controls" /><code>no-controls</code></label>
+            <label><input type="checkbox" data-feature-attr="no-inspector" /><code>no-inspector</code></label>
+            <label><input type="checkbox" data-feature-attr="no-status-bar" /><code>no-status-bar</code></label>
+            <label><input type="checkbox" data-feature-attr="no-labels" /><code>no-labels</code></label>
+            <label><input type="checkbox" data-feature-attr="no-help" /><code>no-help</code></label>
+            <label><input type="checkbox" data-feature-attr="no-zoom" /><code>no-zoom</code></label>
+            <label><input type="checkbox" data-feature-attr="no-pan" /><code>no-pan</code></label>
+            <label><input type="checkbox" data-feature-attr="no-shortcuts" /><code>no-shortcuts</code></label>
+            <label><input type="checkbox" data-feature-attr="no-crosshair" /><code>no-crosshair</code></label>
+          </div>
+        </fieldset>
+
+        <fieldset class="demo-features">
+          <legend>Allowed modes (<code>modes</code>)</legend>
+          <div class="demo-features-list">
+            <label><input type="checkbox" data-allowed-mode="side-by-side" checked />Side-by-Side</label>
+            <label><input type="checkbox" data-allowed-mode="toggle" checked />Toggle</label>
+            <label><input type="checkbox" data-allowed-mode="fade" checked />Fade</label>
+            <label><input type="checkbox" data-allowed-mode="wipe" checked />Wipe</label>
+            <label><input type="checkbox" data-allowed-mode="onion-skin" checked />Onion Skin</label>
+            <label><input type="checkbox" data-allowed-mode="difference" checked />Difference</label>
+          </div>
+        </fieldset>
+
+        <fieldset class="demo-features">
+          <legend>Options</legend>
+          <div class="demo-features-list">
+            <label><input type="checkbox" data-feature-attr="measure-diff" /><code>measure-diff</code> (publish Difference's measurement)</label>
+            <label><input type="checkbox" data-feature-attr="flash-guard" /><code>flash-guard</code> (opt-in flash heuristic for rapid input)</label>
+          </div>
+        </fieldset>
+      </div>
       <section class="styling-section" aria-labelledby="styling-heading">
         <h2 id="styling-heading">Styling with CSS Shadow Parts</h2>
         <p>
