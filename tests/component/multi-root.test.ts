@@ -76,10 +76,11 @@ function setupToolbar(state: CompareState = createInitialState()) {
   const cb = callbacks<ToolbarCallbacks>({
     getState: () => state,
     getEffectiveScale: () => 1,
+    getFitScale: () => 1,
     getActiveElement: () => roots.getActiveElement(),
     getHostedRoots: () => roots.hosted,
     canUndoWarp: () => false,
-    getBlinkInfo: () => ({ running: false, rate: 2, reducedMotion: false }),
+    getBlinkInfo: () => ({ running: false, rate: 2, reducedMotion: false, errorReason: null }),
   });
   toolbar = new ToolbarController(shadow, cb);
   return { shadow, second, roots, toolbar, cb, state };

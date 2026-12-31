@@ -47,6 +47,7 @@ export interface PointerControllerCallbacks {
   onZoomStep: (direction: 1 | -1) => void;
   onZoomFit: () => void;
   onZoomActual: () => void;
+  onDoubleClickZoomToggle: () => void;
   onResetView: () => void;
   onToggleStep: (direction: 1 | -1) => void;
   onSelectIndex: (index: number) => void;
@@ -137,15 +138,17 @@ export class PointerController {
   } | null = null;
   private suppressNextWarpClick = false;
 
-  /** The Wipe grip drag in progress: the single gesture owner while it lasts */
+  /** The Wipe grip/divider drag in progress: the single gesture owner while it lasts */
   private wipeDrag: {
     pointerId: number;
+    targetEl: HTMLDivElement;
     startX: number;
     startY: number;
     /** Divider value at the grab: a drag moves it by the pointer's horizontal travel */
     startValue: number;
     moved: boolean;
   } | null = null;
+  private readonly wipeDivider: HTMLDivElement;
   private readonly wipeHandle: HTMLDivElement;
   private readonly wipeRange: HTMLInputElement;
 
@@ -162,7 +165,7 @@ export class PointerController {
     if (!drag) return;
     this.wipeDrag = null;
     try {
-      if (this.wipeHandle.hasPointerCapture(drag.pointerId)) this.wipeHandle.releasePointerCapture(drag.pointerId);
+      if (drag.targetEl.hasPointerCapture(drag.pointerId)) drag.targetEl.releasePointerCapture(drag.pointerId);
     } catch {
       // Ignore
     }
@@ -205,6 +208,7 @@ export class PointerController {
     this.cb = cb;
     this.stageViewport = renderer.getStageViewport();
     this.warpOverlay = shadow.querySelector('[data-ref="warp-overlay"]')!;
+    this.wipeDivider = renderer.getWipeDivider();
     this.wipeHandle = renderer.getWipeHandle();
     this.wipeRange = renderer.getWipeRange();
     this.bind();
@@ -216,6 +220,7 @@ export class PointerController {
     this.stageViewport.addEventListener('pointerup', this.handleStagePointerUp);
     this.stageViewport.addEventListener('pointercancel', this.handleStagePointerUp);
     this.stageViewport.addEventListener('pointerleave', this.handleStagePointerLeave);
+    this.stageViewport.addEventListener('dblclick', this.handleStageDblClick);
     this.stageViewport.addEventListener('wheel', this.handleWheel, { passive: false });
     this.stageViewport.addEventListener('keydown', this.handleStageKeyDown);
 
@@ -228,11 +233,13 @@ export class PointerController {
     this.warpOverlay.addEventListener('keydown', this.handleWarpKeyDown);
     this.warpOverlay.addEventListener('focusin', this.handleWarpFocusIn);
 
-    this.wipeHandle.addEventListener('pointerdown', this.handleWipePointerDown);
-    this.wipeHandle.addEventListener('pointermove', this.handleWipePointerMove);
-    this.wipeHandle.addEventListener('pointerup', this.handleWipePointerUp);
-    this.wipeHandle.addEventListener('pointercancel', this.handleWipePointerCancel);
-    this.wipeHandle.addEventListener('lostpointercapture', this.handleWipePointerCancel);
+    for (const el of [this.wipeHandle, this.wipeDivider]) {
+      el.addEventListener('pointerdown', this.handleWipePointerDown);
+      el.addEventListener('pointermove', this.handleWipePointerMove);
+      el.addEventListener('pointerup', this.handleWipePointerUp);
+      el.addEventListener('pointercancel', this.handleWipePointerCancel);
+      el.addEventListener('lostpointercapture', this.handleWipePointerCancel);
+    }
     this.wipeRange.addEventListener('keydown', this.handleWipeKeyDown);
     this.wipeRange.addEventListener('input', this.handleWipeInput);
   }
@@ -273,6 +280,7 @@ export class PointerController {
     this.stageViewport.removeEventListener('pointerup', this.handleStagePointerUp);
     this.stageViewport.removeEventListener('pointercancel', this.handleStagePointerUp);
     this.stageViewport.removeEventListener('pointerleave', this.handleStagePointerLeave);
+    this.stageViewport.removeEventListener('dblclick', this.handleStageDblClick);
     this.stageViewport.removeEventListener('wheel', this.handleWheel);
     this.stageViewport.removeEventListener('keydown', this.handleStageKeyDown);
 
@@ -285,11 +293,13 @@ export class PointerController {
     this.warpOverlay.removeEventListener('keydown', this.handleWarpKeyDown);
     this.warpOverlay.removeEventListener('focusin', this.handleWarpFocusIn);
 
-    this.wipeHandle.removeEventListener('pointerdown', this.handleWipePointerDown);
-    this.wipeHandle.removeEventListener('pointermove', this.handleWipePointerMove);
-    this.wipeHandle.removeEventListener('pointerup', this.handleWipePointerUp);
-    this.wipeHandle.removeEventListener('pointercancel', this.handleWipePointerCancel);
-    this.wipeHandle.removeEventListener('lostpointercapture', this.handleWipePointerCancel);
+    for (const el of [this.wipeHandle, this.wipeDivider]) {
+      el.removeEventListener('pointerdown', this.handleWipePointerDown);
+      el.removeEventListener('pointermove', this.handleWipePointerMove);
+      el.removeEventListener('pointerup', this.handleWipePointerUp);
+      el.removeEventListener('pointercancel', this.handleWipePointerCancel);
+      el.removeEventListener('lostpointercapture', this.handleWipePointerCancel);
+    }
     this.wipeRange.removeEventListener('keydown', this.handleWipeKeyDown);
     this.wipeRange.removeEventListener('input', this.handleWipeInput);
   }
@@ -319,6 +329,7 @@ export class PointerController {
       if (this.dragStart) this.dragStart.startedInMode = null;
       return;
     }
+    const targetEl = (e.currentTarget as HTMLDivElement | null) ?? this.wipeHandle;
     // Focus the divider control, so Escape reaches a pointer-started drag
     try {
       this.wipeRange.focus({ preventScroll: true });
@@ -326,12 +337,13 @@ export class PointerController {
       this.wipeRange.focus();
     }
     try {
-      this.wipeHandle.setPointerCapture(e.pointerId);
+      targetEl.setPointerCapture(e.pointerId);
     } catch {
       // Ignore in synthetic test environments
     }
     this.wipeDrag = {
       pointerId: e.pointerId,
+      targetEl,
       startX: e.clientX,
       startY: e.clientY,
       startValue: this.cb.getWipeRequested(),
@@ -438,7 +450,7 @@ export class PointerController {
 
   private isInteractiveTarget(target: EventTarget | null): boolean {
     if (!isElementNode(target)) return false;
-    return target.closest('button, input, select, textarea, a, label, summary, .sbs-pane-header, .error-banner, .error-card, .wipe-handle') !== null;
+    return target.closest('button, input, select, textarea, a, label, summary, .sbs-pane-header, .error-banner, .error-card, .wipe-handle, .wipe-divider') !== null;
   }
 
   private findPaneIndex(target: EventTarget | null): number | undefined {
@@ -827,6 +839,17 @@ export class PointerController {
     if (!state.keyboardCrosshairActive && state.crosshairWorld !== null) {
       this.cb.onCrosshairMove(null);
     }
+  };
+
+  private readonly handleStageDblClick = (e: MouseEvent): void => {
+    const state = this.cb.getState();
+    if (!canCompare(state) || !isFeatureOn(state, 'zoom')) return;
+    if (state.mode === 'toggle' || state.mode === 'wipe') return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (this.dragStart?.moved || this.pinchStart || this.warpDrag || this.wipeDrag) return;
+    if (this.isInteractiveTarget(e.target)) return;
+    e.preventDefault();
+    this.cb.onDoubleClickZoomToggle();
   };
 
   private readonly handleWheel = (e: WheelEvent): void => {

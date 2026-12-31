@@ -53,8 +53,8 @@ export function formatGainNote(diffGain: number, maxChannelDelta: number): strin
 /** One-line legend for the Difference map (it ranks nothing by brightness) */
 export function diffLegendText(invert: boolean): string {
   return invert
-    ? 'White: no difference. Any other colour: the images differ there.'
-    : 'Black: no difference. Any other colour: the images differ there.';
+    ? 'White: no difference. Any other color: the images differ there.'
+    : 'Black: no difference. Any other color: the images differ there.';
 }
 
 /** True for a canvas taint (cross-origin) error, as opposed to any other readback failure */

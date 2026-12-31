@@ -246,16 +246,16 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
   ]);
 
   const sbsPanel = h(doc, 'div', { class: 'mode-bar-section', 'data-panel': 'side-by-side' }, [
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-crosshair', 'aria-pressed': 'true' }, ['Sync Crosshair']),
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-keyboard-crosshair', 'data-ref': 'keyboard-crosshair-btn', 'aria-pressed': 'false' }, ['Crosshair Cursor']),
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-crisp', 'aria-pressed': 'false' }, ['Crisp Pixels']),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-crosshair', 'aria-pressed': 'true', title: 'Sync hover crosshair across all panes' }, ['Sync Crosshair']),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-keyboard-crosshair', 'data-ref': 'keyboard-crosshair-btn', 'aria-pressed': 'false', title: 'Keyboard-controlled crosshair (C). Move with arrow keys; press Esc to exit' }, ['Crosshair Cursor']),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-crisp', 'aria-pressed': 'false', title: 'Disable image smoothing to inspect individual pixels' }, ['Crisp Pixels']),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-wheel-zoom', 'aria-pressed': 'false', title: 'Allow plain scroll wheel to zoom instead of scrolling the page' }, ['Wheel Zoom']),
   ]);
 
   const togglePanel = h(doc, 'div', { class: 'mode-bar-section', 'data-panel': 'toggle', hidden: true }, [
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'prev-image' }, ['Prev']),
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'next-image' }, ['Next']),
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-scope', 'aria-pressed': 'false', 'data-ref': 'toggle-scope-btn', hidden: true }, ['Pair A↔B Only']),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'prev-image', title: 'Previous image ([ or Shift+Click)' }, ['Prev']),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'next-image', title: 'Next image (] or Click)' }, ['Next']),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-scope', 'aria-pressed': 'false', 'data-ref': 'toggle-scope-btn', hidden: true, title: 'Restrict toggling to Base (A) and Compare (B)' }, ['Pair A↔B Only']),
     // The sizers hold every text the readout can show, so a longer label never reflows the bar
     h(doc, 'span', { class: 'toggle-status' }, [
       h(doc, 'span', { class: 'tabular', 'data-ref': 'toggle-status' }, ['Click image to switch']),
@@ -268,9 +268,10 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
         'data-action': 'toggle-blink',
         'data-ref': 'blink-btn',
         'aria-pressed': 'false',
+        title: 'Automatically alternate between images',
       }, ['Blink']),
-      h(doc, 'div', { class: 'slider-group' }, [
-        h(doc, 'label', { class: 'slider-label', for: 'y11n-blink-rate' }, ['Blink rate']),
+      h(doc, 'div', { class: 'slider-group blink-rate-group' }, [
+        h(doc, 'label', { class: 'slider-label', for: 'y11n-blink-rate' }, ['Rate']),
         h(doc, 'input', { id: 'y11n-blink-rate', type: 'range', min: '1', max: '3', step: '1', value: '2', 'data-ref': 'blink-rate' }),
         h(doc, 'span', { class: 'slider-value tabular', 'data-ref': 'blink-rate-value' }, ['2/s']),
       ]),
@@ -278,32 +279,65 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ]),
   ]);
 
-  const fadePanel = h(doc, 'div', { class: 'mode-bar-section', 'data-panel': 'fade', hidden: true }, [
-    h(doc, 'div', { class: 'slider-group' }, [
+  const fadePanel = h(doc, 'div', { class: 'mode-bar-section fade-panel', 'data-panel': 'fade', hidden: true }, [
+    h(doc, 'div', { class: 'slider-group fade-slider-group' }, [
       h(doc, 'label', { class: 'slider-label', for: 'y11n-fade-slider' }, ['Fade']),
+      h(doc, 'button', { type: 'button', class: 'fade-endpoint', 'data-action': 'fade-start', 'data-ref': 'fade-start-label', 'data-short': 'A', title: 'Jump to 0%' }, [
+        h(doc, 'span', { class: 'fade-endpoint-full', 'data-ref': 'fade-start-full' }, ['A']),
+      ]),
       h(doc, 'input', { id: 'y11n-fade-slider', type: 'range', min: '0', max: '100', step: '1', value: '50', 'data-ref': 'fade-slider' }),
+      h(doc, 'button', { type: 'button', class: 'fade-endpoint', 'data-action': 'fade-end', 'data-ref': 'fade-end-label', 'data-short': 'B', title: 'Jump to 100%' }, [
+        h(doc, 'span', { class: 'fade-endpoint-full', 'data-ref': 'fade-end-full' }, ['B']),
+      ]),
       h(doc, 'span', { class: 'slider-value tabular', 'data-ref': 'fade-value' }, ['50%']),
     ]),
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-fade-scope', 'aria-pressed': 'false', 'data-ref': 'fade-scope-btn', hidden: true }, ['All Sequence']),
+    h(doc, 'span', { class: 'fade-sequence-label tabular', 'data-ref': 'fade-sequence-label', hidden: true }),
+    h(doc, 'div', { class: 'fade-stops', role: 'group', 'aria-label': 'Sequence frames', 'data-ref': 'fade-stops', hidden: true }),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-fade-scope', 'aria-pressed': 'false', 'data-ref': 'fade-scope-btn', hidden: true, title: 'Scrub continuously across all images' }, ['All Sequence']),
   ]);
 
-  const onionPanel = h(doc, 'div', { class: 'mode-bar-section', 'data-panel': 'onion-skin', hidden: true }, [
+  const wipePanel = h(doc, 'div', { class: 'mode-bar-section', 'data-panel': 'wipe', hidden: true }, [
+    h(doc, 'span', { class: 'wipe-readout-group' }, [
+      h(doc, 'span', { class: 'slider-label' }, ['Divider']),
+      h(doc, 'span', { class: 'slider-value tabular', 'data-ref': 'wipe-value' }, ['50%']),
+    ]),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'reset-wipe', 'data-ref': 'reset-wipe-btn', disabled: true, title: 'Center Wipe divider at 50%' }, ['Center 50%']),
+  ]);
+
+  const onionPanel = h(doc, 'div', { class: 'mode-bar-section onion-panel', 'data-panel': 'onion-skin', hidden: true }, [
     h(doc, 'div', { class: 'slider-group' }, [
-      h(doc, 'label', { class: 'slider-label', for: 'y11n-onion-slider' }, ['Opacity']),
+      h(doc, 'label', { class: 'slider-label', for: 'y11n-onion-slider' }, ['Overlay']),
       h(doc, 'input', { id: 'y11n-onion-slider', type: 'range', min: '0', max: '100', step: '1', value: '50', 'data-ref': 'onion-slider' }),
       h(doc, 'span', { class: 'slider-value tabular', 'data-ref': 'onion-value' }, ['50%']),
     ]),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-onion-scope', 'aria-pressed': 'false', 'data-ref': 'onion-scope-btn', hidden: true }, ['All Layers']),
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-onion-tint', 'aria-pressed': 'false', 'data-ref': 'onion-tint-btn' }, ['Color Tint']),
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-onion-tint', 'aria-pressed': 'false', 'data-ref': 'onion-tint-btn', title: 'Apply distinct color tints to distinguish overlapping layers' }, ['Color Tint']),
     h(doc, 'span', { class: 'tint-legend', 'data-ref': 'tint-legend', hidden: true }, [
-      h(doc, 'span', { class: 'tint-badge', part: 'tint-badge' }, ['A: Warm']),
-      h(doc, 'span', { class: 'tint-badge', part: 'tint-badge', 'data-ref': 'tint-compare-badge' }, ['B: Cool']),
+      h(doc, 'span', { class: 'tint-badge tint-badge-warm', part: 'tint-badge' }, [
+        h(doc, 'span', { class: 'tint-swatch tint-swatch-warm', 'aria-hidden': 'true' }),
+        h(doc, 'span', undefined, ['A: Warm']),
+      ]),
+      h(doc, 'span', { class: 'tint-badge tint-badge-cool', part: 'tint-badge' }, [
+        h(doc, 'span', { class: 'tint-swatch tint-swatch-cool', 'data-ref': 'tint-compare-swatch', 'aria-hidden': 'true' }),
+        h(doc, 'span', { 'data-ref': 'tint-compare-badge' }, ['B: Cool']),
+      ]),
     ]),
-    h(doc, 'div', { class: 'onion-layers', part: 'onion-layers', role: 'group', 'aria-label': 'Visible onion skin layers', 'data-ref': 'onion-layers', hidden: true }),
   ]);
 
-  const diffPanel = h(doc, 'div', { class: 'mode-bar-section', 'data-panel': 'difference', hidden: true }, [
-    h(doc, 'div', { class: 'slider-group' }, [
+  const onionLayersRow = h(doc, 'div', { class: 'onion-layers-row', 'data-ref': 'onion-layers-row', hidden: true }, [
+    h(doc, 'div', { class: 'onion-layers-header' }, [
+      h(doc, 'span', { class: 'onion-layers-label' }, ['Overlays:']),
+      h(doc, 'span', { class: 'onion-layer-actions', 'data-ref': 'onion-layer-actions', hidden: true }, [
+        h(doc, 'button', { type: 'button', class: 'btn btn-compact btn-micro', 'data-action': 'onion-all-layers', 'aria-label': 'All overlay layers' }, ['All']),
+        h(doc, 'button', { type: 'button', class: 'btn btn-compact btn-micro', 'data-action': 'onion-none-layers', 'aria-label': 'None — hide all overlay layers' }, ['None']),
+      ]),
+    ]),
+    h(doc, 'div', { class: 'onion-layers', part: 'onion-layers', role: 'group', 'aria-label': 'Visible onion skin layers', 'data-ref': 'onion-layers' }),
+    h(doc, 'span', { class: 'inline-note', 'data-ref': 'onion-empty-note', hidden: true }, ['Select at least one overlay layer to adjust opacity.']),
+  ]);
+
+  const diffPanel = h(doc, 'div', { class: 'mode-bar-section diff-panel', 'data-panel': 'difference', hidden: true }, [
+    h(doc, 'div', { class: 'slider-group diff-gain-group' }, [
       h(doc, 'label', { class: 'slider-label', for: 'y11n-diff-slider' }, ['Gain']),
       h(doc, 'input', { id: 'y11n-diff-slider', type: 'range', min: '1', max: '10', step: '1', value: '1', 'data-ref': 'diff-slider' }),
       h(doc, 'span', { class: 'slider-value tabular', 'data-ref': 'diff-value' }, ['1×']),
@@ -311,22 +345,28 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-diff-invert', 'aria-pressed': 'false', 'data-ref': 'diff-invert-btn' }, ['Invert']),
     h(doc, 'span', { class: 'diff-badge tabular', part: 'diff-metrics', 'data-ref': 'diff-metrics', hidden: true }),
     h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'measure-again', 'data-ref': 'measure-again-btn', hidden: true }, ['Measure again']),
-    h(doc, 'p', { class: 'diff-legend', part: 'diff-legend', 'data-ref': 'diff-legend' }),
+  ]);
+
+  const diffSecondaryRow = h(doc, 'div', { class: 'diff-secondary-row', 'data-ref': 'diff-secondary-row', hidden: true }, [
     h(doc, 'details', { class: 'diff-details', part: 'diff-details', 'data-ref': 'diff-summary-details', hidden: true }, [
       h(doc, 'summary', undefined, ['Diff Breakdown']),
       h(doc, 'div', { class: 'diff-breakdown-panel' }, [
         h(doc, 'p', { class: 'diff-spatial-text', 'data-ref': 'diff-spatial-text' }),
-        h(doc, 'table', { class: 'diff-breakdown-table', 'data-ref': 'diff-regions-table', hidden: true }, [
+        h(doc, 'table', { class: 'diff-breakdown-table', role: 'table', 'data-ref': 'diff-regions-table', hidden: true }, [
           h(doc, 'caption', { class: 'visually-hidden' }, ['Spatial pixel difference breakdown by region']),
-          h(doc, 'thead', undefined, [
-            h(doc, 'tr', undefined, [
-              h(doc, 'th', { scope: 'col' }, ['Region']),
-              h(doc, 'th', { scope: 'col' }, ['Changed']),
+          h(doc, 'thead', { class: 'visually-hidden', role: 'rowgroup' }, [
+            h(doc, 'tr', { role: 'row' }, [
+              h(doc, 'th', { scope: 'col', role: 'columnheader' }, ['Region']),
+              h(doc, 'th', { scope: 'col', role: 'columnheader' }, ['Changed']),
             ]),
           ]),
-          h(doc, 'tbody', { 'data-ref': 'diff-regions-body' }),
+          h(doc, 'tbody', { role: 'rowgroup', 'data-ref': 'diff-regions-body' }),
         ]),
       ]),
+    ]),
+    h(doc, 'div', { class: 'diff-legend-wrap' }, [
+      h(doc, 'span', { class: 'diff-legend-swatch', 'data-ref': 'diff-legend-swatch', 'aria-hidden': 'true' }),
+      h(doc, 'p', { class: 'diff-legend', part: 'diff-legend', 'data-ref': 'diff-legend' }),
     ]),
   ]);
 
@@ -336,9 +376,12 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       sbsPanel,
       togglePanel,
       fadePanel,
+      wipePanel,
       onionPanel,
       diffPanel,
     ]),
+    onionLayersRow,
+    diffSecondaryRow,
   ]);
 
   // Stage & Warp Overlay
@@ -384,6 +427,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'div', { class: 'empty-state', part: 'empty-state', 'data-ref': 'empty-state', hidden: true }),
       h(doc, 'div', { class: 'sbs-grid', 'data-ref': 'sbs-grid', hidden: true }),
       h(doc, 'div', { class: 'overlay-canvas', 'data-ref': 'overlay-canvas', hidden: true }),
+      h(doc, 'div', { class: 'stage-loading', 'data-ref': 'stage-loading', hidden: true, 'aria-hidden': 'true' }, ['Loading…']),
+      h(doc, 'div', { class: 'stage-hint', 'data-ref': 'toggle-hint', hidden: true, 'aria-hidden': 'true' }, ['Click or tap image to switch']),
       h(doc, 'div', { class: 'stage-badge tabular', part: 'image-label', 'data-ref': 'stage-badge', hidden: true }),
       // Wipe: the divider is a native range (keyboard and touch screen readers) under a grip that is
       // its pointer proxy; both live in viewport space
@@ -430,9 +475,13 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
         h(doc, 'option', { value: 'smallest' }, ['Smallest Bounds']),
       ]),
     ]),
+    h(doc, 'p', { class: 'inline-note', 'data-ref': 'fit-uniform-note', hidden: true }, [
+      'Images share the same dimensions; Fit & Anchor affect mismatched sizes.',
+    ]),
+    h(doc, 'p', { class: 'inline-note', 'data-ref': 'anchor-note', hidden: true }),
   ]);
 
-  const anchorFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-blink-lock': '' }, [
+  const anchorFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-ref': 'anchor-fieldset', 'data-blink-lock': '' }, [
     h(doc, 'legend', undefined, ['Anchor Alignment']),
     h(
       doc,
@@ -451,7 +500,7 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ),
   ]);
 
-  const panFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset' }, [
+  const panFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-ref': 'pan-fieldset' }, [
     h(doc, 'legend', undefined, ['Viewport Pan']),
     h(doc, 'div', { class: 'pan-pad', part: 'pan-pad', role: 'group', 'aria-label': 'Single-pointer pan controls' }, [
       h(doc, 'button', { type: 'button', class: 'btn btn-icon pan-up', 'data-pan': 'up', 'aria-label': 'Pan up', title: 'Pan up' }, ['↑']),
@@ -460,9 +509,13 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'button', { type: 'button', class: 'btn btn-icon pan-right', 'data-pan': 'right', 'aria-label': 'Pan right', title: 'Pan right' }, ['→']),
       h(doc, 'button', { type: 'button', class: 'btn btn-icon pan-down', 'data-pan': 'down', 'aria-label': 'Pan down', title: 'Pan down' }, ['↓']),
     ]),
+  ]);
+
+  const displayFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-ref': 'display-fieldset' }, [
+    h(doc, 'legend', undefined, ['Display & Input']),
     h(doc, 'div', { class: 'segmented-wrap' }, [
-      h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-crisp-ins', 'aria-pressed': 'false' }, ['Crisp Pixels']),
-      h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-wheel-zoom-ins', 'aria-pressed': 'false' }, ['Wheel Zoom']),
+      h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-crisp-ins', 'aria-pressed': 'false', title: 'Disable image smoothing to inspect individual pixels' }, ['Crisp Pixels']),
+      h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'toggle-wheel-zoom-ins', 'aria-pressed': 'false', title: 'Allow plain scroll wheel to zoom instead of scrolling the page' }, ['Wheel Zoom']),
     ]),
   ]);
 
@@ -489,11 +542,17 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-offset-step': 'y:10', 'aria-label': '+10 Y offset pixels' }, ['+10']),
     ]),
     h(doc, 'p', { id: 'y11n-offset-error', class: 'inline-warning', 'data-ref': 'offset-error', hidden: true }),
-    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'reset-offsets' }, ['Reset Offsets']),
+    h(doc, 'div', { class: 'segmented-wrap' }, [
+      h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'reset-target-offset', 'data-ref': 'reset-target-offset-btn', disabled: true }, ['Reset Target']),
+      h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'reset-offsets', 'data-ref': 'reset-offsets-btn', disabled: true }, ['Reset All Offsets']),
+    ]),
   ]);
 
   const warpFieldset = h(doc, 'fieldset', { class: 'inspector-fieldset', 'data-ref': 'warp-fieldset', 'data-blink-lock': '', hidden: true }, [
     h(doc, 'legend', undefined, ['4-Corner Warp']),
+    h(doc, 'p', { class: 'inline-note', 'data-ref': 'warp-wipe-note', hidden: true }, [
+      'Corner handles are hidden in Wipe mode; adjust coordinates below or switch modes to drag handles.',
+    ]),
     h(doc, 'div', { class: 'inline-field' }, [
       h(doc, 'label', { for: 'y11n-warp-target' }, ['Target ', h(doc, 'span', { class: 'visually-hidden' }, ['image for warp'])]),
       h(doc, 'select', { id: 'y11n-warp-target', class: 'select', 'data-ref': 'warp-target-select' }),
@@ -540,14 +599,20 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ]),
   ]);
 
+  const inspectorFooter = h(doc, 'div', { class: 'inspector-footer', 'data-blink-lock': '' }, [
+    h(doc, 'button', { type: 'button', class: 'btn btn-compact', 'data-action': 'reset-all-transforms', 'data-ref': 'reset-all-transforms-btn', disabled: true }, ['Reset All Transforms']),
+  ]);
+
   const inspector = h(doc, 'div', { id: 'y11n-inspector', class: 'inspector', part: 'inspector', role: 'region', 'aria-label': 'Transform and alignment settings', hidden: true }, [
     // Only while detached: the toolbar's transform dot does not travel with the inspector
     h(doc, 'p', { class: 'inspector-summary', part: 'inspector-summary', 'data-ref': 'inspector-summary', hidden: true }),
     fitFieldset,
+    warpFieldset,
     anchorFieldset,
     panFieldset,
+    displayFieldset,
     offsetFieldset,
-    warpFieldset,
+    inspectorFooter,
   ]);
 
   const workspace = h(doc, 'div', { class: 'workspace', part: 'workspace' }, [stageShell, inspector]);
@@ -600,16 +665,16 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
     ],
     [
       [h(doc, 'kbd', undefined, ['[']), ' / ', h(doc, 'kbd', undefined, [']'])],
-      ['Previous / Next image'],
+      ['Previous / Next image (switches Base in Side-by-Side and pair views)'],
       'shortcuts',
     ],
     [
-      [h(doc, 'kbd', undefined, ['Space']), ' / ', h(doc, 'kbd', undefined, ['Enter'])],
-      ['Toggle next image (in Toggle mode)'],
+      [h(doc, 'kbd', undefined, ['Space']), ' / ', h(doc, 'kbd', undefined, ['Enter']), ' / Click'],
+      ['Next image in Toggle mode (hold ', h(doc, 'kbd', undefined, ['Shift']), ' for previous)'],
       'mode:toggle',
     ],
     [
-      ['Tap or click the image'],
+      ['Drag divider / Tap stage'],
       ['Move the Wipe divider there (in Wipe mode)'],
       'mode:wipe',
     ],
@@ -619,8 +684,8 @@ export function getComponentTemplate(doc: Document = document): HTMLTemplateElem
       'mode:wipe',
     ],
     [
-      [h(doc, 'kbd', undefined, ['Ctrl']), '/', h(doc, 'kbd', undefined, ['⌘']), ' + Wheel'],
-      ['Zoom around cursor'],
+      [h(doc, 'kbd', undefined, ['Ctrl']), '/', h(doc, 'kbd', undefined, ['⌘']), ' + Wheel / Double-click'],
+      ['Zoom around cursor / Toggle Fit and 100% (except Toggle & Wipe)'],
       'zoom',
     ],
     [

@@ -234,9 +234,9 @@ test.describe('<y11n-image-compare> measure-diff', () => {
 
   test('the legend explains the map in the panel and, under no-controls, on the stage', async ({ page }) => {
     const el = await setup(page, { mode: 'difference' });
-    await expect(el.locator('[data-ref="diff-legend"]')).toHaveText('Black: no difference. Any other colour: the images differ there.');
+    await expect(el.locator('[data-ref="diff-legend"]')).toHaveText('Black: no difference. Any other color: the images differ there.');
     await el.locator('[data-action="toggle-diff-invert"]').click();
-    await expect(el.locator('[data-ref="diff-legend"]')).toHaveText('White: no difference. Any other colour: the images differ there.');
+    await expect(el.locator('[data-ref="diff-legend"]')).toHaveText('White: no difference. Any other color: the images differ there.');
     await el.evaluate((n) => n.setAttribute('no-controls', ''));
     await expect(el.locator('[data-ref="diff-stage-legend"]')).toBeVisible();
     await expect(el.locator('[data-ref="diff-status-live"]')).toContainText('White: no difference');

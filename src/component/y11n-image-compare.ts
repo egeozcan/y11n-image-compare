@@ -98,7 +98,7 @@ import { ShadowRoots } from './shadow-roots';
 import { resolvePairDiffDescription, StageRenderer } from './stage-renderer';
 import { attachComponentStyles } from './styles';
 import { getComponentTemplate } from './template';
-import { ToolbarController, type SliderKey } from './toolbar-controller';
+import { MODE_LABELS, ToolbarController, type SliderKey } from './toolbar-controller';
 
 const CORNER_INDEX: Record<WarpCornerKey, 0 | 1 | 2 | 3> = {
   tl: 0,
@@ -283,7 +283,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     prevQuad: Quad | undefined;
     prevCorner: WarpCornerKey;
   } | null = null;
-  #warpUndoSnapshots: Record<number, { hasPrev: boolean; prevQuad: Quad | undefined }> = {};
+  #warpUndoSnapshots: Record<number, Array<{ hasPrev: boolean; prevQuad: Quad | undefined }>> = {};
   /** `measure-diff`: publish Difference's settled results as `y11n-diff-change` */
   #measureDiff = false;
   #diffPublication: DiffPublicationState = INITIAL_DIFF_PUBLICATION;
@@ -317,6 +317,8 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   /** Blink rate in switches per second (UI-only state, 1–3) */
   #blinkRate = 2;
+  /** Last visible refusal reason when user clicked Blink on an ineligible pair */
+  #blinkErrorReason: string | null = null;
   /**
    * Blink in progress: one owner holds the timer and its epoch (an old epoch's callback does
    * nothing). `restoring`: stopped, holding the last frame until the paced hand-back paints.
@@ -418,10 +420,24 @@ export class Y11nImageCompare extends BaseHTMLElement {
       getActiveElement: () => this.#getActiveElement(),
       getHostedRoots: () => this.#roots.hosted,
       getEffectiveScale: () => this.#renderer.getEffectiveScale(this.#state),
+      getFitScale: () => this.#renderer.getFitScale(this.#state),
       onModeChange: (mode) => this.#setModeFromUser(mode),
       onZoomStep: (dir) => this.#zoomStepFromUser(dir),
       onZoomToggleFitActual: () => this.#toggleFitActualFromUser(),
       onResetView: () => this.#resetViewFromUser(),
+      onResetWipe: () => {
+        if (this.#state.mode !== 'wipe') return;
+        const base = this.#state.images[this.#state.activeIndex];
+        const cmp = this.#state.images[this.#state.compareIndex];
+        if (base?.status !== 'loaded' || cmp?.status !== 'loaded') return;
+        const requested = this.#wipeHeld ?? this.#state.wipe;
+        if (requested === 50) return;
+        const prev = this.#state.wipe;
+        this.#requestSliderChange('wipe', 50);
+        if (this.#state.wipe === 50 && prev !== 50) {
+          this.#announce('Wipe divider centered at 50%');
+        }
+      },
       onToggleAnimation: () => this.#toggleAnimation(),
       onToggleLabels: () => this.#toggleLabels(),
       onToggleInspector: () => this.#toggleInspector(),
@@ -449,9 +465,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
         running: this.#blink !== null && !this.#blink.restoring,
         rate: this.#blinkRate,
         reducedMotion: this.#prefersReducedMotion(),
+        errorReason: this.#blinkErrorReason,
       }),
       onToggleScopeChange: () => {
         this.#stopBlink('mutation');
+        this.#blinkErrorReason = null;
         const prevActive = this.#state.activeIndex;
         const prevCompare = this.#state.compareIndex;
         this.#state.toggleScope = this.#state.toggleScope === 'all' ? 'pair' : 'all';
@@ -528,6 +546,26 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#ensureVisibleWarpTarget();
         this.#reclampPan();
         this.#render();
+      },
+      onOnionAllLayersToggle: (visible) => {
+        let changed = false;
+        for (let i = 0; i < this.#state.images.length; i++) {
+          if (i !== this.#state.activeIndex && (this.#state.onionLayerVisibility[i] !== false) !== visible) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return;
+        if (!this.#guardFrameReplacement()) return;
+        for (let i = 0; i < this.#state.images.length; i++) {
+          if (i !== this.#state.activeIndex) {
+            this.#state.onionLayerVisibility[i] = visible;
+          }
+        }
+        this.#ensureVisibleWarpTarget();
+        this.#reclampPan();
+        this.#render();
+        this.#announce(visible ? 'All overlay layers shown' : 'All overlay layers hidden');
       },
       onDiffGainChange: (val) => {
         this.#requestSliderChange('gain', Math.round(clamp(val, 1, 10)));
@@ -609,6 +647,19 @@ export class Y11nImageCompare extends BaseHTMLElement {
         if (!this.#guardContinuousChange(key, 0, delta, Number.POSITIVE_INFINITY, false)) return;
         this.#updateOffsetFromUser(axis, delta, true);
       },
+      onResetTargetOffset: () => {
+        const idx = this.#state.offsetTargetIndex;
+        const cur = this.#state.offsets[idx];
+        if (!cur || (cur.x === 0 && cur.y === 0)) return;
+        if (!this.#guardFrameReplacement()) return;
+        delete this.#state.offsets[idx];
+        this.#state.offsetError = null;
+        this.#reclampPan();
+        this.#invalidateAndScheduleDiffMetrics();
+        if (!this.#renderOwned()) return;
+        this.#emitTransformChange();
+        this.#announce('Target alignment offset reset');
+      },
       onResetOffsets: () => {
         if (Object.keys(this.#state.offsets).length > 0 && !this.#guardFrameReplacement()) return;
         this.#state.offsets = {};
@@ -618,6 +669,30 @@ export class Y11nImageCompare extends BaseHTMLElement {
         if (!this.#renderOwned()) return;
         this.#emitTransformChange();
         this.#announce('Alignment offsets reset');
+      },
+      onResetAllTransforms: () => {
+        if (!this.#guardFrameReplacement()) return;
+        this.#stopBlink('stop');
+        this.#cancelActiveWarpDrag();
+        this.#endGeometryPin();
+        for (const [k, q] of Object.entries(this.#state.warps)) {
+          this.#recordWarpUndo(Number(k), q);
+        }
+        this.#state.fit = 'contain';
+        this.#state.fitReference = 'base';
+        this.#state.anchor = 'center';
+        this.#state.offsets = {};
+        this.#state.offsetError = null;
+        this.#state.warps = {};
+        this.#state.warpError = null;
+        this.#reflectAttribute('fit', 'contain');
+        this.#reflectAttribute('fit-reference', 'base');
+        this.#reflectAttribute('anchor', 'center');
+        this.#reclampPan();
+        this.#invalidateAndScheduleDiffMetrics();
+        if (!this.#renderOwned()) return;
+        this.#emitTransformChange();
+        this.#announce('All transform and alignment settings reset');
       },
       onWarpTargetChange: (idx) => this.#selectWarpTargetFromUser(idx),
       onWarpCornerSelect: (corner) => {
@@ -633,10 +708,11 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#updateWarpCornerCoordFromUser(axis, delta, true);
       },
       onUndoWarp: () => this.#undoWarpFromUser(),
-      canUndoWarp: () => Boolean(this.#warpUndoSnapshots[this.#state.warpTargetIndex]),
+      canUndoWarp: () => (this.#warpUndoSnapshots[this.#state.warpTargetIndex]?.length ?? 0) > 0,
       onResetSelectedWarp: () => {
         this.#cancelActiveWarpDrag();
         const idx = this.#state.warpTargetIndex;
+        if (!this.#state.warps[idx]) return;
         this.#recordWarpUndo(idx, this.#state.warps[idx]);
         this.resetWarp(idx);
         this.#emitTransformChange();
@@ -644,7 +720,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
       },
       onResetAllWarps: () => {
         this.#cancelActiveWarpDrag();
-        this.#warpUndoSnapshots = {};
+        for (const [k, q] of Object.entries(this.#state.warps)) {
+          this.#recordWarpUndo(Number(k), q);
+        }
         this.resetWarp();
         this.#emitTransformChange();
         this.#announce('All image warps reset');
@@ -685,6 +763,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#emitViewChange();
         this.#announce('Zoom set to 100%');
       },
+      onDoubleClickZoomToggle: () => this.#toggleFitActualFromUser(),
       onResetView: () => this.#resetViewFromUser(),
       onToggleStep: (dir) => this.#toggleStepFromUser(dir),
       onSelectIndex: (idx) => this.#selectActiveFromUser(idx),
@@ -729,6 +808,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       onWarpDragCommit: (corner) => {
         const snap = this.#warpDragSnapshot;
         this.#warpDragSnapshot = null;
+        this.#blinkErrorReason = null;
         if (
           snap &&
           this.#state.images[snap.targetIndex]?.sourceIdentityKey !== snap.sourceIdentityKey
@@ -756,6 +836,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         if (!this.#warpDragSnapshot) return;
         const { targetIndex, sourceIdentityKey, prevQuad, prevCorner } = this.#warpDragSnapshot;
         this.#warpDragSnapshot = null;
+        this.#blinkErrorReason = null;
         // Never apply an old image's snapshot if the target image was replaced mid-drag
         if (this.#state.images[targetIndex]?.sourceIdentityKey !== sourceIdentityKey) {
           this.#render();
@@ -821,6 +902,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
         // A second finger's release must not end a warp drag's suppression
         this.#isDragging = dragging || this.#pointer.isDraggingWarp();
         this.#syncCustomStates();
+        if (!this.#isDragging && this.#blinkErrorReason !== null) {
+          this.#blinkErrorReason = null;
+          this.#toolbar.sync(this.#state);
+        }
         if (was && !dragging) this.#queueDiffSettle();
       },
       onOpenHelp: () => {
@@ -1078,6 +1163,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       return;
     }
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     this.#cancelActiveWarpDrag();
     this.#state.mode = parsed;
     if (parsed !== 'side-by-side') {
@@ -1269,6 +1355,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#requestedActiveIndex = Number.isFinite(num) ? num : undefined;
       return;
     }
+    this.#blinkErrorReason = null;
     this.#applyProgrammaticActiveIndex(num);
     this.#render();
   }
@@ -1282,6 +1369,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#requestedCompareIndex = Number.isFinite(num) ? num : undefined;
       return;
     }
+    this.#blinkErrorReason = null;
     this.#applyProgrammaticCompareIndex(num);
     this.#render();
   }
@@ -1464,6 +1552,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   public nextImage(): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     this.#stepActiveIndex(1);
     this.#invalidateAndScheduleDiffMetrics();
     this.#render();
@@ -1471,6 +1560,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   public prevImage(): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     this.#stepActiveIndex(-1);
     this.#invalidateAndScheduleDiffMetrics();
     this.#render();
@@ -1501,6 +1591,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   #flip(fromUser: boolean): boolean {
     const st = this.#state;
     if (!isPairView(st)) return false;
+    this.#blinkErrorReason = null;
     const { base, compare } = this.#pairRoles();
     if (base === compare) return false;
     // Rejected by the flash budget: nothing changes, queued writes stay queued
@@ -1860,6 +1951,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   /** Mode change requested by the author (attribute); no event, no flash budget */
   #applyModeFromAuthor(next: CompareMode): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     const prevMode = this.#state.mode;
     if (prevMode !== next) {
       this.#cancelActiveWarpDrag();
@@ -2067,6 +2159,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #applyProgrammaticActiveIndex(num: number): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     const count = this.#state.images.length;
     if (count < 2 || !Number.isFinite(num)) return;
     const clamped = clamp(Math.trunc(num), 0, count - 1);
@@ -2106,6 +2199,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #applyProgrammaticCompareIndex(num: number): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     const count = this.#state.images.length;
     if (count < 2 || !Number.isFinite(num)) return;
     const clamped = clamp(Math.trunc(num), 0, count - 1);
@@ -2154,6 +2248,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   ): void {
     const version = ++this.#datasetVersion;
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     // Readback results are scoped to the current dataset; never retain history across replacements
     this.#diffReadbackCache.clear();
     const prevImages = this.#state.images;
@@ -2518,7 +2613,12 @@ export class Y11nImageCompare extends BaseHTMLElement {
         return;
       }
       cur.staticVerified = isAnim === false && !unverified;
-      if (cur.animated === isAnim) return;
+      const clearedBlinkErr = this.#blinkErrorReason !== null;
+      this.#blinkErrorReason = null;
+      if (cur.animated === isAnim) {
+        if (clearedBlinkErr) this.#toolbar.sync(this.#state);
+        return;
+      }
       // A participant's presentation is about to change: Blink must not run across it
       if (this.#blink?.participants.includes(index)) this.#stopBlink('mutation');
       cur.animated = isAnim;
@@ -2567,6 +2667,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     img.naturalHeight = height;
     img.currentSrc = currentSrc;
     img.loadRevision += 1;
+    this.#blinkErrorReason = null;
 
     if (currentSrc) {
       this.#detectAnimationFor(index, currentSrc);
@@ -2870,6 +2971,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       const changed = this.#wipeHeld !== value;
       this.#wipeHeld = value;
       this.#renderer.setWipeHeld(value);
+      this.#toolbar.setHeldSliderValue('wipe', value);
       // A released request: the range shows the painted value again at once
       if (value === null && changed) this.#renderer.syncWipeRange(this.#state);
       return changed;
@@ -3043,8 +3145,9 @@ export class Y11nImageCompare extends BaseHTMLElement {
     const now = Date.now();
     const recentlyVisited = now - (this.#recentModeVisits.get(mode) ?? 0) < FLASH_WINDOW_MS;
     if (mode === 'difference' || prevMode === 'difference' || recentlyVisited) {
-      if (!this.#canExecuteHighContrastTransition()) return;
+      if (!this.#guardFrameReplacement()) return;
     }
+    this.#blinkErrorReason = null;
     this.#recentModeVisits.set(prevMode, now);
     this.#recentModeVisits.set(mode, now);
 
@@ -3068,13 +3171,14 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (this.#state.mode !== mode) return;
     this.#dispatch('y11n-mode-change', { mode });
     if (selectionChanged) this.#emitSelectionChange();
-    this.#announce(`Mode switched to ${mode.replace('-', ' ')}${this.#optionsElsewhere()}`);
+    this.#announce(`Mode switched to ${MODE_LABELS[mode]}${this.#optionsElsewhere()}`);
   }
 
   #setBaseFromUser(index: number): void {
     if (index === this.#state.activeIndex) return;
     this.#stopBlink('mutation');
     if (!this.#guardFrameReplacement()) return;
+    this.#blinkErrorReason = null;
     this.#endGeometryPin();
     reconcileSelection(this.#state, index, undefined);
     this.#state.referenceIndex = this.#state.activeIndex;
@@ -3097,10 +3201,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #selectBasePairFromUser(index: number): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     if (index < 0 || index >= this.#state.images.length) return;
     if (this.#state.mode === 'toggle' && this.#state.toggleScope === 'pair') {
-      if (index !== this.#state.referenceIndex && !this.#canExecuteHighContrastTransition()) {
-        this.#toolbar.sync(this.#state);
+      if (index !== this.#state.referenceIndex && !this.#guardFrameReplacement()) {
         return;
       }
       const prevA = this.#state.referenceIndex;
@@ -3134,13 +3238,15 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #selectActiveFromUser(index: number): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     if (index < 0 || index >= this.#state.images.length) return;
     const count = this.#state.images.length;
     if (this.#state.mode === 'fade' && this.#state.fadeScope === 'sequence' && count > 2) {
       const targetFade = Math.round((index / (count - 1)) * 100);
-      if (targetFade !== this.#state.fade && !this.#canExecuteHighContrastTransition()) {
+      if (targetFade !== this.#state.fade && !this.#guardFrameReplacement()) {
         return;
       }
+      this.#cancelDeferredSlider('fade');
       this.#state.fade = targetFade;
       // Sequence navigation (slider, shortcut, stepping, warp-target jump) never changes the
       // alignment reference, so the same stop always renders with the same geometry
@@ -3174,7 +3280,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         );
         return;
       }
-      if (index !== this.#state.activeIndex && !this.#canExecuteHighContrastTransition()) {
+      if (index !== this.#state.activeIndex && !this.#guardFrameReplacement()) {
         return;
       }
       this.#state.activeIndex = index;
@@ -3191,8 +3297,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
         this.#state.referenceIndex = this.#state.activeIndex;
       }
     } else {
-      if (index !== this.#state.activeIndex && !this.#canExecuteHighContrastTransition()) {
-        this.#toolbar.sync(this.#state);
+      if (index !== this.#state.activeIndex && !this.#guardFrameReplacement()) {
         return;
       }
       if (index !== this.#state.activeIndex) this.#endGeometryPin();
@@ -3224,10 +3329,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #selectCompareFromUser(index: number): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     if (index < 0 || index >= this.#state.images.length) return;
     if (this.#state.mode !== 'side-by-side' && index !== this.#state.compareIndex) {
-      if (!this.#canExecuteHighContrastTransition()) {
-        this.#toolbar.sync(this.#state);
+      if (!this.#guardFrameReplacement()) {
         return;
       }
     }
@@ -3284,6 +3389,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #swapPairFromUser(): void {
+    this.#blinkErrorReason = null;
     this.#flip(true);
   }
 
@@ -3503,6 +3609,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
             ? seq.upperIndex
             : seq.lowerIndex;
       const targetFade = Math.round((nextIdx / (count - 1)) * 100);
+      this.#cancelDeferredSlider('fade');
       this.#state.fade = targetFade;
       // Same sequence-navigation rule as slider/shortcut: never move the alignment reference
       this.#state.activeIndex = nextIdx;
@@ -3545,6 +3652,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
 
   #toggleStepFromUser(direction: 1 | -1): void {
     this.#stopBlink('mutation');
+    this.#blinkErrorReason = null;
     // Every mode: in Side-by-Side, [ / ] re-base the shared frame just like 1-6 and Set Base
     if (!this.#guardFrameReplacement()) return;
     this.#stepActiveIndex(direction);
@@ -3730,23 +3838,29 @@ export class Y11nImageCompare extends BaseHTMLElement {
     this.#startBlink();
   }
 
+  #failBlinkStart(message: string): void {
+    this.#blinkErrorReason = message;
+    this.#toolbar.sync(this.#state);
+    this.#announce(message);
+  }
+
   #startBlink(): void {
     const st = this.#state;
     const participants = this.#blinkParticipants();
     const reason = this.#blinkIneligibility(participants);
     if (reason) {
-      if (reason !== 'unavailable') this.#announce(reason);
+      if (reason !== 'unavailable') this.#failBlinkStart(reason);
       return;
     }
     // Never roll back a drag in progress (a warp preview has already moved the geometry)
     if (this.#isDragging || this.#pointer.isDraggingWarp() || this.#pointer.isDraggingWipe()) {
-      this.#announce('Finish the current adjustment first');
+      this.#failBlinkStart('Finish the current adjustment first.');
       return;
     }
     // drawImage paints an animation's first frame, not the one shown: a playing participant
     // cannot be blinked without a visible change
     if (participants.some((i) => st.images[i] && !isAnimationFrozen(st.images[i]!, st) && st.images[i]!.animated === true)) {
-      this.#announce('Pause animations to use Blink');
+      this.#failBlinkStart('Pause animations to use Blink.');
       return;
     }
     // Start must not change what is shown: a still equals the live image only for an image verified
@@ -3758,21 +3872,22 @@ export class Y11nImageCompare extends BaseHTMLElement {
         return !img || (img.animated === false ? img.staticVerified !== true : !isAnimationFrozen(img, st));
       })
     ) {
-      this.#announce('Blink is unavailable: every image must be checked as static, or paused');
+      this.#failBlinkStart('Blink is unavailable: every image must be verified static or paused.');
       return;
     }
     // A still is capped at 4096 px; a larger image would visibly change (resampled) at Start
     if (participants.some((i) => Math.max(st.images[i]?.naturalWidth ?? 0, st.images[i]?.naturalHeight ?? 0) > 4096)) {
-      this.#announce('Blink is unavailable for images larger than 4096 pixels');
+      this.#failBlinkStart('Blink is unavailable for images larger than 4096 pixels.');
       return;
     }
     // Ticks swap stills drawn now from what each participant shows, never live images: a live
     // animation or a candidate swap cannot show mid-Blink
     const stillsFailure = this.#renderer.beginBlinkStills(participants, st.images);
     if (stillsFailure) {
-      this.#announce(stillsFailure);
+      this.#failBlinkStart(stillsFailure);
       return;
     }
+    this.#blinkErrorReason = null;
     // Restarting inside a restoration keeps the frame on screen
     const prev = this.#blink;
     if (prev?.timer) clearTimeout(prev.timer);
@@ -3987,6 +4102,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (!this.#state.hasAnimatedImages || this.#state.mode === 'difference') return;
     // Play is suppressed while Blink runs
     if (this.#blink) return;
+    this.#blinkErrorReason = null;
     this.#state.animationsPlaying = !this.#state.animationsPlaying;
     this.#render();
     this.#announce(this.#state.animationsPlaying ? 'Animation playing' : 'Animation paused');
@@ -4639,18 +4755,21 @@ export class Y11nImageCompare extends BaseHTMLElement {
   }
 
   #recordWarpUndo(index: number, prevQuad: Quad | undefined): void {
-    this.#warpUndoSnapshots[index] = {
+    const stack = (this.#warpUndoSnapshots[index] ??= []);
+    stack.push({
       hasPrev: true,
       prevQuad: prevQuad ? cloneQuad(prevQuad) : undefined,
-    };
+    });
+    if (stack.length > 25) stack.shift();
   }
 
   #undoWarpFromUser(): void {
     this.#cancelActiveWarpDrag();
     const idx = this.#state.warpTargetIndex;
-    const snap = this.#warpUndoSnapshots[idx];
-    if (!snap) return;
-    delete this.#warpUndoSnapshots[idx];
+    const stack = this.#warpUndoSnapshots[idx];
+    if (!stack || stack.length === 0) return;
+    const snap = stack.pop()!;
+    if (stack.length === 0) delete this.#warpUndoSnapshots[idx];
     if (snap.prevQuad) {
       this.#state.warps[idx] = cloneQuad(snap.prevQuad);
     } else {
@@ -5361,6 +5480,7 @@ export class Y11nImageCompare extends BaseHTMLElement {
       this.#wipeContextToken += 1;
     }
     const hadFocus = this.#hasFocusInside();
+    const activeBeforeSync = this.#getActiveElement();
     this.#toolbar.syncLayoutPanels(this.#state);
     // Zoom leaving Fit re-checks whether anything around a fill comparison can scroll
     if (st.layout === 'fill' && !st.isFit && this.#renderedFit) {
@@ -5388,7 +5508,10 @@ export class Y11nImageCompare extends BaseHTMLElement {
     if (transformed !== this.#transformed) {
       this.#transformed = transformed;
       const active = this.#getActiveElement();
-      if (st.inspectorDetached && active && active.getRootNode() !== this.#shadow) {
+      const inDetachedPanel =
+        (active !== null && active.getRootNode() !== this.#shadow) ||
+        (activeBeforeSync !== null && activeBeforeSync.getRootNode() !== this.#shadow);
+      if (st.inspectorDetached && inDetachedPanel) {
         this.#announceExtra = transformed ? 'Transforms applied' : 'No transforms applied';
         if (this.#announceTimer === null) this.#announce('');
       }

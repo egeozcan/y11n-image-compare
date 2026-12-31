@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 /** `dist/index.js` built from the base commit in a throwaway worktree, measured by gzipSize() */
-const BASE = { commit: '09814b0', indexGzip: 73_248 };
+const BASE = { commit: '80fdbce', indexGzip: 80_568 };
 const INDEX_BUDGET = 8 * 1024;
 const PANEL_BUDGET = 6 * 1024;
 

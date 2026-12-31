@@ -8,6 +8,7 @@ import {
 } from './sample-images';
 
 const compareEl = document.querySelector<Y11nImageCompare>('#demo-compare');
+const controlsEl = document.querySelector<HTMLElement>('#demo-controls');
 const fileInput = document.querySelector<HTMLInputElement>('#demo-file-upload');
 const themeSelect = document.querySelector<HTMLSelectElement>('#demo-theme');
 const eventLog = document.querySelector<HTMLSpanElement>('#demo-event-log');
@@ -22,30 +23,38 @@ function revokeObjectUrls(): void {
 }
 
 if (compareEl) {
+  const presetButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-preset]')];
+  const markActivePreset = (activeKey: string | null) => {
+    for (const b of presetButtons) {
+      b.setAttribute('aria-pressed', String(b.dataset['preset'] === activeKey));
+    }
+  };
+
   // Load default 2-image preset
   compareEl.images = PRESET_TWO_IMAGES;
   compareEl.diffDescription =
     'Revision B shifts the target circle right and up in the lower-right area and widens the central progress bar compared to Revision A.';
+  markActivePreset('two');
 
-  document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+  presetButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
       revokeObjectUrls();
-      const preset = btn.dataset['preset'];
+      if (fileInput) fileInput.value = '';
+      const preset = btn.dataset['preset'] ?? null;
+      markActivePreset(preset);
       if (preset === 'two') {
         compareEl.images = PRESET_TWO_IMAGES;
         compareEl.diffDescription =
           'Revision B shifts the target circle right and up in the lower-right area and widens the central progress bar compared to Revision A.';
       } else if (preset === 'mismatched') {
         compareEl.images = PRESET_MISMATCHED_IMAGES;
-        compareEl.diffDescription =
-          'Three captures with differing aspect ratios: Desktop 800x500, Square 600x600, and Ultrawide 960x440.';
+        compareEl.diffDescription = '';
       } else if (preset === 'six') {
         compareEl.images = PRESET_SIX_IMAGES;
-        compareEl.diffDescription =
-          'Six progressive frames moving the target marker left-to-right and expanding the progress bar across steps 1 through 6.';
+        compareEl.diffDescription = '';
       } else if (preset === 'eight') {
         compareEl.images = [...PRESET_SIX_IMAGES, ...PRESET_TWO_IMAGES];
-        compareEl.diffDescription = 'Eight supplied frames clamped to the first six.';
+        compareEl.diffDescription = '';
       } else if (preset === 'broken') {
         compareEl.images = [
           PRESET_TWO_IMAGES[0]!,
@@ -81,24 +90,58 @@ if (compareEl) {
     });
   }
 
+  const isSupportedImageFile = (f: File): boolean =>
+    f.type ? f.type.startsWith('image/') : /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico|heic|heif)$/i.test(f.name);
+
+  const loadFiles = (files: FileList | File[]) => {
+    const imageFiles = [...files].filter(isSupportedImageFile);
+    if (imageFiles.length === 0) {
+      if (eventLog) {
+        eventLog.textContent = 'Upload skipped: selected files did not contain any supported images.';
+      }
+      return;
+    }
+    revokeObjectUrls();
+    markActivePreset(null);
+    // Pass all selected files so <y11n-image-compare> surfaces its >6 clamp warning cleanly
+    const items = imageFiles.map((file, idx) => {
+      const url = URL.createObjectURL(file);
+      activeObjectUrls.push(url);
+      return {
+        src: url,
+        alt: file.name,
+        label: file.name || `Upload ${idx + 1}`,
+      };
+    });
+    compareEl.diffDescription = '';
+    compareEl.images = items;
+    compareEl.resetView();
+  };
+
   if (fileInput) {
     fileInput.addEventListener('change', () => {
-      const files = fileInput.files;
-      if (!files || files.length === 0) return;
-      revokeObjectUrls();
-      // Pass all selected files so <y11n-image-compare> surfaces its >6 clamp warning cleanly
-      const items = [...files].map((file, idx) => {
-        const url = URL.createObjectURL(file);
-        activeObjectUrls.push(url);
-        return {
-          src: url,
-          alt: file.name,
-          label: file.name || `Upload ${idx + 1}`,
-        };
-      });
-      compareEl.diffDescription = '';
-      compareEl.images = items;
-      compareEl.resetView();
+      if (!fileInput.files || fileInput.files.length === 0) return;
+      loadFiles(fileInput.files);
+      fileInput.value = '';
+    });
+  }
+
+  if (controlsEl) {
+    controlsEl.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      controlsEl.classList.add('is-drag-over');
+    });
+    controlsEl.addEventListener('dragleave', (e) => {
+      if (!controlsEl.contains(e.relatedTarget as Node | null)) {
+        controlsEl.classList.remove('is-drag-over');
+      }
+    });
+    controlsEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      controlsEl.classList.remove('is-drag-over');
+      if (e.dataTransfer?.files?.length) {
+        loadFiles(e.dataTransfer.files);
+      }
     });
   }
 
